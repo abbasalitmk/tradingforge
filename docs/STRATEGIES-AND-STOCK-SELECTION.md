@@ -178,10 +178,21 @@ about 18% of the risk on a ₹10,000 trade with a 1% stop (₹17.6 of ₹100). S
 
 ### 3.5 Targets
 Strategies propose a target (mostly 2R). For **trend** strategies the engine
-restates it at **2.5× the risk** (production `targetR`), then caps it at
-**today's open ± 1.5 × the 14-day daily ATR**. A setup whose cap is already
-behind the price, or with less than **0.5 daily ATR** of room left, is skipped.
+restates it at **1.8× the risk** (production `targetR`), then caps it at
+**today's open ± 0.75 × the 14-day daily ATR** (since 30 Nov; was 1.25). A setup
+whose cap is already behind the price, with less than **0.4 daily ATR** of room
+left, or whose capped target falls under the minimum R:R (1.5), is skipped.
 Fade strategies keep their own level targets (VWAP, the far OI wall).
+
+Why 0.75: across 1,430 stock-days of the stocks this system trades, the day's
+high clears the open by 0.5 ATR on 37% of days, 0.75 ATR on 22%, 1.0 ATR on 13%
+and 1.25 ATR on only 8%. A target is set as a multiple of the stop, so a wide
+stop gave a far target: GREAVESCOT (30 Nov, INSIDE_BAR_15M) had a 2.1% stop and
+a 342 target, 1.14 daily ATRs above the open. Of 31 intraday trades to 30 Nov,
+21 had targets beyond that whole day's high (or low) — unreachable however the
+trade was managed. Replayed with the 0.75 cap, 8 of the 31 would have been
+taken, at +0.27R a trade instead of −0.21R (a small sample: a direction, not
+proof).
 
 ---
 

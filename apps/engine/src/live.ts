@@ -118,8 +118,12 @@ export const AutoConfigSchema = z.object({
    * Cap intraday targets at this multiple of prior-day 14d Daily ATR from
    * today's open (0 turns off). Scaled down cleanly by remaining session time
    * in the afternoon so targets stay realistic inside one day's move.
+   * 0.75: over 1,430 stock-days of the traded universe the high clears the
+   * open by 0.75 ATR on 22% of days, by 1.25 ATR on only 8%. At 1.25, 21 of 31
+   * intraday trades to 30 Nov had targets beyond that whole day's high/low;
+   * replayed at 0.75 they went from −0.21R to +0.27R a trade (8 of 31 taken).
    */
-  maxTargetDailyAtr: z.number().min(0).max(5).default(1.25),
+  maxTargetDailyAtr: z.number().min(0).max(5).default(0.75),
   /**
    * Room the day still has: between the entry and that cap there must be at
    * least this many daily ATRs, or the day's normal move is already spent.
@@ -275,7 +279,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   marketAboveOpen: true,
   relativeStrength: true,
   targetR: 1.8,
-  maxTargetDailyAtr: 1.25,
+  maxTargetDailyAtr: 0.75,
   minRoomDailyAtr: 0.5,
   maxEntryChaseAtr: 0.5,
   stagedTrail: false,

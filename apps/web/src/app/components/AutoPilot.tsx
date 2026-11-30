@@ -235,7 +235,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   maxLeverage: a.maxLeverage, maxVwapStretchAtr: a.maxVwapStretchAtr, maxSetupAgeMin: a.maxSetupAgeMin,
   minStopPct: a.minStopPct, stopClusterGuard: a.stopClusterGuard,
   marketFilter: a.marketFilter, marketAboveOpen: a.marketAboveOpen ?? true, relativeStrength: a.relativeStrength, targetR: a.targetR,
-  maxTargetDailyAtr: a.maxTargetDailyAtr ?? 1.5,
+  maxTargetDailyAtr: a.maxTargetDailyAtr ?? 0.75,
   minRoomDailyAtr: a.minRoomDailyAtr ?? 0.5,
   maxEntryChaseAtr: a.maxEntryChaseAtr ?? 0.5,
   stagedTrail: a.stagedTrail ?? false,
