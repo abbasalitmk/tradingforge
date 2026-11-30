@@ -1515,10 +1515,29 @@ async function act(a: LiveAnalysis, s: LiveSetup): Promise<void> {
  * cycle and a 5-minute cooldown per setup keep a persistent but rejected setup
  * from hammering the AI and the broker.
  */
+/**
+ * Targets analysed per cycle. The analysis is synchronous and runs every
+ * strategy, so a wide universe on the 1-CPU server is analysed in turns: each
+ * target every ceil(n / ANALYZE_PER_CYCLE) cycles — a few seconds, against
+ * strategies that read closed 5-minute bars.
+ */
+const ANALYZE_PER_CYCLE = 60;
+let analyzeCursor = 0;
+
+function targetsThisCycle(): Target[] {
+  const all = targets();
+  if (all.length <= ANALYZE_PER_CYCLE) return all;
+  analyzeCursor %= all.length;
+  const batch = all.slice(analyzeCursor, analyzeCursor + ANALYZE_PER_CYCLE);
+  if (batch.length < ANALYZE_PER_CYCLE) batch.push(...all.slice(0, ANALYZE_PER_CYCLE - batch.length));
+  analyzeCursor += ANALYZE_PER_CYCLE;
+  return batch;
+}
+
 async function liveCycle(): Promise<void> {
   rollAutoDay();
   const results = analyzer.analyze(
-    targets(), registry.activeParams(), currentMode() !== 'LIVE' ? undefined : state.auto.strategies, state.auto,
+    targetsThisCycle(), registry.activeParams(), currentMode() !== 'LIVE' ? undefined : state.auto.strategies, state.auto,
     decisionContext(),
   );
   void refreshFocusAi();

@@ -185,7 +185,13 @@ export const AutoConfigSchema = z.object({
    * stocks added by hand.
    */
   autoUniverse: z.boolean().default(true),
-  autoUniverseSize: z.number().int().min(1).max(30).default(15),
+  /**
+   * How many of the day's movers to pick. Up to 300: a wide universe is
+   * analysed in turns (see ANALYZE_PER_CYCLE in main.ts) so the 1-CPU server
+   * keeps up, and each new pick costs 3 history requests of Upstox's 2,000
+   * per 30 minutes.
+   */
+  autoUniverseSize: z.number().int().min(1).max(300).default(15),
   /**
    * Intraday exposure ceiling as a multiple of the account's capital: with
    * ₹4,000 and 3×, open MIS positions may total ₹12,000. Risk per trade is

@@ -40,7 +40,7 @@ At most **one entry per 2-second cycle**: the highest-quality setup that passes 
 |---|---|
 | Default universe | 11 liquid large caps: RELIANCE, TCS, INFY, HDFCBANK, ICICIBANK, SBIN, BHARTIARTL, LT, ITC, KOTAKBANK, TATAMOTORS |
 | Manual watchlist | Up to 40 stocks you add from the dashboard |
-| **Auto-pick "today's movers"** | Re-picked every **5 minutes, 09:20–14:45 IST**, from **every NSE EQ-series company share** (~2,400); the top **30** are watched |
+| **Auto-pick "today's movers"** | Re-picked every **5 minutes, 09:20–14:45 IST**, from **every NSE EQ-series company share** (~2,400); the top **200** are watched (since 30 Nov; up to 300). The engine analyses them in turns, 60 per 2-second cycle, so each stock is re-checked every ~7 s and the 1-CPU server keeps up; each new pick costs 3 history requests of Upstox's 2,000 per 30 minutes |
 
 The auto-pick is **not limited to the Nifty 50**. On real data its picks were
 about 25–33% Nifty 50, 28–31% Midcap 150, 19–22% Smallcap 250 and the rest

@@ -557,7 +557,7 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
             ['maxVwapStretchAtr', 'Max distance from VWAP (ATR)', 0, 20, 0.5, "don't chase a move already this far from VWAP; 0 = off"],
             ['maxPerStrategy', 'LIVE: max per strategy', 1, 50, 1, 'open positions one strategy may lead'],
             ['maxSameSide', 'LIVE: max same direction', 1, 50, 1, 'open longs, or open shorts'],
-            ['autoUniverseSize', 'Auto-picked stocks', 1, 30, 1, "today's movers added to the watchlist"],
+            ['autoUniverseSize', 'Auto-picked stocks', 1, 300, 1, "today's movers added to the watchlist (a wide list is analysed in turns, each stock every few seconds)"],
             ['autoUniverseMinTurnoverCr', 'Pick min turnover (₹ Cr)', 1, 5000, 1, 'day turnover of an auto-picked stock'],
             ['maxSpreadPct', 'Pick max spread (%)', 0, 2, 0.05, 'bid-ask spread of an auto-picked stock; 0 = off'],
             ['stallBars', 'No-follow-through bars', 1, 24, 1, "strategy-timeframe bars before a trade that hasn't moved is cut"],
