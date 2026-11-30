@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, paperLiveRanking, strategyRankScore, learnedTargetR, filterStudy, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, paperLiveRanking, strategyRankScore, learnedTargetR, filterStudy, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 
@@ -190,6 +190,29 @@ describe('autonomous entry decision', () => {
     const top5 = paperLiveRanking(six, DEFAULT_AUTO);
     expect(top5.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['S1', 'S2', 'S3', 'S4', 'S5']);
     expect(top5.find((r) => r.strategyId === 'S6')!.live).toBe(false);
+  });
+
+  it('weighs a thin paper record against the 12-month study', () => {
+    const cfg = { liveTopStrategies: 1, liveMinPaperTrades: 30, liveMinPaperExpectancyR: 0.1, liveTopUnconditional: true, rankPriorTrades: 30 };
+    // One lucky paper trade on a strategy that lost over the year vs two unlucky ones on the year's best.
+    const thin = paperLiveRanking(new Map([
+      ['TECHNICAL_COMPOSITE', { trades: 1, expectancyR: 0.9 }],
+      ['PDH_PDL_CPR_15M', { trades: 2, expectancyR: -1.0 }],
+    ]), cfg);
+    expect(thin[0]!.strategyId).toBe('PDH_PDL_CPR_15M');
+    expect(thin[0]!.priorR).toBeGreaterThan(0);
+    // Paper wins out once it is deep: 120 trades at +0.3R beat the study's −0.29R.
+    const deep = paperLiveRanking(new Map([
+      ['TECHNICAL_COMPOSITE', { trades: 120, expectancyR: 0.3 }],
+      ['PDH_PDL_CPR_15M', { trades: 120, expectancyR: 0.1 }],
+    ]), cfg);
+    expect(deep[0]!.strategyId).toBe('TECHNICAL_COMPOSITE');
+    // Off: paper alone, as before.
+    expect(paperLiveRanking(new Map([
+      ['TECHNICAL_COMPOSITE', { trades: 1, expectancyR: 0.9 }],
+      ['PDH_PDL_CPR_15M', { trades: 2, expectancyR: -1.0 }],
+    ]), { ...cfg, rankPriorTrades: 0 })[0]!.strategyId).toBe('TECHNICAL_COMPOSITE');
+    expect(studyPriorR('NOT_STUDIED')).toBe(STUDY_POOL_R);
   });
 
   it('learns the target that would have banked the most from paper excursions', () => {

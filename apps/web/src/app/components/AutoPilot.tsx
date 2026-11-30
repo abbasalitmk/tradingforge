@@ -64,6 +64,7 @@ interface AutoConfig {
   liveMinPaperTrades: number;
   liveMinPaperExpectancyR: number;
   liveTopUnconditional: boolean;
+  rankPriorTrades: number;
   offWindowQuality: boolean;
   offWindowMinQuality: number;
   offWindowMinAgreeing: number;
@@ -83,6 +84,8 @@ interface PaperRank {
   score?: number;
   topFinding?: string | null;
   learnedTargetR?: number | null;
+  priorR?: number;
+  rankR?: number;
   qualified: boolean;
   live: boolean;
 }
@@ -224,7 +227,7 @@ type Draft = Pick<AutoConfig,
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketAboveOpen' | 'relativeStrength' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
-  | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'offWindowQuality' | 'offWindowMinQuality' | 'offWindowMinAgreeing'>;
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'rankPriorTrades' | 'offWindowQuality' | 'offWindowMinQuality' | 'offWindowMinAgreeing'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
   minQuality: a.minQuality, minRewardRisk: a.minRewardRisk, minNetRewardRisk: a.minNetRewardRisk, confirmSeconds: a.confirmSeconds,
@@ -260,6 +263,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   liveMinPaperTrades: a.liveMinPaperTrades ?? 30,
   liveMinPaperExpectancyR: a.liveMinPaperExpectancyR ?? 0.1,
   liveTopUnconditional: a.liveTopUnconditional ?? false,
+  rankPriorTrades: a.rankPriorTrades ?? 30,
   offWindowQuality: a.offWindowQuality ?? true,
   offWindowMinQuality: a.offWindowMinQuality ?? 90,
   offWindowMinAgreeing: a.offWindowMinAgreeing ?? 1,
@@ -269,6 +273,7 @@ const sameDraft = (x: Draft, y: Draft): boolean => JSON.stringify(x) === JSON.st
 const ROUTE_LABEL: Record<string, string> = { EQ_INTRADAY: 'Cash · Intraday', EQ_SWING: 'Cash · Swing', FNO: 'F&O' };
 const OUTCOME_COLOR: Record<AutoLogEntry['outcome'], string> = { PLACED: 'var(--ok)', REJECTED: 'var(--warn)', AI_BLOCKED: 'var(--danger)' };
 
+const fmtR = (v: number): string => `${v >= 0 ? '+' : ''}${v.toFixed(2)}R`;
 const th: React.CSSProperties = { padding: '8px 10px', textAlign: 'left', fontSize: 10.5, fontWeight: 700, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' };
 const td: React.CSSProperties = { padding: '8px 10px', fontSize: 12, verticalAlign: 'top' };
 
@@ -387,6 +392,7 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
       liveMinPaperTrades: draft.liveMinPaperTrades,
       liveMinPaperExpectancyR: draft.liveMinPaperExpectancyR,
       liveTopUnconditional: draft.liveTopUnconditional,
+      rankPriorTrades: draft.rankPriorTrades,
       offWindowQuality: draft.offWindowQuality,
       offWindowMinQuality: draft.offWindowMinQuality,
       offWindowMinAgreeing: draft.offWindowMinAgreeing,
@@ -534,6 +540,7 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
             ['liveTopStrategies', 'LIVE: top paper strategies', 1, 24, 1, 'how many of the best paper strategies may trade LIVE'],
             ['liveMinPaperTrades', 'LIVE: min paper trades', 5, 500, 1, 'paper trades a strategy needs before it can trade LIVE'],
             ['liveMinPaperExpectancyR', 'LIVE: min paper avg (R)', 0, 2, 0.05, 'average paper result after charges needed for LIVE'],
+            ['rankPriorTrades', 'Ranking: 12-month study weight (trades)', 0, 500, 1, 'the study counts as this many trades in the ranking, so a few lucky paper trades cannot outrank a year of evidence; 0 = paper only'],
             ['offWindowMinQuality', 'LIVE off-window: min quality', 0, 100, 1, 'between the entry sessions (09:20–09:29, 11:30–13:29) only setups at least this good'],
             ['offWindowMinAgreeing', 'LIVE off-window: strategies agreeing', 0, 10, 1, 'other strategies that must agree with the lead between the entry sessions (none may disagree)'],
             ['minQuality', 'Min setup quality', 40, 100, 1, '0–100 ensemble score'],
@@ -827,7 +834,7 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
       <Panel
         title="Automated Paper Ranking → LIVE Top 5"
         subtitle={live.auto.liveFromPaper
-          ? `PAPER runs every strategy unconditionally (up to ${live.auto.paperMaxEntriesPerDay}/day, ${live.auto.paperMaxOpenPositions} open). Strategies rank by profit per trade after charges; ${live.auto.liveTopUnconditional ? `the top ${live.auto.liveTopStrategies} trade LIVE with no conditions, losing ones included` : `only the top ${live.auto.liveTopStrategies} qualified strategies (${live.auto.liveMinPaperTrades}+ trades, avg ≥ ${live.auto.liveMinPaperExpectancyR}R, PF ≥ 1.0) promote to LIVE`}. LIVE targets are learned from how far each strategy's paper trades ran (pooled: ${live.pooledTargetR != null ? `${live.pooledTargetR.toFixed(1)}R` : `${live.auto.targetR}R until 30 trades`}).`
+          ? `PAPER runs every strategy unconditionally (up to ${live.auto.paperMaxEntriesPerDay}/day, ${live.auto.paperMaxOpenPositions} open). Strategies rank by profit per trade after charges${live.auto.rankPriorTrades > 0 ? `, blended with the 12-month study as if it were ${live.auto.rankPriorTrades} extra trades until paper has the depth to stand alone` : ''}; ${live.auto.liveTopUnconditional ? `the top ${live.auto.liveTopStrategies} trade LIVE with no conditions, losing ones included` : `only the top ${live.auto.liveTopStrategies} qualified strategies (${live.auto.liveMinPaperTrades}+ trades, avg ≥ ${live.auto.liveMinPaperExpectancyR}R, PF ≥ 1.0) promote to LIVE`}. LIVE targets are learned from how far each strategy's paper trades ran (pooled: ${live.pooledTargetR != null ? `${live.pooledTargetR.toFixed(1)}R` : `${live.auto.targetR}R until 30 trades`}).`
           : 'LIVE from paper ranking is off — only approved strategies trade LIVE.'}
       >
         {(live.paperRanking ?? []).length === 0
@@ -837,8 +844,8 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                 <thead>
                   <tr>
-                    <th style={th}>#</th><th style={th}>Strategy</th><th style={th}>Score</th><th style={th}>Trades (Win%)</th>
-                    <th style={th}>Avg R</th><th style={th}>PF</th><th style={th}>Avg MFE / Hit%</th><th style={th}>Max DD</th><th style={th}>LIVE Target</th><th style={th}>Primary Finding</th><th style={th}>LIVE</th>
+                    <th style={th}>#</th><th style={th}>Strategy</th><th style={th}>Rank R</th><th style={th}>Score</th><th style={th}>Trades (Win%)</th>
+                    <th style={th}>Avg R</th><th style={th}>12-mo study</th><th style={th}>PF</th><th style={th}>Avg MFE / Hit%</th><th style={th}>Max DD</th><th style={th}>LIVE Target</th><th style={th}>Primary Finding</th><th style={th}>LIVE</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -846,9 +853,11 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
                     <tr key={r.strategyId} style={{ borderTop: '1px solid var(--border)' }}>
                       <td style={{ padding: '6px 10px' }}>{i + 1}</td>
                       <td style={{ padding: '6px 10px', fontWeight: 600 }}>{r.strategyId}</td>
+                      <td style={{ padding: '6px 10px', fontWeight: 700, color: (r.rankR ?? r.expectancyR) >= 0 ? 'var(--ok)' : 'var(--danger)' }}>{fmtR(r.rankR ?? r.expectancyR)}</td>
                       <td style={{ padding: '6px 10px', fontWeight: 700, color: (r.score ?? 0) >= 60 ? 'var(--ok)' : (r.score ?? 0) >= 40 ? 'var(--warn)' : 'var(--muted)' }}>{r.score != null ? r.score.toFixed(1) : '—'}</td>
                       <td style={{ padding: '6px 10px' }}>{r.trades}{r.winRatePct != null ? ` (${r.winRatePct.toFixed(0)}%)` : ''}</td>
                       <td style={{ padding: '6px 10px', color: r.expectancyR >= 0 ? 'var(--ok)' : 'var(--danger)', fontWeight: 600 }}>{r.expectancyR >= 0 ? '+' : ''}{r.expectancyR.toFixed(2)}R</td>
+                      <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.priorR != null ? fmtR(r.priorR) : '—'}</td>
                       <td style={{ padding: '6px 10px' }}>{r.profitFactor != null ? r.profitFactor.toFixed(2) : '—'}</td>
                       <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.avgMfeR != null ? `${r.avgMfeR.toFixed(2)}R` : '—'}{r.targetHitRatePct != null ? ` · ${r.targetHitRatePct.toFixed(0)}% tgt` : ''}</td>
                       <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.maxDrawdownR != null ? `${r.maxDrawdownR.toFixed(2)}R` : '—'}</td>

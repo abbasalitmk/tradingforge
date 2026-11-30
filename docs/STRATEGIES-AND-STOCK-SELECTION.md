@@ -5,13 +5,14 @@ to enter, sizes, exits and protects capital. Numbers are the code's, and the
 "production" values are what the server runs (AutoPilot settings, 26 Nov 2026).
 Research history and backtest tables live in [05-TRADING-SYSTEM.md](05-TRADING-SYSTEM.md).
 
-> **Status, 27 Nov 2026.** The server runs in **PAPER** with **AutoPilot on**
+> **Status, 30 Nov 2026.** The server runs in **PAPER** with **AutoPilot on**
 > (it stays on across restarts). LIVE is armed only from the dashboard.
 > **PAPER trades every strategy in the chosen strategy mode, failed ones included, aggressively**
 > (market-context filters skipped, §5). **LIVE trades the approved strategies
-> (today `PDH_PDL_CPR`) plus the top 5 of the paper ranking, ranked by profit per
-> trade after charges** — each needs 30+ paper trades averaging ≥ +0.10R first (§5). Until a strategy
-> earns that in paper, LIVE trades only `PDH_PDL_CPR`. **Over 20 months of data no intraday rule set is profitable
+> (today `PDH_PDL_CPR`) plus the top 5 of the paper ranking, with no minimum
+> trades or average** (the owner's choice, 30 Nov). The ranking is profit per trade
+> after charges, blended with the 12-month study until the paper record is deep
+> enough to stand alone (§5). **Over 20 months of data no intraday rule set is profitable
 > after charges** (§11); paper trading is collecting forward results.
 
 ---
@@ -286,7 +287,7 @@ every rule blocking each setup. Production values:
 | Rule | Value |
 |---|---|
 | **Enabled strategies** | **all** (AutoPilot's list is empty = every strategy), re-enabled 27 Nov 2026 at the owner's request. The 7 failed ones stay blocked by "Skip failed strategies". The best three 20-month records are `GAP_AND_GO`, `PDH_PDL_CPR`, `PDH_PDL_CPR_15M`; the rest lost 0.2–0.5R a trade (§3.4) |
-| **LIVE** | the lead must have a human-**APPROVED** version **or be in the top 5 of the paper ranking** — strategies ranked by profitability (average net R, then profit factor, then total R) over their own last 50 paper trades after charges, each needing **30+ paper trades averaging ≥ +0.10R**. Re-ranked every minute; a strategy that drops out of the top or below the bar stops trading LIVE. Settings: AutoPilot → LIVE from paper ranking, top N, min trades, min average. The ranking is on the AutoPilot page |
+| **LIVE** | the lead must have a human-**APPROVED** version **or be in the top 5 of the paper ranking** — strategies ranked by profitability (average net R, then profit factor, then total R) over their own last 50 paper trades after charges. **No minimum trades or average** (LIVE top N: no conditions, 30 Nov); with it off, each needs 30+ paper trades averaging ≥ +0.10R. The average is **blended with the 12-month study** (`STUDY_PRIOR` in `live.ts`) as if the study were 30 extra trades: on 30 Nov the top 5 had 1–3 paper trades each, and all five were among the year's worst (−0.13 to −0.29R), while the year's best (`PDH_PDL_CPR_15M`, +0.21R over 63 trades) sat near the bottom after two losses. Paper takes over as it builds up (equal weight at 30 trades). Setting: Ranking: 12-month study weight (0 = paper only). Re-ranked every minute; a strategy that drops out of the top or below the bar stops trading LIVE. Settings: AutoPilot → LIVE from paper ranking, top N, min trades, min average. The ranking is on the AutoPilot page |
 | Failed validation | **traded in PAPER** (Skip failed strategies: off), so every strategy builds a paper record; in LIVE a failed strategy needs a paper-ranking place like any other |
 | Losing strategy | paused after **20+** of its own trades in this mode with negative expectancy (Pause losing strategies: on) |
 
@@ -350,7 +351,7 @@ Runs only on a setup that already passed every rule.
 | Exit | When | Production |
 |---|---|---|
 | Target / stop-loss | at the broker, via the GTT bracket | always |
-| Staged profit trail | at **+1.2R** the stop locks **+0.35R**; from **+1.6R** it trails **1.25 ATR** behind the best price | **on** |
+| Staged profit trail | at **+1.0R** the stop locks **+0.4R** (or charges + 0.1R); at **+1.4R** it locks **+0.75R** and trails **0.85 ATR** behind the best tick | **on**. 12 months, 1,222 trades in the entry windows: −0.086R with this trail, −0.081R with the older 1.2R/1.6R/1.25-ATR one, −0.084R with none — the trail does not change the result; breakeven at 0.8R is worse (−0.093R, both halves). The best price and trailed stop are saved every 5 s, so a restart keeps them (before 30 Nov a restart reset them: PINELABS reached +1.08R, two deploys wiped it, and it stopped out at −1R) |
 | Retest entry | rest the entry 0.25 ATR back toward the breakout, cancelled after 3 bars unfilled | **off** (20 months: no better than buying the close, −0.226R both) |
 | No-follow-through exit | close a flat/losing trade that hasn't gone +0.25R within 4 strategy bars | **off** (cut stop-outs 32% → 18% with expectancy unchanged) |
 | Exchange trailing GTT | trails at the initial risk distance from entry | off |
@@ -396,6 +397,7 @@ entry-window breakers apply to both.
 - On **20 months** of real 5-minute data (Mar 2025 – Nov 2026, 40 large/mid/small caps), the strategies allowed in paper lose about **0.2R per trade** after charges (2,631 trades, −0.226R; −0.196R with the NIFTY open rule). Every variation tested — stops, targets, trails, retest entries, VWAP limits, trade size — moves that by a few hundredths of an R; none makes it positive. A 3-month test (Aug–Nov 2026) looked far better and did not hold up.
 - Per strategy, only `GAP_AND_GO` (+0.003R, 75 trades) and `PDH_PDL_CPR` (−0.005R, 22 trades; +0.21R over 14 trades at a 0.35% CPR width) are near break-even. All others lose 0.09–0.48R a trade.
 - The audit of stop-outs: **52–56% never went above +0.25R** — the losses come from entries without follow-through, not from stops that are too tight (only 1–2% hit the target after being stopped).
+- **30 Nov paper day** (15 intraday trades, +4.28R, ₹17,104 on ₹2 lakh paper capital, 9 wins): the best day so far, not evidence of an edge — the 12 months above average −0.086R, and a day of 15 trades has a ±0.3R/trade error. What it showed: entries from 14:00 went 1 for 4 (12 months: 14:15–14:45 entries −0.13R, 32% wins, 81% end at the 15:05 square-off with +0.41R average best — no runway, but only 65 trades, so not cut yet); `ORB_SUPERTREND` won 3 of 3 although it is −0.21R over the year; `PDH_PDL_CPR_15M` lost 2 of 2 although it is the year's best.
 - Real Upstox trades so far: **12 trades, −₹71, −0.09R** average.
 - Approve a strategy for LIVE only after it is positive in paper and passes Strategy Lab validation; more capital does not create an edge.
 

@@ -51,12 +51,19 @@ export const DEFAULT_VALIDATION: ValidationConfig = {
   costStressMultiplier: 2,
 };
 
-/** Recommended staged trail matching live execution: cost-buffered breakeven + 1.25 ATR trail. */
+/**
+ * The staged trail live runs (see enterEquity in apps/engine/src/main.ts):
+ * at +1R lock +0.4R, at +1.4R lock +0.75R and trail 0.85 ATR behind the best
+ * price, measured off highs/lows as live measures it off ticks.
+ */
 export const INTRADAY_STAGED_TRAIL: TrailConfig = {
-  breakevenR: 1.2,
-  breakevenLockR: 0.35,
-  trailFromR: 1.6,
-  trailAtr: 1.25,
+  breakevenR: 1.0,
+  breakevenLockR: 0.4,
+  lockAtR: 1.4,
+  lockMinR: 0.75,
+  trailFromR: 1.4,
+  trailAtr: 0.85,
+  fromExtreme: true,
 };
 
 /** Live-parity intraday backtest defaults for Strategy Lab validation. */

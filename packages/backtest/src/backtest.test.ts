@@ -174,6 +174,19 @@ describe('backtest engine', () => {
     expect(locked[0]!.exitPrice).toBeCloseTo(103.5, 4);
   });
 
+  it('can trail off bar extremes and lock a profit floor, as live does off ticks', () => {
+    const flat = Array.from({ length: 20 }, (_, i) => day(i, 100, 101, 99, 100));
+    // A wick to 115 (+1.5R) that closes at 109 (+0.9R), then a collapse. Entry 100, SL 90.
+    const run = [[100, 115, 99, 109], [109, 110, 85, 86]] as const;
+    const bars = [...flat, ...run.map(([o, h, l, c], k) => day(20 + k, o, h, l, c))];
+    const trail = { breakevenR: 1, breakevenLockR: 0.4, lockAtR: 1.4, lockMinR: 0.75, trailFromR: 99, trailAtr: 1 };
+    const onCloses = runBacktest(fixed(90, 200, 20), undefined, data(bars), { ...noFriction, trail });
+    expect(onCloses[0]).toMatchObject({ exitReason: 'STOPLOSS', exitPrice: 90 });
+    const onWicks = runBacktest(fixed(90, 200, 20), undefined, data(bars), { ...noFriction, trail: { ...trail, fromExtreme: true } });
+    expect(onWicks[0]!.exitReason).toBe('STOPLOSS');
+    expect(onWicks[0]!.exitPrice).toBeCloseTo(107.5, 4);
+  });
+
   it('resamples 5m bars to 15m cleanly for 15m strategies', () => {
     const intra = intradaySeries('2026-01-05', 20, { seed: 11, startPrice: 500, drift: 0.0005, vol: 0.002, volume: 20_000 });
     const def = getStrategy('PDH_PDL_CPR_15M')!;

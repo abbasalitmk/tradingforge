@@ -262,6 +262,14 @@ export const AutoConfigSchema = z.object({
    */
   liveTopUnconditional: z.boolean().default(false),
   /**
+   * How many trades the 12-month study (STUDY_PRIOR) counts for when ranking:
+   * a strategy's paper average is blended with its studied average as if the
+   * study were this many extra trades, so 1–3 lucky paper trades cannot
+   * outrank a year of evidence. Paper takes over as trades build up — equal
+   * weight at this many paper trades. 0 ranks on paper results alone.
+   */
+  rankPriorTrades: z.number().int().min(0).max(500).default(30),
+  /**
    * LIVE between the entry sessions (09:20–09:29, 11:30–13:29): instead of no
    * entries, only setups with quality ≥ `offWindowMinQuality`, at least
    * `offWindowMinAgreeing` other strategies agreeing and none disagreeing.
@@ -333,6 +341,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   liveMinPaperTrades: 30,
   liveMinPaperExpectancyR: 0.1,
   liveTopUnconditional: false,
+  rankPriorTrades: 30,
   offWindowQuality: true,
   offWindowMinQuality: 90,
   offWindowMinAgreeing: 1,
@@ -353,6 +362,10 @@ export interface PaperRank {
   readonly topFinding: string | null;
   /** Target (R) LIVE uses for this strategy, learned from its paper trades; null until it has enough. */
   readonly learnedTargetR: number | null;
+  /** What the 12-month study says it earns per trade (thin studies pulled toward the pool). */
+  readonly priorR: number;
+  /** The ranking key: paper expectancy blended with `priorR` (see `rankPriorTrades`). */
+  readonly rankR: number;
   /** Enough paper trades at a positive expectancy and profit factor to qualify for LIVE. */
   readonly qualified: boolean;
   /** Qualified and inside the top `liveTopStrategies` (top 5): may lead LIVE entries. */
@@ -383,16 +396,57 @@ export function strategyRankScore(r: StrategyRecord, minTrades = 30): number {
 }
 
 /**
+ * Net R per trade after charges for each intraday strategy over 12 months of
+ * 5-minute history (Dec 2025–Nov 2026, 30 liquid NSE stocks, entries inside
+ * the LIVE sessions, the live 1.8R target, 1.25 daily-ATR cap and staged
+ * trail). Live picks the day's movers from the whole market, so this is a
+ * starting belief, not a verdict: paper results replace it as they build up.
+ * Re-derive it when a strategy, the targets or the exits change.
+ */
+export const STUDY_PRIOR: Readonly<Record<string, { readonly trades: number; readonly expectancyR: number }>> = {
+  PDH_PDL_CPR: { trades: 1, expectancyR: 1.531 },
+  PDH_PDL_CPR_15M: { trades: 63, expectancyR: 0.207 },
+  GAP_AND_GO: { trades: 27, expectancyR: 0.185 },
+  BB_SQUEEZE_BREAKOUT: { trades: 2, expectancyR: 0.179 },
+  ORB_SUPERTREND_15M: { trades: 53, expectancyR: 0.119 },
+  EMA_CROSS_9_21_15M: { trades: 35, expectancyR: 0.006 },
+  INSIDE_BAR_15M: { trades: 91, expectancyR: 0.006 },
+  VWAP_PULLBACK: { trades: 95, expectancyR: -0.083 },
+  GMMA_TREND: { trades: 177, expectancyR: -0.083 },
+  FAILED_BREAKOUT_TRAP: { trades: 132, expectancyR: -0.125 },
+  SMC_STRUCTURE: { trades: 55, expectancyR: -0.130 },
+  SUPERTREND_MOMENTUM: { trades: 82, expectancyR: -0.135 },
+  HOLY_GRAIL_15M: { trades: 197, expectancyR: -0.154 },
+  SMC_STRUCTURE_15M: { trades: 111, expectancyR: -0.190 },
+  ORB_SUPERTREND: { trades: 47, expectancyR: -0.210 },
+  EMA_CROSS_9_21: { trades: 29, expectancyR: -0.221 },
+  TECHNICAL_COMPOSITE: { trades: 25, expectancyR: -0.286 },
+};
+/** Every studied intraday trade together (n = 1,222). */
+export const STUDY_POOL_R = -0.086;
+/** A study this many trades deep counts half its own result, half the pool's. */
+const STUDY_SHRINK_TRADES = 20;
+
+/** The studied expectancy of `strategyId`, a thin study shrunk toward the pool; the pool when unstudied. */
+export function studyPriorR(strategyId: string): number {
+  const s = STUDY_PRIOR[strategyId];
+  if (!s) return STUDY_POOL_R;
+  return (s.trades * s.expectancyR + STUDY_SHRINK_TRADES * STUDY_POOL_R) / (s.trades + STUDY_SHRINK_TRADES);
+}
+
+/**
  * Automated ranking from deeply analysed closed PAPER trades, by profitability:
- * net result per trade after charges, then profit factor, then total R.
+ * net result per trade after charges — blended with the 12-month study until
+ * the paper record is deep enough to stand alone — then profit factor, then total R.
  * Qualified strategies (enough trades, positive expectancy, profit factor ≥ 1.0)
  * rank first, and the top `liveTopStrategies` (default 5) are promoted to LIVE.
  * The composite `score` is shown alongside but does not order the list.
  */
 export function paperLiveRanking(
   records: ReadonlyMap<string, StrategyRecord>,
-  cfg: Pick<AutoConfig, 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'> & Partial<Pick<AutoConfig, 'liveTopUnconditional'>>,
+  cfg: Pick<AutoConfig, 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'> & Partial<Pick<AutoConfig, 'liveTopUnconditional' | 'rankPriorTrades'>>,
 ): PaperRank[] {
+  const k = cfg.rankPriorTrades ?? 0;
   const enriched = [...records].map(([strategyId, r]) => {
     const wins = r.wins ?? Math.round((r.winRatePct ?? (r.expectancyR > 0 ? 50 : 25)) * r.trades / 100);
     const winRatePct = r.winRatePct ?? (r.trades > 0 ? Math.round((wins / r.trades) * 1000) / 10 : 0);
@@ -402,6 +456,7 @@ export function paperLiveRanking(
     const avgCaptureRatio = r.avgCaptureRatio ?? null;
     const targetHitRatePct = r.targetHitRatePct ?? 0;
     const score = strategyRankScore(r, cfg.liveMinPaperTrades);
+    const priorR = studyPriorR(strategyId);
     const qualified = cfg.liveTopUnconditional
       ? r.trades > 0
       : r.trades >= cfg.liveMinPaperTrades
@@ -421,11 +476,13 @@ export function paperLiveRanking(
       score,
       topFinding: r.topFinding ?? null,
       learnedTargetR: r.learnedTargetR ?? null,
+      priorR,
+      rankR: k > 0 ? (r.trades * r.expectancyR + k * priorR) / (r.trades + k) : r.expectancyR,
       qualified,
     };
   }).sort((a, b) =>
     Number(b.qualified) - Number(a.qualified)
-    || b.expectancyR - a.expectancyR
+    || b.rankR - a.rankR
     || b.profitFactor - a.profitFactor
     || b.expectancyR * b.trades - a.expectancyR * a.trades
     || b.trades - a.trades,

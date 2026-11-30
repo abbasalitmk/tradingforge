@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import {
   SystemClock, istHHMM, istDateKey, istMinutes, SESSION, rupeesToPaise, paiseToRupees, entrySession, type EntrySession,
-  type Paise, type Candle, type Tick, type Side, type Signal, type SizingMode, type Mode, type Product, pctOf, computeIndianCharges,
+  type Paise, type Candle, type Tick, type Side, type Signal, type SizingMode, type Mode, type Product, type PositionId, pctOf, computeIndianCharges,
 } from '@tradeforger/core';
 import { db, audit, closeDb, runMigrations } from '@tradeforger/db';
 import { TokenStore, UpstoxClient } from '@tradeforger/upstox';
@@ -319,6 +319,29 @@ async function flushJournal(): Promise<void> {
       journalBacklog.delete(id);
     } catch {
       return; // database still down; next tick retries
+    }
+  }
+}
+
+/**
+ * Best/worst excursion and the staged trail's stop, saved as they change. On
+ * 30 Nov PINELABS ran to +1.08R (breakeven armed), two deploys reloaded its
+ * entry snapshot with MFE 0, and it went on to a full −1R stop.
+ */
+const savedExcursion = new Map<PositionId, string>();
+
+async function persistExcursions(): Promise<void> {
+  const managing = trader.live().filter((p) => p.state === 'MANAGING');
+  const ids = new Set(managing.map((p) => p.id));
+  for (const id of savedExcursion.keys()) if (!ids.has(id)) savedExcursion.delete(id);
+  for (const p of managing) {
+    const sig = `${p.mfePaise}|${p.maePaise}|${p.virtualStopPaise ?? ''}`;
+    if (savedExcursion.get(p.id) === sig) continue;
+    try {
+      await positionStore.saveExcursion(p);
+      savedExcursion.set(p.id, sig);
+    } catch {
+      return; // database down; the next pass retries
     }
   }
 }
@@ -803,7 +826,7 @@ async function enterEquity(signal: Signal, product: Product, ai: AiDecision, met
     entry: signal.entry,
     stopLoss: signal.stopLoss,
     target: signal.target,
-    // Keep native exchange GTT trailing optional; stagedTrail runs cost-buffered BE + 1.25 ATR trail in manage().
+    // Keep native exchange GTT trailing optional; stagedTrail runs the cost-buffered breakeven, profit lock and 0.85 ATR trail in manage().
     trailingGap: state.auto.trailStop ? (Math.abs(signal.entry - signal.stopLoss) as Paise) : null,
     stagedTrail,
     costPaise: (signal.entry * qty) as Paise,
@@ -1754,6 +1777,7 @@ function startLoops(): void {
   setInterval(() => {
     if (journalBacklog.size > 0) void flushJournal();
   }, 5_000);
+  setInterval(() => void persistExcursions(), 5_000);
 
   // A long-running engine must re-seed each morning: daily bars are fetched once
   // and never extended by ticks, so swing strategies would otherwise keep

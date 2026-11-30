@@ -51,6 +51,20 @@ export class PositionStore {
         updated_at = now()`;
   }
 
+  /**
+   * Record how far an open position has run and where its trailing stop sits.
+   * These move between transitions, so without this a restart reloads the
+   * entry-time snapshot and the staged trail starts again from nothing. Only
+   * the three fields are merged, and only while the row is still MANAGING: a
+   * late write can never resurrect a position that has since closed.
+   */
+  async saveExcursion(p: ManagedPosition): Promise<void> {
+    const fields = { mfePaise: p.mfePaise, maePaise: p.maePaise, virtualStopPaise: p.virtualStopPaise ?? null };
+    await this.sql`
+      UPDATE positions SET snapshot = snapshot || ${this.sql.json(fields)}, updated_at = now()
+      WHERE id = ${p.id} AND state = 'MANAGING'`;
+  }
+
   /** Every position the engine must still manage or account for. */
   async loadOpen(): Promise<ManagedPosition[]> {
     const rows = await this.sql<{ state: PositionState; broker: BrokerId; snapshot: ManagedPosition }[]>`

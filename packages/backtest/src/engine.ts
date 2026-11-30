@@ -99,6 +99,11 @@ export interface TrailConfig {
   readonly breakevenLockR?: number;
   readonly trailFromR: number;
   readonly trailAtr: number;
+  /** Once the best excursion reaches `lockAtR`, the stop never sits below `lockMinR` of profit. */
+  readonly lockAtR?: number;
+  readonly lockMinR?: number;
+  /** Measure the best excursion from bar highs/lows (as live does off ticks) rather than closes. */
+  readonly fromExtreme?: boolean;
 }
 
 export const DEFAULT_BACKTEST: BacktestConfig = {
@@ -672,11 +677,16 @@ function simulate(
 
     // The bar has closed without an exit: tighten for the bars after it.
     if (cfg.trail) {
-      p.best = long ? Math.max(p.best, bar.close) : Math.min(p.best, bar.close);
+      const mark = cfg.trail.fromExtreme ? favourable : bar.close;
+      p.best = long ? Math.max(p.best, mark) : Math.min(p.best, mark);
       const bestR = toR(p.best);
       const tighter = (s: number): void => { if (long ? s > p.stop : s < p.stop) p.stop = s; };
       if (bestR >= cfg.trail.breakevenR) {
         const lock = (cfg.trail.breakevenLockR ?? 0) * p.risk;
+        tighter(long ? p.entryPrice + lock : p.entryPrice - lock);
+      }
+      if (cfg.trail.lockAtR !== undefined && cfg.trail.lockMinR !== undefined && bestR >= cfg.trail.lockAtR) {
+        const lock = cfg.trail.lockMinR * p.risk;
         tighter(long ? p.entryPrice + lock : p.entryPrice - lock);
       }
       const a = atrSeries?.[j];
