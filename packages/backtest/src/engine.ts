@@ -2,8 +2,8 @@ import {
   type Candle, type Signal, FixedClock, SESSION, paiseToRupees, istDateKey, istMinutes, entrySession,
 } from '@tradeforger/core';
 import {
-  type Params, type StrategyDefinition, type StrategyProfile,
-  completeBars15, trendBias15, marketDirection, dayChangePct, guardSignalStop, structureTarget,
+  type Params, type StrategyDefinition, type StrategyProfile, type MoveTable,
+  completeBars15, trendBias15, marketDirection, dayChangePct, guardSignalStop, structureTarget, remainingMoveAtr,
 } from '@tradeforger/strategy';
 import { atr, vwap } from '@tradeforger/indicators';
 import {
@@ -68,6 +68,12 @@ export interface BacktestConfig {
   regimeFadeMaxAdx?: number;
   /** Pull trend targets in front of the first resistance/support in the way (`structureTarget`). */
   structureTargets?: boolean;
+  /**
+   * Pull trend targets in to the move the day still usually gives from the
+   * signal's time and distance from the open (`remainingMoveAtr`), reached on
+   * `quantile`% of days; the min R:R then skips setups that cannot pay.
+   */
+  realisticTarget?: { readonly quantile: number; readonly table?: MoveTable };
   /** Close at the bar's close once `bars` have passed with MFE under `minMfeR` and the trade not in profit. */
   stall?: { readonly bars: number; readonly minMfeR: number };
   /**
@@ -420,7 +426,7 @@ function simulate(
   const trades: TradeRecord[] = [];
   const atrSeries = (cfg.trail || (intraday && ((cfg.maxVwapStretchAtr ?? 0) > 0 || (cfg.minStopAtr ?? 0) > 0 || cfg.retest))) ? atr(candles, 14) : null;
   const vwSeries = intraday && (cfg.maxVwapStretchAtr ?? 0) > 0 ? vwap(candles) : null;
-  const dailyStats = intraday && (cfg.maxTargetDailyAtr ?? 0) > 0 ? intradaySessionStats(candles) : null;
+  const dailyStats = intraday && ((cfg.maxTargetDailyAtr ?? 0) > 0 || cfg.realisticTarget) ? intradaySessionStats(candles) : null;
   const need5mContext = intraday && (cfg.htfBias || cfg.marketSeries);
   const fiveMinByClose = need5mContext
     ? new Map(raw5mCandles.map((c, idx) => [c.ts + FIVE_MIN_MS, idx]))
@@ -556,6 +562,18 @@ function simulate(
         }
         const room = ((adrCap - paiseToRupees(sig.entry)) * dir) / dAtr;
         if (!def.counterTrend && cfg.minRoomDailyAtr && room < cfg.minRoomDailyAtr) return null;
+      }
+    }
+
+    if (intraday && !def.counterTrend && cfg.realisticTarget && dailyStats) {
+      const entryRs = paiseToRupees(sig.entry);
+      const move = remainingMoveAtr(
+        sig.side, entryRs, dailyStats.dayOpen[sigIdx]!, dailyStats.priorAtr14[sigIdx]!,
+        meta.mins[sigIdx]! + barMinutes, cfg.realisticTarget.quantile, cfg.realisticTarget.table,
+      );
+      if (move !== null) {
+        const reach = entryRs + dir * move * dailyStats.priorAtr14[sigIdx]!;
+        if (long ? target > reach : target < reach) target = reach;
       }
     }
 

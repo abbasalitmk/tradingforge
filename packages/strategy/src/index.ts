@@ -11,3 +11,4 @@ export * from './universe.ts';
 export * from './bias.ts';
 export * from './sectors.ts';
 export * from './liquidity.ts';
+export * from './remainingMove.ts';

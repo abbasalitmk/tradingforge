@@ -209,6 +209,25 @@ A 31-trade live sample on 30 Nov had suggested the 0.75 cap (+0.27R on 8
 trades); the 12-month test did not confirm it, and the cap went back to 1.25
 the same day.
 
+**Time-aware "realistic" targets — tested, not adopted (30 Nov 2026).** How far
+a stock still moves before 15:05 shrinks steadily through the day: from the
+open, half of days give another ~0.30 daily ATR; by 12:15 ~0.16; by 14:15 ~0.08
+(`remainingMoveAtr`, `packages/strategy/src/remainingMove.ts`; the table is
+the same within 0.01–0.03 ATR built from either half of the year). Pulling each
+target in to that move and skipping setups below the minimum R:R raised the
+target hit rate (16% → 24–29%) but lost more per trade, out of sample (table
+from one half of the year, tested on the other):
+
+| Target | Jan–May | Jun–Nov | Overall |
+|---|---|---|---|
+| 1.8R, cap 1.25 (production) | −0.052R | −0.116R | −0.080R |
+| reached on 30% of days | −0.043R | −0.215R | −0.099R |
+| reached on 40% of days | −0.084R | −0.306R | −0.150R |
+| 40%, min R:R 1.0 | −0.106R | −0.230R | −0.150R |
+| 50%, min R:R 1.0 | −0.140R | −0.213R | −0.165R |
+
+It stays a backtester option (`realisticTarget`), off in live trading.
+
 ---
 
 ## 4. Ranking: the ensemble quality score
