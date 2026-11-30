@@ -60,6 +60,8 @@ export interface TradeLogEntry {
   maeR: number | null;
   mfeR: number | null;
   quality: number | null;
+  /** LIVE filters the trade failed that aggressive PAPER skipped; empty when it passed them all. */
+  paperSkipped?: readonly string[];
   analysis?: ClosedTradeAnalysis;
 }
 
@@ -197,6 +199,7 @@ export class TradeMemory {
       maeR: risk > 0 ? p.maePaise / risk : null,
       mfeR: risk > 0 ? p.mfePaise / risk : null,
       quality: p.quality ?? null,
+      paperSkipped: p.paperSkipped ?? [],
     };
   }
 
@@ -219,7 +222,7 @@ export class TradeMemory {
           ${e.stopLoss}, ${e.target}, ${e.exitTime !== null ? new Date(e.exitTime) : null}, ${e.exitPrice},
           ${e.exitReason}, ${e.slippage}, ${e.charges}, ${e.grossPnl}, ${e.netPnl}, ${e.rMultiple},
           ${e.maeR}, ${e.mfeR}, ${e.quality},
-          ${this.sql.json({ underlying: p.underlyingSymbol ?? null, contract: (p.contract ?? null) as never, product: p.product, analysis: analysis as never })}
+          ${this.sql.json({ underlying: p.underlyingSymbol ?? null, contract: (p.contract ?? null) as never, product: p.product, paperSkipped: [...(e.paperSkipped ?? [])], analysis: analysis as never })}
         ) ON CONFLICT (position_id) DO NOTHING`;
     } catch (err) {
       console.error('[trade memory] write failed', err instanceof Error ? err.message : err);
@@ -258,7 +261,8 @@ export class TradeMemory {
         mfeR: num(r['mfe_r']),
         quality: num(r['quality']),
       };
-      const meta = (r['metadata'] ?? {}) as { analysis?: ClosedTradeAnalysis };
+      const meta = (r['metadata'] ?? {}) as { analysis?: ClosedTradeAnalysis; paperSkipped?: string[] };
+      entry.paperSkipped = meta.paperSkipped ?? [];
       entry.analysis = meta.analysis ?? analyzeClosedTrade(entry);
       return entry;
     });

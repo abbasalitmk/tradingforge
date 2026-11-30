@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, paperLiveRanking, strategyRankScore, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, paperLiveRanking, strategyRankScore, learnedTargetR, filterStudy, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 
@@ -21,7 +21,8 @@ const setup = (over: Partial<Parameters<typeof decide>[0]> = {}): Parameters<typ
 });
 const equity: Target = { instrumentKey: 'NSE_EQ|X', symbol: 'X', fnoUnderlying: false, cashTradeable: true };
 const index: Target = { instrumentKey: 'NSE_FO|1', symbol: 'NIFTY', fnoUnderlying: true, cashTradeable: false };
-const on: AutoConfig = { ...DEFAULT_AUTO, enabled: true };
+/** Aggressive PAPER off, so PAPER cases see every filter LIVE does. */
+const on: AutoConfig = { ...DEFAULT_AUTO, enabled: true, paperAggressive: false };
 const paper = { mode: 'PAPER' as const, approved: () => false, entriesToday: 0 };
 /** LIVE with the approval gate satisfied, for the LIVE-only caps. */
 const liveOk = { ...paper, mode: 'LIVE' as const, approved: () => true };
@@ -56,10 +57,12 @@ describe('autonomous entry decision', () => {
     expect(decide(setup(), index, fno, paper)).toEqual({ route: 'FNO', blockers: [] });
   });
 
-  it('routes swing setups to delivery only when swing is enabled', () => {
-    expect(decide(setup({ style: 'SWING' }), equity, on, paper).blockers).toContain('swing segment off');
+  it('routes swing setups to delivery only when swing is enabled, except in PAPER', () => {
+    expect(decide(setup({ style: 'SWING' }), equity, on, liveOk).blockers).toContain('swing segment off');
     const swing = { ...on, segments: { ...on.segments, swing: true } };
-    expect(decide(setup({ style: 'SWING' }), equity, swing, paper).route).toBe('EQ_SWING');
+    expect(decide(setup({ style: 'SWING' }), equity, swing, liveOk).route).toBe('EQ_SWING');
+    // PAPER skips no strategy: both cash segments are open whatever the toggles.
+    expect(decide(setup({ style: 'SWING' }), equity, on, paper).route).toBe('EQ_SWING');
   });
 
   it('honours the strategy allow-list and the daily entry cap', () => {
@@ -90,8 +93,9 @@ describe('autonomous entry decision', () => {
 
   it('maps the dashboard strategy mode onto the segments decide() reads', () => {
     const swingOnly = { ...on, segments: segmentsForMode('SWING', on.segments) };
-    expect(decide(setup(), equity, swingOnly, paper).blockers).toContain('intraday segment off');
-    expect(decide(setup({ style: 'SWING' }), equity, swingOnly, paper).route).toBe('EQ_SWING');
+    expect(decide(setup(), equity, swingOnly, liveOk).blockers).toContain('intraday segment off');
+    expect(decide(setup({ style: 'SWING' }), equity, swingOnly, liveOk).route).toBe('EQ_SWING');
+    expect(decide(setup(), equity, swingOnly, paper).route).toBe('EQ_INTRADAY');
 
     const both = segmentsForMode('BOTH', { intraday: false, swing: false, fno: true });
     expect(both).toEqual({ intraday: true, swing: true, fno: true });
@@ -155,6 +159,15 @@ describe('autonomous entry decision', () => {
     expect(rank.find((r) => r.strategyId === 'B')!.qualified).toBe(true);
     expect(rank.find((r) => r.strategyId === 'C')!.live).toBe(false);
     expect(rank.find((r) => r.strategyId === 'A')!.score).toBeGreaterThan(rank.find((r) => r.strategyId === 'E')!.score);
+    // Ordered by profit per trade: qualified A, E, B, then the unqualified C, D.
+    expect(rank.map((r) => r.strategyId)).toEqual(['A', 'E', 'B', 'C', 'D']);
+
+    // A steadier but less profitable record no longer outranks a more profitable one.
+    const byProfit = paperLiveRanking(new Map([
+      ['STEADY', { trades: 40, expectancyR: 0.15, profitFactor: 1.3, winRatePct: 70, maxDrawdownR: 1 }],
+      ['PROFIT', { trades: 40, expectancyR: 0.40, profitFactor: 1.6, winRatePct: 35, maxDrawdownR: 5 }],
+    ]), { liveTopStrategies: 1, liveMinPaperTrades: 30, liveMinPaperExpectancyR: 0.1 });
+    expect(byProfit.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['PROFIT']);
 
     // Default top-5 promotion cleanly picks 5 qualified strategies and excludes the 6th.
     expect(DEFAULT_AUTO.liveTopStrategies).toBe(5);
@@ -169,6 +182,32 @@ describe('autonomous entry decision', () => {
     const top5 = paperLiveRanking(six, DEFAULT_AUTO);
     expect(top5.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['S1', 'S2', 'S3', 'S4', 'S5']);
     expect(top5.find((r) => r.strategyId === 'S6')!.live).toBe(false);
+  });
+
+  it('learns the target that would have banked the most from paper excursions', () => {
+    const costR = 0.2;
+    // Most trades peak near 1.5R and fade; few reach 2.5R.
+    const fades = Array.from({ length: 16 }, () => ({ rMultiple: -0.3, mfeR: 1.6, costR }));
+    const losers = Array.from({ length: 10 }, () => ({ rMultiple: -1.2, mfeR: 0.2, costR }));
+    const runners = Array.from({ length: 2 }, () => ({ rMultiple: 2.3, mfeR: 2.5, costR }));
+    const samples = [...fades, ...losers, ...runners];
+    expect(learnedTargetR(samples, 1.5, 2.5)).toBe(1.6);
+    // Never below the operator's minimum R:R, never above the target trades were taken with.
+    expect(learnedTargetR(samples, 1.8, 2.5)).toBeGreaterThanOrEqual(1.8);
+    expect(learnedTargetR(runners.concat(runners, runners, runners, runners, runners, runners, runners, runners, runners), 1.5, 1.8)).toBe(1.8);
+    expect(learnedTargetR(samples.slice(0, 19), 1.5, 2.5)).toBeNull();
+  });
+
+  it('studies whether each LIVE filter blocks the worse paper trades', () => {
+    const trades = [
+      ...Array.from({ length: 20 }, () => ({ rMultiple: -0.5, paperSkipped: ['MARKET'] })),
+      ...Array.from({ length: 20 }, () => ({ rMultiple: 0.4, paperSkipped: ['VWAP_STRETCH'] })),
+      ...Array.from({ length: 20 }, () => ({ rMultiple: 0.1 })),
+    ];
+    const study = new Map(filterStudy(trades).map((r) => [r.filter, r]));
+    expect(study.get('MARKET')).toMatchObject({ blockedTrades: 20, blockedExpectancyR: -0.5, passedTrades: 40, verdict: 'HELPS' });
+    expect(study.get('VWAP_STRETCH')!.verdict).toBe('HURTS');
+    expect(study.get('HTF_BIAS')).toMatchObject({ blockedTrades: 0, verdict: null });
   });
 
   it('in LIVE, a paper-ranked strategy may lead without approval; others still need it', () => {

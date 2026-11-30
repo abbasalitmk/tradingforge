@@ -56,6 +56,7 @@ interface AutoConfig {
   retestAtr: number;
   retestBars: number;
   liveFromPaper: boolean;
+  paperAggressive: boolean;
   paperMaxEntriesPerDay: number;
   paperMaxOpenPositions: number;
   paperCapital: number;
@@ -77,9 +78,24 @@ interface PaperRank {
   targetHitRatePct?: number;
   score?: number;
   topFinding?: string | null;
+  learnedTargetR?: number | null;
   qualified: boolean;
   live: boolean;
 }
+
+interface FilterStudyRow {
+  filter: string;
+  blockedTrades: number;
+  blockedExpectancyR: number | null;
+  passedTrades: number;
+  passedExpectancyR: number | null;
+  verdict: 'HELPS' | 'HURTS' | null;
+}
+
+const FILTER_LABEL: Record<string, string> = {
+  MARKET: 'NIFTY direction', REL_STRENGTH: 'Relative strength', HTF_BIAS: '15-min trend',
+  VWAP_STRETCH: 'VWAP stretch', PRICE_RANGE: 'Price range',
+};
 
 interface ClosedTradeAnalysisView {
   verdict: 'WIN' | 'SCRATCH' | 'LOSS';
@@ -175,6 +191,8 @@ interface LiveAnalysisResponse {
   feedIssue?: string | null;
   breakers?: Array<{ id: string; detail: string }>;
   paperRanking?: PaperRank[];
+  pooledTargetR?: number | null;
+  filterStudy?: FilterStudyRow[];
   recentTradeAnalyses?: RecentTradeAnalysis[];
   fno?: {
     deskEnabled: boolean;
@@ -202,7 +220,7 @@ type Draft = Pick<AutoConfig,
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketAboveOpen' | 'relativeStrength' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
-  | 'liveFromPaper' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'>;
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
   minQuality: a.minQuality, minRewardRisk: a.minRewardRisk, minNetRewardRisk: a.minNetRewardRisk, confirmSeconds: a.confirmSeconds,
@@ -230,6 +248,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   retestAtr: a.retestAtr ?? 0.25,
   retestBars: a.retestBars ?? 3,
   liveFromPaper: a.liveFromPaper ?? true,
+  paperAggressive: a.paperAggressive ?? true,
   paperMaxEntriesPerDay: a.paperMaxEntriesPerDay ?? 100,
   paperMaxOpenPositions: a.paperMaxOpenPositions ?? 20,
   paperCapital: a.paperCapital ?? 200_000,
@@ -352,6 +371,7 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
       retestAtr: draft.retestAtr,
       retestBars: draft.retestBars,
       liveFromPaper: draft.liveFromPaper,
+      paperAggressive: draft.paperAggressive,
       paperMaxEntriesPerDay: draft.paperMaxEntriesPerDay,
       paperMaxOpenPositions: draft.paperMaxOpenPositions,
       paperCapital: draft.paperCapital,
@@ -559,6 +579,10 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
           <Chip on={draft.liveFromPaper} onClick={() => setDraft({ ...draft, liveFromPaper: !draft.liveFromPaper })}
             title="Let the top paper strategies (by their own recent paper results) trade LIVE, besides approved ones, once they have enough paper trades at a good enough average">
             LIVE from paper ranking {draft.liveFromPaper ? 'on' : 'off'}
+          </Chip>
+          <Chip on={draft.paperAggressive} onClick={() => setDraft({ ...draft, paperAggressive: !draft.paperAggressive })}
+            title="PAPER skips the market-context filters (NIFTY direction, relative strength, 15-min trend, VWAP stretch, price range) so every strategy trades as often as it signals; quality, R:R, stop, chase and staleness gates still apply. Each paper trade records the filters it skipped, for the filter study">
+            Aggressive PAPER {draft.paperAggressive ? 'on' : 'off'}
           </Chip>
           <Chip on={draft.retestEntry} onClick={() => setDraft({ ...draft, retestEntry: !draft.retestEntry })}
             title="Instead of buying at market when a breakout bar closes, rest the entry a little back toward the breakout and fill only if price returns within the set bars">
@@ -781,7 +805,7 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
       <Panel
         title="Automated Paper Ranking → LIVE Top 5"
         subtitle={live.auto.liveFromPaper
-          ? `PAPER runs every strategy unconditionally (up to ${live.auto.paperMaxEntriesPerDay}/day, ${live.auto.paperMaxOpenPositions} open). Every closed trade is deeply analysed and scored (0–100); only the top ${live.auto.liveTopStrategies} qualified strategies (${live.auto.liveMinPaperTrades}+ trades, avg ≥ ${live.auto.liveMinPaperExpectancyR}R, PF ≥ 1.0) promote to LIVE.`
+          ? `PAPER runs every strategy unconditionally (up to ${live.auto.paperMaxEntriesPerDay}/day, ${live.auto.paperMaxOpenPositions} open). Strategies rank by profit per trade after charges; only the top ${live.auto.liveTopStrategies} qualified strategies (${live.auto.liveMinPaperTrades}+ trades, avg ≥ ${live.auto.liveMinPaperExpectancyR}R, PF ≥ 1.0) promote to LIVE. LIVE targets are learned from how far each strategy's paper trades ran (pooled: ${live.pooledTargetR != null ? `${live.pooledTargetR.toFixed(1)}R` : `${live.auto.targetR}R until 30 trades`}).`
           : 'LIVE from paper ranking is off — only approved strategies trade LIVE.'}
       >
         {(live.paperRanking ?? []).length === 0
@@ -792,7 +816,7 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
                 <thead>
                   <tr>
                     <th style={th}>#</th><th style={th}>Strategy</th><th style={th}>Score</th><th style={th}>Trades (Win%)</th>
-                    <th style={th}>Avg R</th><th style={th}>PF</th><th style={th}>Avg MFE / Hit%</th><th style={th}>Max DD</th><th style={th}>Primary Finding</th><th style={th}>LIVE</th>
+                    <th style={th}>Avg R</th><th style={th}>PF</th><th style={th}>Avg MFE / Hit%</th><th style={th}>Max DD</th><th style={th}>LIVE Target</th><th style={th}>Primary Finding</th><th style={th}>LIVE</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -806,10 +830,47 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
                       <td style={{ padding: '6px 10px' }}>{r.profitFactor != null ? r.profitFactor.toFixed(2) : '—'}</td>
                       <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.avgMfeR != null ? `${r.avgMfeR.toFixed(2)}R` : '—'}{r.targetHitRatePct != null ? ` · ${r.targetHitRatePct.toFixed(0)}% tgt` : ''}</td>
                       <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.maxDrawdownR != null ? `${r.maxDrawdownR.toFixed(2)}R` : '—'}</td>
+                      <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.learnedTargetR != null ? `${r.learnedTargetR.toFixed(1)}R` : live.pooledTargetR != null ? `${live.pooledTargetR.toFixed(1)}R pooled` : `${live.auto.targetR}R`}</td>
                       <td style={{ padding: '6px 10px', fontSize: 11, color: 'var(--muted)' }}>{r.topFinding ?? '—'}</td>
                       <td style={{ padding: '6px 10px' }}>{r.live ? <Pill color="var(--ok)">TOP {live.auto.liveTopStrategies} LIVE</Pill> : r.qualified ? 'qualified (outside top)' : `needs ${Math.max(0, live.auto.liveMinPaperTrades - r.trades)} more${r.expectancyR < live.auto.liveMinPaperExpectancyR ? ` & ≥ ${live.auto.liveMinPaperExpectancyR}R` : ''}`}</td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+      </Panel>
+
+      <Panel
+        title="LIVE Filter Study"
+        subtitle="Aggressive PAPER takes trades LIVE's market filters would block and tags them. Comparing those trades with the rest shows whether each filter protects LIVE or only costs it trades (verdict after 20 trades on each side)."
+      >
+        {(live.filterStudy ?? []).length === 0
+          ? <Note>No closed paper trades yet.</Note>
+          : (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    <th style={th}>LIVE filter</th><th style={th}>Trades it would block</th><th style={th}>Trades it passes</th><th style={th}>Verdict</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(live.filterStudy ?? []).map((f) => {
+                    const fmt = (n: number, r: number | null) => `${n}${r !== null ? ` · ${r >= 0 ? '+' : ''}${r.toFixed(2)}R` : ''}`;
+                    return (
+                      <tr key={f.filter} style={{ borderTop: '1px solid var(--border)' }}>
+                        <td style={{ padding: '6px 10px', fontWeight: 600 }}>{FILTER_LABEL[f.filter] ?? f.filter}</td>
+                        <td style={{ padding: '6px 10px' }}>{fmt(f.blockedTrades, f.blockedExpectancyR)}</td>
+                        <td style={{ padding: '6px 10px' }}>{fmt(f.passedTrades, f.passedExpectancyR)}</td>
+                        <td style={{ padding: '6px 10px' }}>
+                          {f.verdict === 'HELPS' ? <Pill color="var(--ok)">HELPS — keep in LIVE</Pill>
+                            : f.verdict === 'HURTS' ? <Pill color="var(--warn)">HURTS — consider off</Pill>
+                              : <span style={{ color: 'var(--muted)' }}>collecting</span>}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

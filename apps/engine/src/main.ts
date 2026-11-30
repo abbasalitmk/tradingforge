@@ -35,8 +35,8 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, DEFAULT_AUTO, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking,
-  type AutoConfig, type DecisionContext, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy,
+  type AutoConfig, type ExcursionSample, type FilterStudyRow, type DecisionContext, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
 import { ResearchLab } from './research.ts';
@@ -694,6 +694,7 @@ interface EntryMeta {
   readonly strategyId: string;
   readonly strategyVersion?: string | undefined;
   readonly quality: number;
+  readonly paperSkipped?: readonly string[] | undefined;
 }
 type EntryResult = { ok: true; detail?: string } | { ok: false; reason: string };
 
@@ -817,6 +818,7 @@ async function enterEquity(signal: Signal, product: Product, ai: AiDecision, met
     strategyId: meta.strategyId,
     ...(meta.strategyVersion ? { strategyVersion: meta.strategyVersion } : {}),
     quality: meta.quality,
+    ...(meta.paperSkipped?.length ? { paperSkipped: meta.paperSkipped } : {}),
   });
   return r.ok
     ? { ok: true, detail: `${qty} × ₹${entryRs.toFixed(2)}${retest ? ` (retest order, ${state.auto.retestBars} bars)` : ''} · net R:R ${netRR.toFixed(2)} after ~₹${costAtTarget.toFixed(2)} charges${stagedTrail ? ' · staged trail' : state.auto.trailStop ? ' · trailing stop' : ''}` }
@@ -1331,8 +1333,24 @@ let strategyRecords = new Map<string, StrategyRecord>();
 /** Each strategy's PAPER record whatever the mode: the ranking LIVE eligibility is drawn from. */
 let paperRecords = new Map<string, StrategyRecord>();
 let recentTradeAnalyses: TradeLogEntry[] = [];
+/** Target learned from every intraday PAPER trade: LIVE's target for a strategy with too few of its own. */
+let pooledTargetR: number | null = null;
+/** Whether each LIVE filter's blocked PAPER trades did worse than the rest. */
+let filterStudyRows: FilterStudyRow[] = [];
 /** Rolling window per strategy: recent behaviour matters more than last quarter's. */
 const RECORD_WINDOW = 50;
+/** Trades the pooled target needs, across all strategies. */
+const POOLED_TARGET_MIN_TRADES = 30;
+
+const excursionsOf = (entries: readonly TradeLogEntry[]): ExcursionSample[] => entries.flatMap((t) => {
+  const riskRs = Math.abs(t.plannedEntry - t.stopLoss) * t.quantity;
+  return t.style === 'INTRADAY' && t.mfeR !== null && riskRs > 0
+    ? [{ rMultiple: t.rMultiple!, mfeR: t.mfeR, costR: t.charges / riskRs }]
+    : [];
+});
+
+const learnTarget = (entries: readonly TradeLogEntry[], minTrades?: number): number | null =>
+  learnedTargetR(excursionsOf(entries), state.auto.minRewardRisk, state.auto.targetR, minTrades);
 
 function summarizeStrategyTrades(entries: readonly TradeLogEntry[]): StrategyRecord {
   const n = entries.length;
@@ -1384,6 +1402,7 @@ function summarizeStrategyTrades(entries: readonly TradeLogEntry[]): StrategyRec
     avgCaptureRatio: captures.length ? Math.round((captures.reduce((a, x) => a + x, 0) / captures.length) * 100) / 100 : null,
     targetHitRatePct: Math.round((targetHits / n) * 1000) / 10,
     topFinding,
+    learnedTargetR: learnTarget(entries),
   };
 }
 
@@ -1403,6 +1422,9 @@ async function refreshStrategyRecords(): Promise<void> {
   };
   strategyRecords = recordsOf(currentMode() === 'LIVE');
   paperRecords = recordsOf(false);
+  const paperTrades = all.filter((t) => t.mode !== 'LIVE');
+  pooledTargetR = learnTarget(paperTrades.slice(0, RECORD_WINDOW * 4), POOLED_TARGET_MIN_TRADES);
+  filterStudyRows = filterStudy(paperTrades.filter((t) => t.style === 'INTRADAY').map((t) => ({ rMultiple: t.rMultiple!, paperSkipped: t.paperSkipped ?? [] })));
 }
 
 /** Everything `decide()` needs to know about the account right now. */
@@ -1434,6 +1456,7 @@ function decisionContext(): DecisionContext {
     },
     record: (id) => strategyRecords.get(id) ?? null,
     verdict: (id) => registry.activeVerdict(id),
+    learnedTargetR: (id) => paperRecords.get(id)?.learnedTargetR ?? pooledTargetR,
   };
 }
 
@@ -1467,7 +1490,10 @@ async function act(a: LiveAnalysis, s: LiveSetup): Promise<void> {
   await recordSignal(lead, ai);
   if (ai.blocked) return log('AI_BLOCKED', ai.rationale);
 
-  const meta: EntryMeta = { strategyId: s.primaryStrategyId, strategyVersion: strategyVersionFor(s.primaryStrategyId), quality: s.quality };
+  const meta: EntryMeta = {
+    strategyId: s.primaryStrategyId, strategyVersion: strategyVersionFor(s.primaryStrategyId), quality: s.quality,
+    paperSkipped: s.paperSkipped,
+  };
   const r = s.route === 'FNO'
     ? await enterFno(a.symbol, lead, ai, meta)
     : await enterEquity(lead, s.route === 'EQ_SWING' ? 'D' : 'I', ai, meta);
@@ -2197,6 +2223,8 @@ const server = createServer(async (req, res) => {
       })),
       // Paper results ranked best first; top 5 qualified are promoted to LIVE (`live`).
       paperRanking: paperLiveRanking(paperRecords, state.auto),
+      pooledTargetR,
+      filterStudy: filterStudyRows,
       recentTradeAnalyses,
     });
   }

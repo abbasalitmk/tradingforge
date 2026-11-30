@@ -70,6 +70,8 @@ export interface TradeIntent {
   readonly strategyVersion?: string;
   /** Hybrid setup quality (0-100) at entry. */
   readonly quality?: number;
+  /** LIVE filters this PAPER entry failed and aggressive PAPER skipped. */
+  readonly paperSkipped?: readonly string[];
 }
 
 export interface ManagedPosition extends PositionRecord {
@@ -93,6 +95,7 @@ export interface ManagedPosition extends PositionRecord {
   readonly strategyId?: string;
   readonly strategyVersion?: string;
   readonly quality?: number;
+  readonly paperSkipped?: readonly string[];
   /** Best and worst per-unit excursion from the fill while open, paise (MFE ≥ 0, MAE ≤ 0). */
   mfePaise: number;
   maePaise: number;
@@ -328,6 +331,7 @@ export class Trader {
         ...(intent.strategyId ? { strategyId: intent.strategyId } : {}),
         ...(intent.strategyVersion ? { strategyVersion: intent.strategyVersion } : {}),
         ...(intent.quality !== undefined ? { quality: intent.quality } : {}),
+        ...(intent.paperSkipped?.length ? { paperSkipped: intent.paperSkipped } : {}),
         mfePaise: 0,
         maePaise: 0,
         filledAt: null,

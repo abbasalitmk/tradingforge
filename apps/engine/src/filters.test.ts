@@ -18,6 +18,8 @@ const PRODUCTION = AutoConfigSchema.parse({
   minRoomDailyAtr: 0.5, maxEntryChaseAtr: 0.5, stagedTrail: true, maxCostPctOfRisk: 20, maxOpenPositions: 5, maxPerStrategy: 2,
   maxSameSide: 3, trailStop: false, pauseLosingStrategies: true, skipFailedStrategies: false, tradeSide: 'BUY', autoUniverse: true,
   autoUniverseSize: 15, maxLeverage: 3, autoUniverseMinTurnoverCr: 25, maxSpreadPct: 0.15, stallExit: false, stallBars: 4, stallMinR: 0.25,
+  // Every LIVE filter is checked here; aggressive PAPER's skips are tested on their own below.
+  paperAggressive: false,
 });
 
 const up = { side: 'BUY' as const, vwapSide: 'BUY' as const, emaSide: 'BUY' as const, close: 101, vwap: 100, ema20: 100.5, ema50: 99, adx: 28, reason: '15-min up' };
@@ -88,6 +90,21 @@ describe('production AutoPilot filters', () => {
       expect(b.some((x) => reason.test(x)), `blockers were: ${JSON.stringify(b)}`).toBe(true);
     });
   }
+  it('aggressive PAPER skips the market-context filters and records which, keeping the quality gates', () => {
+    const aggressive = (s: Partial<Setup>, c: Partial<DecisionContext> = {}) =>
+      decide({ ...clean, ...s }, target, { ...PRODUCTION, paperAggressive: true }, { ...ctx, ...c });
+    const against = aggressive({
+      entry: 3500, stopLoss: 3465, target: 3587.5, barCloseEntry: 3500, signalEntry: 3500, marketSide: 'SELL', relStrengthPct: -0.4, vwapStretchAtr: 6,
+      bias: { ...up, side: 'SELL', vwapSide: 'SELL', emaSide: 'SELL', reason: 'down' },
+    });
+    expect(against.blockers).toEqual([]);
+    expect(against.paperSkipped?.sort()).toEqual(['HTF_BIAS', 'MARKET', 'PRICE_RANGE', 'REL_STRENGTH', 'VWAP_STRETCH']);
+    expect(aggressive({}).paperSkipped).toBeUndefined();
+    // Setup quality still decides, and LIVE keeps every filter.
+    expect(aggressive({ quality: 65, rewardRisk: 1.2 }).blockers).toEqual(expect.arrayContaining(['quality 65 < 70', 'R:R 1.20 < 1.5']));
+    expect(aggressive({ stopLoss: 497.5, target: 506.25 }).blockers.join()).toMatch(/stop 0\.50% from entry/);
+    expect(aggressive({ marketSide: 'SELL' }, { mode: 'LIVE', paperLive: () => true }).blockers.join()).toMatch(/NIFTY is falling/);
+  });
 });
 
 describe('production stock-picking filters', () => {

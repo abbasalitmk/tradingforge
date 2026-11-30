@@ -7,9 +7,10 @@ Research history and backtest tables live in [05-TRADING-SYSTEM.md](05-TRADING-S
 
 > **Status, 27 Nov 2026.** The server runs in **PAPER** with **AutoPilot on**
 > (it stays on across restarts). LIVE is armed only from the dashboard.
-> **PAPER trades every strategy, failed ones included.** **LIVE trades the
-> approved strategies (today `PDH_PDL_CPR`) plus the top 3 of the paper ranking**
-> — each needs 30+ paper trades averaging ≥ +0.10R first (§5). Until a strategy
+> **PAPER trades every strategy, failed ones and swing ones included, aggressively**
+> (market-context filters skipped, §5). **LIVE trades the approved strategies
+> (today `PDH_PDL_CPR`) plus the top 5 of the paper ranking, ranked by profit per
+> trade after charges** — each needs 30+ paper trades averaging ≥ +0.10R first (§5). Until a strategy
 > earns that in paper, LIVE trades only `PDH_PDL_CPR`. **Over 20 months of data no intraday rule set is profitable
 > after charges** (§11); paper trading is collecting forward results.
 
@@ -240,7 +241,7 @@ every rule blocking each setup. Production values:
 | Rule | Value |
 |---|---|
 | **Enabled strategies** | **all** (AutoPilot's list is empty = every strategy), re-enabled 27 Nov 2026 at the owner's request. The 7 failed ones stay blocked by "Skip failed strategies". The best three 20-month records are `GAP_AND_GO`, `PDH_PDL_CPR`, `PDH_PDL_CPR_15M`; the rest lost 0.2–0.5R a trade (§3.4) |
-| **LIVE** | the lead must have a human-**APPROVED** version **or be in the top 3 of the paper ranking** — strategies ranked by their own last 50 paper trades after charges, each needing **30+ paper trades averaging ≥ +0.10R**. Re-ranked every minute; a strategy that drops out of the top or below the bar stops trading LIVE. Settings: AutoPilot → LIVE from paper ranking, top N, min trades, min average. The ranking is on the AutoPilot page |
+| **LIVE** | the lead must have a human-**APPROVED** version **or be in the top 5 of the paper ranking** — strategies ranked by profitability (average net R, then profit factor, then total R) over their own last 50 paper trades after charges, each needing **30+ paper trades averaging ≥ +0.10R**. Re-ranked every minute; a strategy that drops out of the top or below the bar stops trading LIVE. Settings: AutoPilot → LIVE from paper ranking, top N, min trades, min average. The ranking is on the AutoPilot page |
 | Failed validation | **traded in PAPER** (Skip failed strategies: off), so every strategy builds a paper record; in LIVE a failed strategy needs a paper-ranking place like any other |
 | Losing strategy | paused after **20+** of its own trades in this mode with negative expectancy (Pause losing strategies: on) |
 
@@ -254,6 +255,23 @@ PAPER builds the strategy ranking, so it trades far more freely than LIVE.
 | Per sector | **2** open positions per NSE industry | 20 |
 | Losing-strategy pause | after 20+ of its own live trades at negative expectancy | off — every strategy keeps trading to reach the ranking's 30-trade sample |
 | Per stock | one position at a time | one position at a time |
+| Segment toggles | intraday / swing as set | both cash segments always open, so swing strategies keep a record |
+| Market-context filters | NIFTY direction, relative strength, 15-min trend, VWAP stretch, price range | **skipped** (Aggressive PAPER, on by default); each trade is tagged with the ones it failed |
+
+**Learning from paper trades.** Two things are re-learned every minute from the
+closed PAPER trades (operator exits excluded):
+
+- **LIVE target.** For each strategy with 20+ intraday paper trades, the target
+  (in R, between the minimum R:R and `targetR`) that would have banked the most:
+  a trade whose peak reached it books it less charges, the rest keep their real
+  result. Strategies with fewer use the pooled figure from all paper trades (30+).
+  PAPER keeps `targetR`, so its trades keep showing how far moves really run.
+  Why: of 32 intraday trades to 30 Nov, none planned at 2.2R or more reached its
+  target (median peak +0.59R), while 8 went +0.5R or more in profit and closed at
+  or below zero.
+- **Filter study.** For each market-context filter, the paper trades it would
+  have blocked against the rest. After 20 trades on each side the AutoPilot page
+  says whether the filter HELPS (keep it in LIVE) or HURTS (it only costs trades).
 
 ---
 

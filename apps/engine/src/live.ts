@@ -231,6 +231,13 @@ export const AutoConfigSchema = z.object({
    * keeps maxEntriesPerDay / maxOpenPositions and the rest.
    */
   paperMaxEntriesPerDay: z.number().int().min(1).max(500).default(100),
+  /**
+   * Aggressive PAPER: skip the market-context filters (NIFTY direction,
+   * relative strength, 15-min trend, VWAP stretch, price range) so every
+   * strategy trades as often as it signals. The setup-quality gates — quality,
+   * R:R, minimum stop, chase, staleness, room left in the day — still apply.
+   */
+  paperAggressive: z.boolean().default(true),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(20),
   /** Virtual capital (₹) for PAPER sizing; PAPER also skips spend-per-trade and deployed ceilings. */
   paperCapital: z.number().min(10_000).max(10_000_000).default(200_000),
@@ -294,6 +301,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   liveFromPaper: true,
   paperMaxEntriesPerDay: 100,
   paperMaxOpenPositions: 20,
+  paperAggressive: true,
   paperCapital: 200_000,
   liveTopStrategies: 5,
   liveMinPaperTrades: 30,
@@ -313,6 +321,8 @@ export interface PaperRank {
   readonly targetHitRatePct: number;
   readonly score: number;
   readonly topFinding: string | null;
+  /** Target (R) LIVE uses for this strategy, learned from its paper trades; null until it has enough. */
+  readonly learnedTargetR: number | null;
   /** Enough paper trades at a positive expectancy and profit factor to qualify for LIVE. */
   readonly qualified: boolean;
   /** Qualified and inside the top `liveTopStrategies` (top 5): may lead LIVE entries. */
@@ -343,10 +353,11 @@ export function strategyRankScore(r: StrategyRecord, minTrades = 30): number {
 }
 
 /**
- * Automated ranking from deeply analysed closed PAPER trades.
+ * Automated ranking from deeply analysed closed PAPER trades, by profitability:
+ * net result per trade after charges, then profit factor, then total R.
  * Qualified strategies (enough trades, positive expectancy, profit factor ≥ 1.0)
- * rank first by composite score, and the top `liveTopStrategies` (default 5)
- * are promoted to LIVE.
+ * rank first, and the top `liveTopStrategies` (default 5) are promoted to LIVE.
+ * The composite `score` is shown alongside but does not order the list.
  */
 export function paperLiveRanking(
   records: ReadonlyMap<string, StrategyRecord>,
@@ -377,12 +388,14 @@ export function paperLiveRanking(
       targetHitRatePct,
       score,
       topFinding: r.topFinding ?? null,
+      learnedTargetR: r.learnedTargetR ?? null,
       qualified,
     };
   }).sort((a, b) =>
     Number(b.qualified) - Number(a.qualified)
-    || b.score - a.score
     || b.expectancyR - a.expectancyR
+    || b.profitFactor - a.profitFactor
+    || b.expectancyR * b.trades - a.expectancyR * a.trades
     || b.trades - a.trades,
   );
   let liveSlots = cfg.liveTopStrategies;
@@ -408,6 +421,90 @@ export interface StrategyRecord {
   readonly avgCaptureRatio?: number | null;
   readonly targetHitRatePct?: number;
   readonly topFinding?: string | null;
+  readonly learnedTargetR?: number | null;
+}
+
+/** A closed trade as the target learner sees it: net R, peak favourable R, and charges in R. */
+export interface ExcursionSample {
+  readonly rMultiple: number;
+  readonly mfeR: number;
+  readonly costR: number;
+}
+
+/** What PAPER trades say about one LIVE filter: trades it would have blocked against the rest. */
+export interface FilterStudyRow {
+  readonly filter: PaperSkip;
+  readonly blockedTrades: number;
+  readonly blockedExpectancyR: number | null;
+  readonly passedTrades: number;
+  readonly passedExpectancyR: number | null;
+  /** HELPS: the trades it blocks did worse. HURTS: they did better. null until both sides have enough trades. */
+  readonly verdict: 'HELPS' | 'HURTS' | null;
+}
+
+/** Trades each side of a filter needs before the study gives a verdict. */
+export const MIN_TRADES_FOR_FILTER_VERDICT = 20;
+
+/**
+ * Splits closed PAPER trades by whether each LIVE filter would have blocked
+ * them (aggressive PAPER tags the ones it let through), so the forward data
+ * says which filters protect LIVE and which only cost it trades.
+ */
+export function filterStudy(
+  trades: ReadonlyArray<{ readonly rMultiple: number; readonly paperSkipped?: readonly string[] }>,
+): FilterStudyRow[] {
+  const avg = (rs: number[]): number | null =>
+    rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE'];
+  return filters.map((filter) => {
+    const blocked: number[] = [];
+    const passed: number[] = [];
+    for (const t of trades) (t.paperSkipped?.includes(filter) ? blocked : passed).push(t.rMultiple);
+    const blockedExpectancyR = avg(blocked);
+    const passedExpectancyR = avg(passed);
+    const enough = blocked.length >= MIN_TRADES_FOR_FILTER_VERDICT && passed.length >= MIN_TRADES_FOR_FILTER_VERDICT;
+    return {
+      filter,
+      blockedTrades: blocked.length,
+      blockedExpectancyR,
+      passedTrades: passed.length,
+      passedExpectancyR,
+      verdict: enough ? (blockedExpectancyR! < passedExpectancyR! ? 'HELPS' : 'HURTS') : null,
+    };
+  });
+}
+
+/** Closed trades a strategy needs before its own excursions set its LIVE target. */
+export const MIN_TRADES_TO_LEARN_TARGET = 20;
+
+/**
+ * The target (in R) that would have banked the most over these closed trades:
+ * a trade whose peak reached T books T less its charges, any other keeps the
+ * result it really had. Searched in 0.1R steps from `minR` up to `maxR`, the
+ * target the trades were taken with — they exit there, so their peaks say
+ * nothing beyond it. Ties keep the larger target. Null with too few trades.
+ */
+export function learnedTargetR(
+  samples: readonly ExcursionSample[],
+  minR: number,
+  maxR: number,
+  minTrades = MIN_TRADES_TO_LEARN_TARGET,
+): number | null {
+  if (samples.length < minTrades || maxR <= 0) return null;
+  const lo = Math.round(Math.max(1, minR) * 10);
+  const hi = Math.round(maxR * 10);
+  if (lo > hi) return null;
+  let best = hi / 10;
+  let bestTotal = -Infinity;
+  for (let t10 = hi; t10 >= lo; t10--) {
+    const t = t10 / 10;
+    const total = samples.reduce((sum, x) => sum + (x.mfeR >= t ? t - x.costR : x.rMultiple), 0);
+    if (total > bestTotal + 1e-9) {
+      bestTotal = total;
+      best = t;
+    }
+  }
+  return best;
 }
 
 /**
@@ -452,7 +549,15 @@ export interface LiveSetup extends HybridSetup {
   route: Route | null;
   eligible: boolean;
   blockers: string[];
+  /** LIVE filters this setup fails that aggressive PAPER let through (`paperAggressive`). */
+  paperSkipped?: PaperSkip[];
 }
+
+/**
+ * Market-context filters aggressive PAPER skips. Each paper trade records the
+ * ones it failed, so its results show whether the filter earns its keep.
+ */
+export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'VWAP_STRETCH' | 'PRICE_RANGE';
 
 export interface LiveAnalysis {
   readonly instrumentKey: string;
@@ -497,6 +602,8 @@ export interface DecisionContext {
   readonly record?: (strategyId: string) => StrategyRecord | null;
   /** Validation verdict on the parameters in use; null = never validated. */
   readonly verdict?: (strategyId: string) => { status: 'APPROVED' | 'VALIDATED' | 'REJECTED'; oosExpectancyR: number | null } | null;
+  /** Target (R) learned from paper excursions for this strategy; null = use `targetR`. Read in LIVE only. */
+  readonly learnedTargetR?: (strategyId: string) => number | null;
 }
 
 /** Where a setup of this style on this target would be entered, or why it cannot be. */
@@ -504,14 +611,18 @@ export function routeFor(
   style: 'INTRADAY' | 'SWING',
   target: Target,
   cfg: AutoConfig,
+  mode: Mode = 'LIVE',
 ): { route: Route | null; blocker: string | null } {
+  // PAPER skips no strategy, so both cash segments stay open there; the
+  // toggles pick what LIVE trades. F&O still needs its desk and toggle.
+  const paper = mode !== 'LIVE';
   if (style === 'SWING') {
-    return target.cashTradeable && cfg.segments.swing
+    return target.cashTradeable && (paper || cfg.segments.swing)
       ? { route: 'EQ_SWING', blocker: null }
       : { route: null, blocker: target.cashTradeable ? 'swing segment off' : 'not cash-tradeable' };
   }
   if (target.fnoUnderlying && cfg.segments.fno) return { route: 'FNO', blocker: null };
-  if (target.cashTradeable && cfg.segments.intraday) return { route: 'EQ_INTRADAY', blocker: null };
+  if (target.cashTradeable && (paper || cfg.segments.intraday)) return { route: 'EQ_INTRADAY', blocker: null };
   return { route: null, blocker: target.fnoUnderlying ? 'F&O segment off' : target.cashTradeable ? 'intraday segment off' : 'not cash-tradeable' };
 }
 
@@ -661,9 +772,10 @@ export function canLead(
   closed: readonly Candle[] | null = null,
 ): boolean {
   if (!vote.side) return false;
-  if (sideBlocker(vote.side, routeFor(vote.style, target, cfg).route, cfg)) return false;
-  if (biasBlocker(vote.style, vote.side, bias, cfg, vote.strategyId)) return false;
-  if (stretchBlocker(vote.style, vote.side, stretch, cfg, vote.strategyId)) return false;
+  if (sideBlocker(vote.side, routeFor(vote.style, target, cfg, ctx.mode).route, cfg)) return false;
+  const relaxed = ctx.mode !== 'LIVE' && cfg.paperAggressive;
+  if (!relaxed && biasBlocker(vote.style, vote.side, bias, cfg, vote.strategyId)) return false;
+  if (!relaxed && stretchBlocker(vote.style, vote.side, stretch, cfg, vote.strategyId)) return false;
   // The minimum stop blocks most tight-stop votes; one that will be blocked
   // for it must not hide a wider-stop vote that would pass. Judged on the stop
   // the stop-cluster guard would leave, as decide() sees it.
@@ -685,19 +797,28 @@ export function decide(
   target: Target,
   cfg: AutoConfig,
   ctx: DecisionContext,
-): { route: Route | null; blockers: string[] } {
+): { route: Route | null; blockers: string[]; paperSkipped?: PaperSkip[] } {
   const blockers: string[] = [];
-  const { route, blocker } = routeFor(setup.style, target, cfg);
+  // PAPER builds the ranking's records, so it has its own, much wider caps.
+  const paper = ctx.mode !== 'LIVE';
+  const skipped: PaperSkip[] = [];
+  /** A market-context filter: blocks in LIVE, only noted in aggressive PAPER. */
+  const context = (code: PaperSkip, reasons: ReadonlyArray<string | null>): void => {
+    const hit = reasons.filter((r): r is string => r !== null);
+    if (hit.length === 0) return;
+    if (paper && cfg.paperAggressive) skipped.push(code);
+    else blockers.push(...hit);
+  };
+  const { route, blocker } = routeFor(setup.style, target, cfg, ctx.mode);
   if (blocker) blockers.push(blocker);
   const side = sideBlocker(setup.side, route, cfg);
   if (side) blockers.push(side);
-  const bias = biasBlocker(setup.style, setup.side, setup.bias, cfg, setup.primaryStrategyId);
-  if (bias) blockers.push(bias);
-  const stretch = stretchBlocker(setup.style, setup.side, setup.vwapStretchAtr, cfg, setup.primaryStrategyId);
-  if (stretch) blockers.push(stretch);
+  context('HTF_BIAS', [biasBlocker(setup.style, setup.side, setup.bias, cfg, setup.primaryStrategyId)]);
+  context('VWAP_STRETCH', [stretchBlocker(setup.style, setup.side, setup.vwapStretchAtr, cfg, setup.primaryStrategyId)]);
   const chase = chaseBlocker(setup, cfg);
   if (chase) blockers.push(chase);
-  blockers.push(...marketBlockers(setup, target, cfg));
+  context('MARKET', marketBlockers(setup, target, { ...cfg, relativeStrength: false }));
+  context('REL_STRENGTH', marketBlockers(setup, target, { ...cfg, marketFilter: false }));
 
   if (setup.invalidReason) blockers.push(setup.invalidReason);
   if (!cfg.enabled) blockers.push('autonomous mode off');
@@ -711,15 +832,11 @@ export function decide(
   if (setup.style === 'INTRADAY' && cfg.maxSetupAgeMin > 0 && setup.stableSeconds > cfg.maxSetupAgeMin * 60) {
     blockers.push(`stale: signalling for ${Math.floor(setup.stableSeconds / 60)} min (max ${cfg.maxSetupAgeMin}) — waiting for a fresh setup`);
   }
-  if (cfg.minPrice > 0 && setup.entry < cfg.minPrice) {
-    blockers.push(`price ₹${setup.entry.toFixed(2)} < min ₹${cfg.minPrice}`);
-  }
-  if (cfg.maxPrice > 0 && cfg.maxPrice < 500000 && setup.entry > cfg.maxPrice) {
-    blockers.push(`price ₹${setup.entry.toFixed(2)} > max ₹${cfg.maxPrice}`);
-  }
+  context('PRICE_RANGE', [
+    cfg.minPrice > 0 && setup.entry < cfg.minPrice ? `price ₹${setup.entry.toFixed(2)} < min ₹${cfg.minPrice}` : null,
+    cfg.maxPrice > 0 && cfg.maxPrice < 500000 && setup.entry > cfg.maxPrice ? `price ₹${setup.entry.toFixed(2)} > max ₹${cfg.maxPrice}` : null,
+  ]);
   blockers.push(...strategyBlockers(setup.primaryStrategyId, cfg, ctx));
-  // PAPER builds the ranking's records, so it has its own, much wider caps.
-  const paper = ctx.mode !== 'LIVE';
   const dailyCap = paper ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
   if (ctx.entriesToday >= dailyCap) blockers.push(`daily entry cap ${dailyCap} reached`);
   if (!paper && ctx.session && ctx.entriesBySession) {
@@ -745,7 +862,7 @@ export function decide(
     if (target.sector && inSector >= perSector) blockers.push(`${inSector} open in ${target.sector} (max ${perSector} per sector)`);
   }
 
-  return { route, blockers };
+  return { route, blockers, ...(skipped.length > 0 ? { paperSkipped: skipped } : {}) };
 }
 
 // Shared with the dashboard and scanner so every view prices a setup the same way.
@@ -984,8 +1101,13 @@ export class LiveAnalyzer {
         if (!found) continue;
         // Guard stop cluster FIRST, then compute targetR & ADR cap from final stop distance.
         const guarded = cfg.stopClusterGuard && found.style === 'INTRADAY' ? guardSetupStop(found, closed) : found;
+        // PAPER keeps `targetR` so its trades still show how far moves run;
+        // LIVE takes the target those trades say would have banked the most.
+        const targetR = ctx.mode === 'LIVE'
+          ? ctx.learnedTargetR?.(guarded.primaryStrategyId) ?? cfg.targetR
+          : cfg.targetR;
         const s = guarded.style === 'INTRADAY'
-          ? restateTarget(guarded, cfg.targetR, {
+          ? restateTarget(guarded, targetR, {
             dailyAtr: dAtr, dayOpen: todayOpen, maxDailyAtrMultiple: cfg.maxTargetDailyAtr, minRoomDailyAtr: cfg.minRoomDailyAtr,
             sessionMinutesLeft,
           })
@@ -1021,7 +1143,10 @@ export class LiveAnalyzer {
           invalidReason: s.invalidReason ?? null,
         };
         const d = decide(base, t, cfg, ctx);
-        setups.push({ ...base, route: d.route, blockers: d.blockers, eligible: d.route !== null && d.blockers.length === 0 });
+        setups.push({
+          ...base, route: d.route, blockers: d.blockers, eligible: d.route !== null && d.blockers.length === 0,
+          ...(d.paperSkipped ? { paperSkipped: d.paperSkipped } : {}),
+        });
       }
       const a: LiveAnalysis = {
         instrumentKey: t.instrumentKey, symbol: t.symbol, ltp,
