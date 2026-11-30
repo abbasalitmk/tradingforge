@@ -63,6 +63,7 @@ interface AutoConfig {
   liveTopStrategies: number;
   liveMinPaperTrades: number;
   liveMinPaperExpectancyR: number;
+  liveTopUnconditional: boolean;
 }
 
 interface PaperRank {
@@ -220,7 +221,7 @@ type Draft = Pick<AutoConfig,
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketAboveOpen' | 'relativeStrength' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
-  | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'>;
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
   minQuality: a.minQuality, minRewardRisk: a.minRewardRisk, minNetRewardRisk: a.minNetRewardRisk, confirmSeconds: a.confirmSeconds,
@@ -255,6 +256,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   liveTopStrategies: a.liveTopStrategies ?? 5,
   liveMinPaperTrades: a.liveMinPaperTrades ?? 30,
   liveMinPaperExpectancyR: a.liveMinPaperExpectancyR ?? 0.1,
+  liveTopUnconditional: a.liveTopUnconditional ?? false,
 });
 const sameDraft = (x: Draft, y: Draft): boolean => JSON.stringify(x) === JSON.stringify(y);
 
@@ -378,6 +380,7 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
       liveTopStrategies: draft.liveTopStrategies,
       liveMinPaperTrades: draft.liveMinPaperTrades,
       liveMinPaperExpectancyR: draft.liveMinPaperExpectancyR,
+      liveTopUnconditional: draft.liveTopUnconditional,
     });
     setSaving(false);
     if (!r.ok) return onToast(`Autopilot rules NOT saved: ${r.error}`, 'error');
@@ -583,6 +586,10 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
           <Chip on={draft.paperAggressive} onClick={() => setDraft({ ...draft, paperAggressive: !draft.paperAggressive })}
             title="PAPER skips the market-context filters (NIFTY direction, relative strength, 15-min trend, VWAP stretch, price range) so every strategy trades as often as it signals; quality, R:R, stop, chase and staleness gates still apply. Each paper trade records the filters it skipped, for the filter study">
             Aggressive PAPER {draft.paperAggressive ? 'on' : 'off'}
+          </Chip>
+          <Chip on={draft.liveTopUnconditional} onClick={() => setDraft({ ...draft, liveTopUnconditional: !draft.liveTopUnconditional })}
+            title="On: whatever ranks in the top N trades LIVE, even with few paper trades or a losing paper record. Off: a strategy needs the minimum paper trades, average and profit factor first">
+            LIVE top {draft.liveTopStrategies}: {draft.liveTopUnconditional ? 'no conditions' : 'qualified only'}
           </Chip>
           <Chip on={draft.retestEntry} onClick={() => setDraft({ ...draft, retestEntry: !draft.retestEntry })}
             title="Instead of buying at market when a breakout bar closes, rest the entry a little back toward the breakout and fill only if price returns within the set bars">
@@ -805,7 +812,7 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
       <Panel
         title="Automated Paper Ranking → LIVE Top 5"
         subtitle={live.auto.liveFromPaper
-          ? `PAPER runs every strategy unconditionally (up to ${live.auto.paperMaxEntriesPerDay}/day, ${live.auto.paperMaxOpenPositions} open). Strategies rank by profit per trade after charges; only the top ${live.auto.liveTopStrategies} qualified strategies (${live.auto.liveMinPaperTrades}+ trades, avg ≥ ${live.auto.liveMinPaperExpectancyR}R, PF ≥ 1.0) promote to LIVE. LIVE targets are learned from how far each strategy's paper trades ran (pooled: ${live.pooledTargetR != null ? `${live.pooledTargetR.toFixed(1)}R` : `${live.auto.targetR}R until 30 trades`}).`
+          ? `PAPER runs every strategy unconditionally (up to ${live.auto.paperMaxEntriesPerDay}/day, ${live.auto.paperMaxOpenPositions} open). Strategies rank by profit per trade after charges; ${live.auto.liveTopUnconditional ? `the top ${live.auto.liveTopStrategies} trade LIVE with no conditions, losing ones included` : `only the top ${live.auto.liveTopStrategies} qualified strategies (${live.auto.liveMinPaperTrades}+ trades, avg ≥ ${live.auto.liveMinPaperExpectancyR}R, PF ≥ 1.0) promote to LIVE`}. LIVE targets are learned from how far each strategy's paper trades ran (pooled: ${live.pooledTargetR != null ? `${live.pooledTargetR.toFixed(1)}R` : `${live.auto.targetR}R until 30 trades`}).`
           : 'LIVE from paper ranking is off — only approved strategies trade LIVE.'}
       >
         {(live.paperRanking ?? []).length === 0

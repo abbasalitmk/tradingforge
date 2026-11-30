@@ -168,6 +168,15 @@ describe('autonomous entry decision', () => {
     ]), { liveTopStrategies: 1, liveMinPaperTrades: 30, liveMinPaperExpectancyR: 0.1 });
     expect(byProfit.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['PROFIT']);
 
+    // No conditions: the top N by profit trade LIVE whatever their sample or sign.
+    const loose = paperLiveRanking(new Map([
+      ['ONE', { trades: 1, expectancyR: 1.1 }],
+      ['TWO', { trades: 2, expectancyR: 0.4 }],
+      ['LOSER', { trades: 6, expectancyR: -0.6, profitFactor: 0.07 }],
+      ['WORST', { trades: 1, expectancyR: -1.3, profitFactor: 0 }],
+    ]), { liveTopStrategies: 3, liveMinPaperTrades: 30, liveMinPaperExpectancyR: 0.1, liveTopUnconditional: true });
+    expect(loose.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['ONE', 'TWO', 'LOSER']);
+
     // Default top-5 promotion cleanly picks 5 qualified strategies and excludes the 6th.
     expect(DEFAULT_AUTO.liveTopStrategies).toBe(5);
     const six = new Map([

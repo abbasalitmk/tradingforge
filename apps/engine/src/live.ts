@@ -249,6 +249,12 @@ export const AutoConfigSchema = z.object({
   liveTopStrategies: z.number().int().min(1).max(24).default(5),
   liveMinPaperTrades: z.number().int().min(5).max(500).default(30),
   liveMinPaperExpectancyR: z.number().min(0).max(2).default(0.1),
+  /**
+   * Whatever ranks in the top `liveTopStrategies` trades LIVE, with no
+   * minimum trades, average or profit factor — a losing strategy included.
+   * The owner's choice (30 Nov 2026); off restores the qualification gate.
+   */
+  liveTopUnconditional: z.boolean().default(false),
 });
 export type AutoConfig = z.infer<typeof AutoConfigSchema>;
 
@@ -311,6 +317,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   liveTopStrategies: 5,
   liveMinPaperTrades: 30,
   liveMinPaperExpectancyR: 0.1,
+  liveTopUnconditional: false,
 };
 
 export interface PaperRank {
@@ -366,7 +373,7 @@ export function strategyRankScore(r: StrategyRecord, minTrades = 30): number {
  */
 export function paperLiveRanking(
   records: ReadonlyMap<string, StrategyRecord>,
-  cfg: Pick<AutoConfig, 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'>,
+  cfg: Pick<AutoConfig, 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'> & Partial<Pick<AutoConfig, 'liveTopUnconditional'>>,
 ): PaperRank[] {
   const enriched = [...records].map(([strategyId, r]) => {
     const wins = r.wins ?? Math.round((r.winRatePct ?? (r.expectancyR > 0 ? 50 : 25)) * r.trades / 100);
@@ -377,9 +384,11 @@ export function paperLiveRanking(
     const avgCaptureRatio = r.avgCaptureRatio ?? null;
     const targetHitRatePct = r.targetHitRatePct ?? 0;
     const score = strategyRankScore(r, cfg.liveMinPaperTrades);
-    const qualified = r.trades >= cfg.liveMinPaperTrades
-      && r.expectancyR >= cfg.liveMinPaperExpectancyR
-      && profitFactor >= 1.0;
+    const qualified = cfg.liveTopUnconditional
+      ? r.trades > 0
+      : r.trades >= cfg.liveMinPaperTrades
+        && r.expectancyR >= cfg.liveMinPaperExpectancyR
+        && profitFactor >= 1.0;
     return {
       strategyId,
       trades: r.trades,
@@ -747,7 +756,7 @@ function strategyBlockers(strategyId: string, cfg: AutoConfig, ctx: DecisionCont
   // follows a strategy a human approved after it passed validation.
   if (ctx.mode === 'LIVE' && !ctx.approved(strategyId) && !(cfg.liveFromPaper && ctx.paperLive?.(strategyId))) {
     blockers.push(cfg.liveFromPaper
-      ? `${strategyId} has no APPROVED version (required in LIVE) and is not in the top ${cfg.liveTopStrategies} paper strategies (needs ${cfg.liveMinPaperTrades}+ paper trades at ≥ ${cfg.liveMinPaperExpectancyR}R)`
+      ? `${strategyId} has no APPROVED version (required in LIVE) and is not in the top ${cfg.liveTopStrategies} paper strategies${cfg.liveTopUnconditional ? '' : ` (needs ${cfg.liveMinPaperTrades}+ paper trades at ≥ ${cfg.liveMinPaperExpectancyR}R)`}`
       : `${strategyId} has no APPROVED version (required in LIVE)`);
   }
   const verdict = ctx.verdict?.(strategyId) ?? null;
