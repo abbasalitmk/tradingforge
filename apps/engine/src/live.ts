@@ -255,6 +255,15 @@ export const AutoConfigSchema = z.object({
    * The owner's choice (30 Nov 2026); off restores the qualification gate.
    */
   liveTopUnconditional: z.boolean().default(false),
+  /**
+   * LIVE between the entry sessions (09:20–09:29, 11:30–13:29): instead of no
+   * entries, only setups with quality ≥ `offWindowMinQuality`, at least
+   * `offWindowMinAgreeing` other strategies agreeing and none disagreeing.
+   * Before 09:20 and after the 14:45 cut-off stay closed. Off: the gaps block.
+   */
+  offWindowQuality: z.boolean().default(true),
+  offWindowMinQuality: z.number().int().min(0).max(100).default(90),
+  offWindowMinAgreeing: z.number().int().min(0).max(10).default(1),
 });
 export type AutoConfig = z.infer<typeof AutoConfigSchema>;
 
@@ -318,6 +327,9 @@ export const DEFAULT_AUTO: AutoConfig = {
   liveMinPaperTrades: 30,
   liveMinPaperExpectancyR: 0.1,
   liveTopUnconditional: false,
+  offWindowQuality: true,
+  offWindowMinQuality: 90,
+  offWindowMinAgreeing: 1,
 };
 
 export interface PaperRank {
@@ -850,6 +862,15 @@ export function decide(
   blockers.push(...strategyBlockers(setup.primaryStrategyId, cfg, ctx));
   const dailyCap = paper ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
   if (ctx.entriesToday >= dailyCap) blockers.push(`daily entry cap ${dailyCap} reached`);
+  // Between the LIVE entry sessions only the strongest setups go (session null
+  // inside trading hours; the breaker closes everything outside them).
+  if (!paper && ctx.session === null && cfg.offWindowQuality) {
+    if (setup.quality < cfg.offWindowMinQuality) blockers.push(`outside the entry sessions: quality ${setup.quality} < ${cfg.offWindowMinQuality}`);
+    if (setup.agreeing.length < cfg.offWindowMinAgreeing) {
+      blockers.push(`outside the entry sessions: ${setup.agreeing.length} other strateg${setup.agreeing.length === 1 ? 'y agrees' : 'ies agree'} (needs ${cfg.offWindowMinAgreeing})`);
+    }
+    if (setup.conflicting.length > 0) blockers.push(`outside the entry sessions: ${setup.conflicting.length} strateg${setup.conflicting.length === 1 ? 'y disagrees' : 'ies disagree'}`);
+  }
   if (!paper && ctx.session && ctx.entriesBySession) {
     const cap = ctx.session === 'MORNING' ? cfg.maxEntriesMorning : cfg.maxEntriesAfternoon;
     if (ctx.entriesBySession[ctx.session] >= cap) blockers.push(`${ctx.session.toLowerCase()} entry cap ${cap} reached`);

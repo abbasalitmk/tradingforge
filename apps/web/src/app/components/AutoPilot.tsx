@@ -64,6 +64,9 @@ interface AutoConfig {
   liveMinPaperTrades: number;
   liveMinPaperExpectancyR: number;
   liveTopUnconditional: boolean;
+  offWindowQuality: boolean;
+  offWindowMinQuality: number;
+  offWindowMinAgreeing: number;
 }
 
 interface PaperRank {
@@ -221,7 +224,7 @@ type Draft = Pick<AutoConfig,
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketAboveOpen' | 'relativeStrength' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
-  | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional'>;
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'offWindowQuality' | 'offWindowMinQuality' | 'offWindowMinAgreeing'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
   minQuality: a.minQuality, minRewardRisk: a.minRewardRisk, minNetRewardRisk: a.minNetRewardRisk, confirmSeconds: a.confirmSeconds,
@@ -257,6 +260,9 @@ const draftOf = (a: AutoConfig): Draft => ({
   liveMinPaperTrades: a.liveMinPaperTrades ?? 30,
   liveMinPaperExpectancyR: a.liveMinPaperExpectancyR ?? 0.1,
   liveTopUnconditional: a.liveTopUnconditional ?? false,
+  offWindowQuality: a.offWindowQuality ?? true,
+  offWindowMinQuality: a.offWindowMinQuality ?? 90,
+  offWindowMinAgreeing: a.offWindowMinAgreeing ?? 1,
 });
 const sameDraft = (x: Draft, y: Draft): boolean => JSON.stringify(x) === JSON.stringify(y);
 
@@ -381,6 +387,9 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
       liveMinPaperTrades: draft.liveMinPaperTrades,
       liveMinPaperExpectancyR: draft.liveMinPaperExpectancyR,
       liveTopUnconditional: draft.liveTopUnconditional,
+      offWindowQuality: draft.offWindowQuality,
+      offWindowMinQuality: draft.offWindowMinQuality,
+      offWindowMinAgreeing: draft.offWindowMinAgreeing,
     });
     setSaving(false);
     if (!r.ok) return onToast(`Autopilot rules NOT saved: ${r.error}`, 'error');
@@ -525,6 +534,8 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
             ['liveTopStrategies', 'LIVE: top paper strategies', 1, 24, 1, 'how many of the best paper strategies may trade LIVE'],
             ['liveMinPaperTrades', 'LIVE: min paper trades', 5, 500, 1, 'paper trades a strategy needs before it can trade LIVE'],
             ['liveMinPaperExpectancyR', 'LIVE: min paper avg (R)', 0, 2, 0.05, 'average paper result after charges needed for LIVE'],
+            ['offWindowMinQuality', 'LIVE off-window: min quality', 0, 100, 1, 'between the entry sessions (09:20–09:29, 11:30–13:29) only setups at least this good'],
+            ['offWindowMinAgreeing', 'LIVE off-window: strategies agreeing', 0, 10, 1, 'other strategies that must agree with the lead between the entry sessions (none may disagree)'],
             ['minQuality', 'Min setup quality', 40, 100, 1, '0–100 ensemble score'],
             ['minRewardRisk', 'Min reward : risk', 1, 10, 0.1, 'strategy levels, at the live price'],
             ['minNetRewardRisk', 'Min R:R after charges', 0.5, 10, 0.05, 'brokerage, STT, fees, GST, stamp'],
@@ -590,6 +601,10 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
           <Chip on={draft.liveTopUnconditional} onClick={() => setDraft({ ...draft, liveTopUnconditional: !draft.liveTopUnconditional })}
             title="On: whatever ranks in the top N trades LIVE, even with few paper trades or a losing paper record. Off: a strategy needs the minimum paper trades, average and profit factor first">
             LIVE top {draft.liveTopStrategies}: {draft.liveTopUnconditional ? 'no conditions' : 'qualified only'}
+          </Chip>
+          <Chip on={draft.offWindowQuality} onClick={() => setDraft({ ...draft, offWindowQuality: !draft.offWindowQuality })}
+            title="LIVE entry sessions are 09:30–11:30 and 13:30–14:45. On: between them (09:20–09:29, 11:30–13:29) only high-quality setups are taken (min quality, strategies agreeing, none disagreeing). Off: no entries between the sessions. After 14:45 never">
+            LIVE off-window: {draft.offWindowQuality ? 'quality setups only' : 'blocked'}
           </Chip>
           <Chip on={draft.retestEntry} onClick={() => setDraft({ ...draft, retestEntry: !draft.retestEntry })}
             title="Instead of buying at market when a breakout bar closes, rest the entry a little back toward the breakout and fill only if price returns within the set bars">

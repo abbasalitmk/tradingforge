@@ -28,6 +28,12 @@ export interface Limits {
   readonly maxMarginUtilisationPct: number;
   /** Allow entries across all continuous market hours before 15:05 square-off (PAPER mode). */
   readonly allowAnyMarketHour?: boolean;
+  /**
+   * Between the entry sessions (09:20–09:29, 11:30–13:29) leave entries open
+   * instead of tripping; the autopilot then takes only high-quality setups
+   * there. Before 09:20 and after the 14:45 cut-off still block.
+   */
+  readonly qualityOffWindow?: boolean;
 }
 
 export const DEFAULT_LIMITS: Limits = {

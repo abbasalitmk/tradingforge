@@ -257,7 +257,7 @@ every rule blocking each setup. Production values:
 ### Timing
 | Rule | Value |
 |---|---|
-| Entry windows | **09:30–11:30** and **13:30–14:45** IST (09:15–09:29, the midday 11:30–13:30 and after 14:45 are blocked) |
+| Entry windows | **09:30–11:30** and **13:30–14:45** IST. Between them (09:20–09:29 and 11:30–13:29) LIVE takes **only high-quality setups**: quality ≥ **90**, at least **1** other strategy agreeing, none disagreeing (since 30 Nov; AutoPilot → "LIVE off-window", switch off to block the gaps again). Before 09:20 and after 14:45 nothing is entered |
 | Setup must hold unchanged | **2 s** (bars are closed already; a longer hold only delays the order) |
 | Setup freshness | entered only within **10 min** of first signalling |
 | Re-entry cooldown | **5 min** after a position in the same stock closes |

@@ -486,7 +486,7 @@ function snapshot(): RiskSnapshot {
  * breakers apply to both.
  */
 function limitsNow(): typeof cfg.limits {
-  if (trader.activeBroker !== 'PAPER') return cfg.limits;
+  if (trader.activeBroker !== 'PAPER') return { ...cfg.limits, qualityOffWindow: state.auto.offWindowQuality };
   const open = state.auto.paperMaxOpenPositions;
   return {
     ...cfg.limits,

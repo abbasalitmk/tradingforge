@@ -218,6 +218,22 @@ describe('autonomous entry decision', () => {
     expect(study.get('HTF_BIAS')).toMatchObject({ blockedTrades: 0, verdict: null });
   });
 
+  it('between the LIVE entry sessions takes only high-quality setups, unless switched off', () => {
+    const offWindow = { ...liveOk, session: null };
+    const strong = setup({ quality: 95, agreeing: ['GMMA_TREND'] });
+    expect(decide(strong, equity, on, offWindow).blockers).toEqual([]);
+    expect(decide(setup({ quality: 85, agreeing: ['GMMA_TREND'] }), equity, on, offWindow).blockers.join())
+      .toMatch(/outside the entry sessions: quality 85 < 90/);
+    expect(decide(setup({ quality: 95, agreeing: [] }), equity, on, offWindow).blockers.join())
+      .toMatch(/outside the entry sessions: 0 other strategies agree \(needs 1\)/);
+    expect(decide(setup({ quality: 95, agreeing: ['GMMA_TREND'], conflicting: ['VWAP_PULLBACK'] }), equity, on, offWindow).blockers.join())
+      .toMatch(/1 strategy disagrees/);
+    // Inside a session, and in PAPER, the ordinary floors apply.
+    expect(decide(setup({ quality: 85 }), equity, on, { ...liveOk, session: 'MORNING' as const, entriesBySession: { MORNING: 0, AFTERNOON: 0 } }).blockers).toEqual([]);
+    expect(decide(setup({ quality: 85 }), equity, on, { ...paper, session: null }).blockers).toEqual([]);
+    expect(decide(setup({ quality: 85 }), equity, { ...on, offWindowQuality: false }, offWindow).blockers).toEqual([]);
+  });
+
   it('in LIVE, a paper-ranked strategy may lead without approval; others still need it', () => {
     const live = { ...paper, mode: 'LIVE' as const, paperLive: (id: string) => id === 'GAP_AND_GO' };
     expect(decide(setup({ primaryStrategyId: 'GAP_AND_GO' }), equity, on, live).blockers).toEqual([]);

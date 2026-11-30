@@ -1,4 +1,4 @@
-import { type Clock, type Paise, istMinutes, istDateKey, SESSION, pctOf, entryBlockReason } from '@tradeforger/core';
+import { type Clock, type Paise, istMinutes, istDateKey, SESSION, pctOf, entryBlockReason, entryHoursBlockReason } from '@tradeforger/core';
 import type { Limits } from './limits.ts';
 
 export type BreakerId =
@@ -158,9 +158,11 @@ export function evaluate(snap: RiskSnapshot, limits: Limits, clock: Clock): Verd
 
   const outside = limits.allowAnyMarketHour
     ? (mins < SESSION.OPEN ? 'before market open' : mins >= SESSION.SQUARE_OFF ? 'after 15:05 square-off' : null)
-    : entryBlockReason(now);
+    : limits.qualityOffWindow ? entryHoursBlockReason(now) : entryBlockReason(now);
   if (outside) {
-    const windowNote = limits.allowAnyMarketHour ? 'entries 09:15–15:05' : 'entries 09:30–11:30 and 13:30–14:45';
+    const windowNote = limits.allowAnyMarketHour ? 'entries 09:15–15:05'
+      : limits.qualityOffWindow ? 'entries 09:20–14:45 (outside 09:30–11:30 and 13:30–14:45 only high-quality setups)'
+        : 'entries 09:30–11:30 and 13:30–14:45';
     trips.push({ id: 'OUTSIDE_WINDOW', detail: `IST ${Math.floor(mins / 60)}:${String(mins % 60).padStart(2, '0')} — ${outside}; ${windowNote}`, allowExits: true });
   }
 

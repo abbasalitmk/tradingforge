@@ -114,6 +114,25 @@ export function entrySession(d: Date): EntrySession | null {
   return null;
 }
 
+/**
+ * Why no entry at all is possible right now — before strategies start
+ * signalling (09:20) or after the 14:45 cut-off — or null. Between those, a
+ * moment outside the entry sessions is an off-window gap (`offWindowGap`).
+ */
+export function entryHoursBlockReason(d: Date): string | null {
+  const s = istSeconds(d);
+  if (s < HHMMSS(9, 15)) return 'before market open';
+  if (s < SESSION.ENTRY_START * 60) return 'opening auction (09:15–09:19)';
+  if (s > ENTRY_SESSIONS.AFTERNOON.to) return 'after the 14:45 entry cut-off';
+  return null;
+}
+
+/** The gap between entry sessions this moment falls in (opening or midday), or null. */
+export function offWindowGap(d: Date): string | null {
+  if (entrySession(d) || entryHoursBlockReason(d)) return null;
+  return istSeconds(d) < ENTRY_SESSIONS.MORNING.from ? 'opening volatility (09:20–09:29)' : 'midday chop (11:30–13:29)';
+}
+
 /** Why entries are blocked right now, or null inside an entry session. */
 export function entryBlockReason(d: Date): string | null {
   if (entrySession(d)) return null;
