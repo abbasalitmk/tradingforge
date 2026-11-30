@@ -7,7 +7,7 @@ Research history and backtest tables live in [05-TRADING-SYSTEM.md](05-TRADING-S
 
 > **Status, 27 Nov 2026.** The server runs in **PAPER** with **AutoPilot on**
 > (it stays on across restarts). LIVE is armed only from the dashboard.
-> **PAPER trades every strategy, failed ones and swing ones included, aggressively**
+> **PAPER trades every strategy in the chosen strategy mode, failed ones included, aggressively**
 > (market-context filters skipped, §5). **LIVE trades the approved strategies
 > (today `PDH_PDL_CPR`) plus the top 5 of the paper ranking, ranked by profit per
 > trade after charges** — each needs 30+ paper trades averaging ≥ +0.10R first (§5). Until a strategy
@@ -255,7 +255,6 @@ PAPER builds the strategy ranking, so it trades far more freely than LIVE.
 | Per sector | **2** open positions per NSE industry | 20 |
 | Losing-strategy pause | after 20+ of its own live trades at negative expectancy | off — every strategy keeps trading to reach the ranking's 30-trade sample |
 | Per stock | one position at a time | one position at a time |
-| Segment toggles | intraday / swing as set | both cash segments always open, so swing strategies keep a record |
 | Market-context filters | NIFTY direction, relative strength, 15-min trend, VWAP stretch, price range | **skipped** (Aggressive PAPER, on by default); each trade is tagged with the ones it failed |
 
 **Learning from paper trades.** Two things are re-learned every minute from the

@@ -611,18 +611,15 @@ export function routeFor(
   style: 'INTRADAY' | 'SWING',
   target: Target,
   cfg: AutoConfig,
-  mode: Mode = 'LIVE',
 ): { route: Route | null; blocker: string | null } {
-  // PAPER skips no strategy, so both cash segments stay open there; the
-  // toggles pick what LIVE trades. F&O still needs its desk and toggle.
-  const paper = mode !== 'LIVE';
+  // The segment toggles (dashboard strategy mode) hold in PAPER too.
   if (style === 'SWING') {
-    return target.cashTradeable && (paper || cfg.segments.swing)
+    return target.cashTradeable && cfg.segments.swing
       ? { route: 'EQ_SWING', blocker: null }
       : { route: null, blocker: target.cashTradeable ? 'swing segment off' : 'not cash-tradeable' };
   }
   if (target.fnoUnderlying && cfg.segments.fno) return { route: 'FNO', blocker: null };
-  if (target.cashTradeable && (paper || cfg.segments.intraday)) return { route: 'EQ_INTRADAY', blocker: null };
+  if (target.cashTradeable && cfg.segments.intraday) return { route: 'EQ_INTRADAY', blocker: null };
   return { route: null, blocker: target.fnoUnderlying ? 'F&O segment off' : target.cashTradeable ? 'intraday segment off' : 'not cash-tradeable' };
 }
 
@@ -772,7 +769,7 @@ export function canLead(
   closed: readonly Candle[] | null = null,
 ): boolean {
   if (!vote.side) return false;
-  if (sideBlocker(vote.side, routeFor(vote.style, target, cfg, ctx.mode).route, cfg)) return false;
+  if (sideBlocker(vote.side, routeFor(vote.style, target, cfg).route, cfg)) return false;
   const relaxed = ctx.mode !== 'LIVE' && cfg.paperAggressive;
   if (!relaxed && biasBlocker(vote.style, vote.side, bias, cfg, vote.strategyId)) return false;
   if (!relaxed && stretchBlocker(vote.style, vote.side, stretch, cfg, vote.strategyId)) return false;
@@ -809,7 +806,7 @@ export function decide(
     if (paper && cfg.paperAggressive) skipped.push(code);
     else blockers.push(...hit);
   };
-  const { route, blocker } = routeFor(setup.style, target, cfg, ctx.mode);
+  const { route, blocker } = routeFor(setup.style, target, cfg);
   if (blocker) blockers.push(blocker);
   const side = sideBlocker(setup.side, route, cfg);
   if (side) blockers.push(side);

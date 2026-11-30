@@ -57,12 +57,12 @@ describe('autonomous entry decision', () => {
     expect(decide(setup(), index, fno, paper)).toEqual({ route: 'FNO', blockers: [] });
   });
 
-  it('routes swing setups to delivery only when swing is enabled, except in PAPER', () => {
+  it('routes swing setups to delivery only when swing is enabled, in PAPER too', () => {
     expect(decide(setup({ style: 'SWING' }), equity, on, liveOk).blockers).toContain('swing segment off');
     const swing = { ...on, segments: { ...on.segments, swing: true } };
     expect(decide(setup({ style: 'SWING' }), equity, swing, liveOk).route).toBe('EQ_SWING');
-    // PAPER skips no strategy: both cash segments are open whatever the toggles.
-    expect(decide(setup({ style: 'SWING' }), equity, on, paper).route).toBe('EQ_SWING');
+    // An intraday-only strategy mode keeps swing trades out of PAPER, aggressive or not.
+    expect(decide(setup({ style: 'SWING' }), equity, { ...on, paperAggressive: true }, paper).blockers).toContain('swing segment off');
   });
 
   it('honours the strategy allow-list and the daily entry cap', () => {
@@ -95,7 +95,6 @@ describe('autonomous entry decision', () => {
     const swingOnly = { ...on, segments: segmentsForMode('SWING', on.segments) };
     expect(decide(setup(), equity, swingOnly, liveOk).blockers).toContain('intraday segment off');
     expect(decide(setup({ style: 'SWING' }), equity, swingOnly, liveOk).route).toBe('EQ_SWING');
-    expect(decide(setup(), equity, swingOnly, paper).route).toBe('EQ_INTRADAY');
 
     const both = segmentsForMode('BOTH', { intraday: false, swing: false, fno: true });
     expect(both).toEqual({ intraday: true, swing: true, fno: true });
