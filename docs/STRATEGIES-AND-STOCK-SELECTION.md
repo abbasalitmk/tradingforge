@@ -179,20 +179,35 @@ about 18% of the risk on a ₹10,000 trade with a 1% stop (₹17.6 of ₹100). S
 ### 3.5 Targets
 Strategies propose a target (mostly 2R). For **trend** strategies the engine
 restates it at **1.8× the risk** (production `targetR`), then caps it at
-**today's open ± 0.75 × the 14-day daily ATR** (since 30 Nov; was 1.25). A setup
-whose cap is already behind the price, with less than **0.4 daily ATR** of room
-left, or whose capped target falls under the minimum R:R (1.5), is skipped.
+**today's open ± 1.25 × the 14-day daily ATR**. A setup whose cap is already
+behind the price, with less than **0.4 daily ATR** of room left, or whose capped
+target falls under the minimum R:R (1.5), is skipped.
 Fade strategies keep their own level targets (VWAP, the far OI wall).
 
-Why 0.75: across 1,430 stock-days of the stocks this system trades, the day's
-high clears the open by 0.5 ATR on 37% of days, 0.75 ATR on 22%, 1.0 ATR on 13%
-and 1.25 ATR on only 8%. A target is set as a multiple of the stop, so a wide
-stop gave a far target: GREAVESCOT (30 Nov, INSIDE_BAR_15M) had a 2.1% stop and
-a 342 target, 1.14 daily ATRs above the open. Of 31 intraday trades to 30 Nov,
-21 had targets beyond that whole day's high (or low) — unreachable however the
-trade was managed. Replayed with the 0.75 cap, 8 of the 31 would have been
-taken, at +0.27R a trade instead of −0.21R (a small sample: a direction, not
-proof).
+**Target methods compared (30 Nov 2026).** 12 months of 5-minute bars
+(Dec 2025 – Nov 2026), the 30-stock research universe, every intraday strategy,
+production filters and staged trail. With the entries held the same (no R:R or
+room filter), the target method barely matters — the entries carry no edge:
+
+| Target | Target hit | Win rate | Per trade |
+|---|---|---|---|
+| fixed 1.0R | 33% | 45% | −0.130R |
+| fixed 1.5R | 19% | 42% | −0.133R |
+| fixed 1.8R | 14% | 41% | −0.123R |
+| fixed 2.5R | 6% | 41% | −0.120R |
+| 1.8R, cap 0.75 daily ATR | 37% | 48% | −0.113R |
+| 1.8R, cap 1.25 daily ATR | 19% | 42% | −0.124R |
+| 1.8R in front of the first chart level (`structureTarget`) | 23% | 45% | −0.126R |
+
+With the production R:R ≥ 1.5 and room filters on, cap 1.25 averaged −0.080R
+(1,263 trades) and cap 0.75 −0.135R (464), worse in both halves of the year;
+adding chart-level targets to cap 1.25 gave −0.070R but was worse than plain
+1.25 in the second half. A target that looks more realistic hits more often
+without making more money: improving results needs better entries.
+
+A 31-trade live sample on 30 Nov had suggested the 0.75 cap (+0.27R on 8
+trades); the 12-month test did not confirm it, and the cap went back to 1.25
+the same day.
 
 ---
 
