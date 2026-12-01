@@ -71,7 +71,7 @@ export interface HybridOptions {
    * count as agreement or conflict. When no firing vote qualifies, the
    * strongest leads anyway so the setup (and why it is blocked) stays visible.
    */
-  readonly canLead?: (vote: StrategyVote) => boolean;
+  readonly canLead?: (vote: StrategyVote, peers?: readonly StrategyVote[]) => boolean;
   /**
    * Which firing votes count as agreement or conflict. A strategy whose
    * parameters failed validation has shown it loses money; its signal is no
@@ -181,7 +181,8 @@ export function analyzeHybrid(
     if (firing.length === 0) return null;
     // Otherwise a stronger vote that could never be traded (an unapproved
     // strategy in LIVE, a short when shorting is off) hides one that could.
-    const leaders = opts.canLead ? firing.filter(opts.canLead) : firing;
+    const peerPool = opts.canVote ? firing.filter(opts.canVote) : firing;
+    const leaders = opts.canLead ? firing.filter((v) => opts.canLead!(v, peerPool)) : firing;
     const lead = (leaders.length > 0 ? leaders : firing).reduce((a, b) => (b.confidence > a.confidence ? b : a));
     const ls = lead.signal!;
     const voters = opts.canVote ? firing.filter((v) => v === lead || opts.canVote!(v)) : firing;

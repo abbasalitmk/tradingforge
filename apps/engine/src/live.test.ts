@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, paperLiveRanking, strategyRankScore, learnedTargetR, filterStudy, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, paperLiveRanking, strategyRankScore, tradePriorityScore, learnedTargetR, filterStudy, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 
@@ -284,6 +284,40 @@ describe('autonomous entry decision', () => {
     expect(decide(setup({ ...strong, conflicting: ['VWAP_PULLBACK'] }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
     expect(decide(setup({ ...strong, quality: 90 }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
     expect(decide(setup(strong), equity, { ...on, liveStrongOverride: false }, unranked).blockers.join()).toMatch(/not in the top 5/);
+  });
+
+  it('lets a high-chance profitable non-top-5 setup lead and outrank weaker top-5 entries', () => {
+    const profitableOutsideTop = {
+      ...paper,
+      mode: 'LIVE' as const,
+      paperLive: (id: string) => id === 'VWAP_PULLBACK',
+      strategyRank: (id: string) => (id === 'GAP_AND_GO'
+        ? { trades: 12, expectancyR: 0.45, profitFactor: 1.8, score: 76, rankR: 0.28, live: false }
+        : id === 'GMMA_TREND'
+          ? { trades: 12, expectancyR: -0.1, profitFactor: 0.85, score: 30, rankR: -0.09, live: false }
+          : { trades: 12, expectancyR: -0.05, profitFactor: 0.9, score: 38, rankR: -0.05, live: true }),
+    };
+    // Solo Q96 GAP_AND_GO outside top 5 passes because it has positive profitability & rank score.
+    expect(decide(setup({ primaryStrategyId: 'GAP_AND_GO', quality: 96, agreeing: [], conflicting: [] }), equity, on, profitableOutsideTop).blockers).toEqual([]);
+    // Negative-profitability non-top-5 solo Q96 still needs consensus.
+    expect(decide(setup({ primaryStrategyId: 'GMMA_TREND', quality: 96, agreeing: [], conflicting: [] }), equity, on, profitableOutsideTop).blockers.join()).toMatch(/or a strong setup/);
+    // High-confidence outside-top-5 vote can lead alongside a weaker top-5 vote.
+    const strongVote = {
+      strategyId: 'GAP_AND_GO', name: 'GAP_AND_GO', style: 'INTRADAY' as const, side: 'BUY' as const, confidence: 95, reasons: [],
+      signal: { entry: 10_000, stopLoss: 9_850, target: 10_300, side: 'BUY' } as never,
+    };
+    const top5Vote = {
+      strategyId: 'VWAP_PULLBACK', name: 'VWAP_PULLBACK', style: 'INTRADAY' as const, side: 'BUY' as const, confidence: 72, reasons: [],
+      signal: { entry: 10_000, stopLoss: 9_850, target: 10_270, side: 'BUY' } as never,
+    };
+    expect(canLead(strongVote, equity, on, profitableOutsideTop, upBias, null, null, [strongVote, top5Vote])).toBe(true);
+    expect(canLead(strongVote, equity, on, profitableOutsideTop, upBias)).toBe(true);
+    // Priority ordering puts high-score + profitable setup ahead of mediocre top-5 or losing setup.
+    const gapScore = tradePriorityScore(setup({ primaryStrategyId: 'GAP_AND_GO', quality: 96, rewardRisk: 2.0 }), profitableOutsideTop.strategyRank('GAP_AND_GO'));
+    const top5Score = tradePriorityScore(setup({ primaryStrategyId: 'VWAP_PULLBACK', quality: 78, rewardRisk: 1.8 }), profitableOutsideTop.strategyRank('VWAP_PULLBACK'));
+    const losingQ96Score = tradePriorityScore(setup({ primaryStrategyId: 'GMMA_TREND', quality: 96, rewardRisk: 2.0 }), profitableOutsideTop.strategyRank('GMMA_TREND'));
+    expect(gapScore).toBeGreaterThan(top5Score);
+    expect(gapScore).toBeGreaterThan(losingQ96Score);
   });
 
   it('rejects out-of-range user settings', () => {

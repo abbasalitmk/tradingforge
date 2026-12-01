@@ -35,7 +35,7 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, DEFAULT_AUTO, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, tradePriorityScore,
   type AutoConfig, type ExcursionSample, type FilterStudyRow, type DecisionContext, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
@@ -1482,12 +1482,15 @@ function decisionContext(): DecisionContext {
   }
   const now = clock.ms();
   const cooldownMs = state.auto.reentryCooldownMin * 60_000;
-  const topOf = (style: 'INTRADAY' | 'SWING') => new Set(rankingFor(style).filter((r) => r.live).map((r) => r.strategyId));
-  const paperLive = { INTRADAY: topOf('INTRADAY'), SWING: topOf('SWING') };
+  const rankMap = {
+    INTRADAY: new Map(rankingFor('INTRADAY').map((r) => [r.strategyId, r])),
+    SWING: new Map(rankingFor('SWING').map((r) => [r.strategyId, r])),
+  };
   return {
     mode: currentMode(),
     approved: (id) => registry.approved(id) !== null,
-    paperLive: (id, style) => paperLive[style].has(id),
+    paperLive: (id, style) => rankMap[style].get(id)?.live ?? false,
+    strategyRank: (id, style) => rankMap[style].get(id) ?? null,
     entriesToday: entryTally().count,
     session: entrySession(clock.now()),
     entriesBySession: entryTally().bySession,
@@ -1580,16 +1583,18 @@ function targetsThisCycle(): Target[] {
 
 async function liveCycle(): Promise<void> {
   rollAutoDay();
+  const ctx = decisionContext();
   const results = analyzer.analyze(
     targetsThisCycle(), registry.activeParams(), currentMode() !== 'LIVE' ? undefined : state.auto.strategies, state.auto,
-    decisionContext(),
+    ctx,
   );
   void refreshFocusAi();
   if (!state.auto.enabled || acting || !verdictNow().allowEntries) return;
 
+  const priority = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, s.style) ?? null);
   let ranked = results
     .flatMap((a) => a.setups.filter((s) => s.eligible).map((s) => ({ a, s })))
-    .sort((x, y) => y.s.quality - x.s.quality);
+    .sort((x, y) => priority(y.s) - priority(x.s) || y.s.quality - x.s.quality);
 
   if (state.auto.targetMode === 'SINGLE_STOCK' && state.auto.targetSymbol) {
     const sym = state.auto.targetSymbol.toUpperCase();
