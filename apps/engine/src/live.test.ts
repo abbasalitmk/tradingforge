@@ -260,9 +260,23 @@ describe('autonomous entry decision', () => {
   it('in LIVE, a paper-ranked strategy may lead without approval; others still need it', () => {
     const live = { ...paper, mode: 'LIVE' as const, paperLive: (id: string) => id === 'GAP_AND_GO' };
     expect(decide(setup({ primaryStrategyId: 'GAP_AND_GO' }), equity, on, live).blockers).toEqual([]);
-    expect(decide(setup({ primaryStrategyId: 'GMMA_TREND' }), equity, on, live).blockers.join()).toMatch(/not in the top 5 paper strategies/);
+    expect(decide(setup({ primaryStrategyId: 'GMMA_TREND' }), equity, on, live).blockers.join()).toMatch(/not in the top 5 intraday paper strategies/);
     expect(decide(setup({ primaryStrategyId: 'GAP_AND_GO' }), equity, { ...on, liveFromPaper: false }, live).blockers.join())
       .toMatch(/has no APPROVED version \(required in LIVE\)$/);
+  });
+
+  it('ranks intraday and swing separately, and lets a strong setup past the ranking', () => {
+    // GAP_AND_GO is in the swing top N only: that does not open intraday LIVE to it.
+    const swingOnly = { ...paper, mode: 'LIVE' as const, paperLive: (id: string, style: string) => id === 'GAP_AND_GO' && style === 'SWING' };
+    expect(decide(setup({ primaryStrategyId: 'GAP_AND_GO' }), equity, on, swingOnly).blockers.join()).toMatch(/top 5 intraday paper strategies/);
+    // Outside the top N, a strong setup still goes; a merely good one does not.
+    const unranked = { ...paper, mode: 'LIVE' as const, paperLive: () => false };
+    const strong = { primaryStrategyId: 'GMMA_TREND', quality: 96, agreeing: ['ORB_SUPERTREND'], conflicting: [] as string[] };
+    expect(decide(setup(strong), equity, on, unranked).blockers).toEqual([]);
+    expect(decide(setup({ ...strong, agreeing: [] }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
+    expect(decide(setup({ ...strong, conflicting: ['VWAP_PULLBACK'] }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
+    expect(decide(setup({ ...strong, quality: 90 }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
+    expect(decide(setup(strong), equity, { ...on, liveStrongOverride: false }, unranked).blockers.join()).toMatch(/not in the top 5/);
   });
 
   it('rejects out-of-range user settings', () => {

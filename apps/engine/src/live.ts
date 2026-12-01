@@ -283,6 +283,15 @@ export const AutoConfigSchema = z.object({
    */
   rankPriorTrades: z.number().int().min(0).max(500).default(30),
   /**
+   * A strong setup trades LIVE although its strategy is outside the top N of
+   * its style's ranking: quality ≥ `liveStrongMinQuality`, at least
+   * `liveStrongMinAgreeing` other strategies agreeing and none disagreeing.
+   * Every other LIVE rule still applies. The owner's choice (1 Dec 2026).
+   */
+  liveStrongOverride: z.boolean().default(true),
+  liveStrongMinQuality: z.number().int().min(0).max(100).default(95),
+  liveStrongMinAgreeing: z.number().int().min(0).max(10).default(1),
+  /**
    * LIVE between the entry sessions (09:20–09:29, 11:30–13:29): instead of no
    * entries, only setups with quality ≥ `offWindowMinQuality`, at least
    * `offWindowMinAgreeing` other strategies agreeing and none disagreeing.
@@ -357,6 +366,9 @@ export const DEFAULT_AUTO: AutoConfig = {
   liveMinPaperExpectancyR: 0.1,
   liveTopUnconditional: false,
   rankPriorTrades: 30,
+  liveStrongOverride: true,
+  liveStrongMinQuality: 95,
+  liveStrongMinAgreeing: 1,
   offWindowQuality: true,
   offWindowMinQuality: 90,
   offWindowMinAgreeing: 1,
@@ -459,9 +471,11 @@ export function studyPriorR(strategyId: string): number {
  */
 export function paperLiveRanking(
   records: ReadonlyMap<string, StrategyRecord>,
-  cfg: Pick<AutoConfig, 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'> & Partial<Pick<AutoConfig, 'liveTopUnconditional' | 'rankPriorTrades'>>,
+  cfg: Pick<AutoConfig, 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'> & Partial<Pick<AutoConfig, 'liveTopUnconditional' | 'rankPriorTrades'>>
+    & { readonly priorOf?: (strategyId: string) => number },
 ): PaperRank[] {
   const k = cfg.rankPriorTrades ?? 0;
+  const priorOf = cfg.priorOf ?? studyPriorR;
   const enriched = [...records].map(([strategyId, r]) => {
     const wins = r.wins ?? Math.round((r.winRatePct ?? (r.expectancyR > 0 ? 50 : 25)) * r.trades / 100);
     const winRatePct = r.winRatePct ?? (r.trades > 0 ? Math.round((wins / r.trades) * 1000) / 10 : 0);
@@ -471,7 +485,7 @@ export function paperLiveRanking(
     const avgCaptureRatio = r.avgCaptureRatio ?? null;
     const targetHitRatePct = r.targetHitRatePct ?? 0;
     const score = strategyRankScore(r, cfg.liveMinPaperTrades);
-    const priorR = studyPriorR(strategyId);
+    const priorR = priorOf(strategyId);
     const qualified = cfg.liveTopUnconditional
       ? r.trades > 0
       : r.trades >= cfg.liveMinPaperTrades
@@ -688,7 +702,8 @@ export interface DecisionContext {
   /** Strategy has a human-APPROVED registry version. */
   readonly approved: (strategyId: string) => boolean;
   /** Strategy is in the top of the paper ranking and may lead LIVE entries (`liveFromPaper`). */
-  readonly paperLive?: (strategyId: string) => boolean;
+  /** In the top N of its style's paper ranking (intraday and swing rank separately). */
+  readonly paperLive?: (strategyId: string, style: 'INTRADAY' | 'SWING') => boolean;
   readonly entriesToday: number;
   /** The entry session now (null outside both), and the entries already made in each. */
   readonly session?: EntrySession | null;
@@ -839,16 +854,18 @@ export function marketBlockers(
 }
 
 /** Blockers that belong to the strategy itself, whatever the instrument. */
-function strategyBlockers(strategyId: string, cfg: AutoConfig, ctx: DecisionContext): string[] {
+function strategyBlockers(
+  strategyId: string, style: 'INTRADAY' | 'SWING', cfg: AutoConfig, ctx: DecisionContext, strong = false,
+): string[] {
   const blockers: string[] = [];
   if (cfg.strategies.length > 0 && !cfg.strategies.includes(strategyId)) {
     blockers.push(`${strategyId} not enabled`);
   }
   // Paper is where unproven strategies earn their record; real money only
   // follows a strategy a human approved after it passed validation.
-  if (ctx.mode === 'LIVE' && !ctx.approved(strategyId) && !(cfg.liveFromPaper && ctx.paperLive?.(strategyId))) {
+  if (ctx.mode === 'LIVE' && !ctx.approved(strategyId) && !(cfg.liveFromPaper && (ctx.paperLive?.(strategyId, style) || strong))) {
     blockers.push(cfg.liveFromPaper
-      ? `${strategyId} has no APPROVED version (required in LIVE) and is not in the top ${cfg.liveTopStrategies} paper strategies${cfg.liveTopUnconditional ? '' : ` (needs ${cfg.liveMinPaperTrades}+ paper trades at ≥ ${cfg.liveMinPaperExpectancyR}R)`}`
+      ? `${strategyId} has no APPROVED version (required in LIVE) and is not in the top ${cfg.liveTopStrategies} ${style.toLowerCase()} paper strategies${cfg.liveTopUnconditional ? '' : ` (needs ${cfg.liveMinPaperTrades}+ paper trades at ≥ ${cfg.liveMinPaperExpectancyR}R)`}${cfg.liveStrongOverride ? ` or a strong setup (quality ≥ ${cfg.liveStrongMinQuality}, ${cfg.liveStrongMinAgreeing}+ agreeing, none against)` : ''}`
       : `${strategyId} has no APPROVED version (required in LIVE)`);
   }
   const verdict = ctx.verdict?.(strategyId) ?? null;
@@ -886,7 +903,7 @@ export function canLead(
     const s = cfg.stopClusterGuard && closed ? guardSignalStop(vote.signal, closed) : vote.signal;
     if (s.entry > 0 && (Math.abs(s.entry - s.stopLoss) / s.entry) * 100 < cfg.minStopPct) return false;
   }
-  return strategyBlockers(vote.strategyId, cfg, ctx).length === 0;
+  return strategyBlockers(vote.strategyId, vote.style, cfg, ctx).length === 0;
 }
 
 /**
@@ -895,6 +912,14 @@ export function canLead(
  * Returns ALL blockers, not just the first — the dashboard shows exactly why a
  * good-looking setup is not being traded.
  */
+/** Strong enough to trade LIVE outside the ranking's top N (see `liveStrongOverride`). */
+export function isStrongSetup(setup: Pick<LiveSetup, 'quality' | 'agreeing' | 'conflicting'>, cfg: AutoConfig): boolean {
+  return cfg.liveStrongOverride
+    && setup.quality >= cfg.liveStrongMinQuality
+    && setup.agreeing.length >= cfg.liveStrongMinAgreeing
+    && setup.conflicting.length === 0;
+}
+
 export function decide(
   setup: Omit<LiveSetup, 'route' | 'eligible' | 'blockers'>,
   target: Target,
@@ -939,7 +964,7 @@ export function decide(
     cfg.minPrice > 0 && setup.entry < cfg.minPrice ? `price ₹${setup.entry.toFixed(2)} < min ₹${cfg.minPrice}` : null,
     cfg.maxPrice > 0 && cfg.maxPrice < 500000 && setup.entry > cfg.maxPrice ? `price ₹${setup.entry.toFixed(2)} > max ₹${cfg.maxPrice}` : null,
   ]);
-  blockers.push(...strategyBlockers(setup.primaryStrategyId, cfg, ctx));
+  blockers.push(...strategyBlockers(setup.primaryStrategyId, setup.style, cfg, ctx, isStrongSetup(setup, cfg)));
   const dailyCap = paper ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
   if (ctx.entriesToday >= dailyCap) blockers.push(`daily entry cap ${dailyCap} reached`);
   // Between the LIVE entry sessions only the strongest setups go (session null

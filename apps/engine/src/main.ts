@@ -1357,8 +1357,12 @@ async function refreshAutoUniverse(): Promise<void> {
 
 /** Each strategy's own recent record in the current mode (LIVE vs simulated), refreshed every minute. */
 let strategyRecords = new Map<string, StrategyRecord>();
-/** Each strategy's PAPER record whatever the mode: the ranking LIVE eligibility is drawn from. */
-let paperRecords = new Map<string, StrategyRecord>();
+/**
+ * Each strategy's PAPER record whatever the mode — the ranking LIVE eligibility
+ * is drawn from — by style: intraday and swing rank separately, and a strategy
+ * that trades both appears in both.
+ */
+let paperRecords: Record<'INTRADAY' | 'SWING', Map<string, StrategyRecord>> = { INTRADAY: new Map(), SWING: new Map() };
 let recentTradeAnalyses: TradeLogEntry[] = [];
 /** Target learned from every intraday PAPER trade: LIVE's target for a strategy with too few of its own. */
 let pooledTargetR: number | null = null;
@@ -1437,10 +1441,11 @@ async function refreshStrategyRecords(): Promise<void> {
   const recent = await memory.recent(1000);
   const all = recent.filter((t) => t.strategyId && t.rMultiple !== null && !isOperatorExit(t.exitReason));
   recentTradeAnalyses = recent.slice(0, 25);
-  const recordsOf = (live: boolean): Map<string, StrategyRecord> => {
+  const recordsOf = (live: boolean, style?: 'INTRADAY' | 'SWING'): Map<string, StrategyRecord> => {
     const by = new Map<string, TradeLogEntry[]>();
     for (const t of all) {
       if ((t.mode === 'LIVE') !== live) continue;
+      if (style && t.style !== style) continue;
       const list = by.get(t.strategyId!) ?? [];
       if (list.length < RECORD_WINDOW) list.push(t); // newest first
       by.set(t.strategyId!, list);
@@ -1448,10 +1453,18 @@ async function refreshStrategyRecords(): Promise<void> {
     return new Map([...by].map(([id, list]) => [id, summarizeStrategyTrades(list)]));
   };
   strategyRecords = recordsOf(currentMode() === 'LIVE');
-  paperRecords = recordsOf(false);
+  paperRecords = { INTRADAY: recordsOf(false, 'INTRADAY'), SWING: recordsOf(false, 'SWING') };
   const paperTrades = all.filter((t) => t.mode !== 'LIVE');
   pooledTargetR = learnTarget(paperTrades.slice(0, RECORD_WINDOW * 4), POOLED_TARGET_MIN_TRADES);
   filterStudyRows = filterStudy(paperTrades.filter((t) => t.style === 'INTRADAY').map((t) => ({ rMultiple: t.rMultiple!, paperSkipped: t.paperSkipped ?? [] })));
+}
+
+/**
+ * A style's paper ranking. Only intraday has a 12-month study; swing ranks on
+ * paper, still shrunk toward break-even so one lucky trade cannot top it.
+ */
+function rankingFor(style: 'INTRADAY' | 'SWING') {
+  return paperLiveRanking(paperRecords[style], style === 'INTRADAY' ? state.auto : { ...state.auto, priorOf: () => 0 });
 }
 
 /** Everything `decide()` needs to know about the account right now. */
@@ -1466,11 +1479,12 @@ function decisionContext(): DecisionContext {
   }
   const now = clock.ms();
   const cooldownMs = state.auto.reentryCooldownMin * 60_000;
-  const paperLive = new Set(paperLiveRanking(paperRecords, state.auto).filter((r) => r.live).map((r) => r.strategyId));
+  const topOf = (style: 'INTRADAY' | 'SWING') => new Set(rankingFor(style).filter((r) => r.live).map((r) => r.strategyId));
+  const paperLive = { INTRADAY: topOf('INTRADAY'), SWING: topOf('SWING') };
   return {
     mode: currentMode(),
     approved: (id) => registry.approved(id) !== null,
-    paperLive: (id) => paperLive.has(id),
+    paperLive: (id, style) => paperLive[style].has(id),
     entriesToday: entryTally().count,
     session: entrySession(clock.now()),
     entriesBySession: entryTally().bySession,
@@ -1483,7 +1497,7 @@ function decisionContext(): DecisionContext {
     },
     record: (id) => strategyRecords.get(id) ?? null,
     verdict: (id) => registry.activeVerdict(id),
-    learnedTargetR: (id) => paperRecords.get(id)?.learnedTargetR ?? pooledTargetR,
+    learnedTargetR: (id) => paperRecords.INTRADAY.get(id)?.learnedTargetR ?? pooledTargetR,
   };
 }
 
@@ -2269,7 +2283,8 @@ const server = createServer(async (req, res) => {
         verdict: registry.activeVerdict(d.id),
       })),
       // Paper results ranked best first; top 5 qualified are promoted to LIVE (`live`).
-      paperRanking: paperLiveRanking(paperRecords, state.auto),
+      paperRanking: rankingFor('INTRADAY'),
+      paperRankingSwing: rankingFor('SWING'),
       pooledTargetR,
       filterStudy: filterStudyRows,
       recentTradeAnalyses,
