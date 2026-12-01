@@ -22,6 +22,10 @@ export interface StrikeParams {
   readonly maxSpreadPct: number;
   /** OI as a fraction of the busiest strike on that side near ATM. */
   readonly minRelativeOi: number;
+  /** Optional absolute open interest floor (contracts). */
+  readonly minOi?: number;
+  /** Optional intraday contract volume floor. */
+  readonly minVolume?: number;
   readonly minPremium: number;
   readonly maxPremium: number;
   /** Strikes either side of ATM considered at all. */
@@ -83,6 +87,8 @@ export function pickStrike(
     if (sp === null) { reject('no two-sided quote'); continue; }
     if (sp > p.maxSpreadPct) { reject(`spread > ${p.maxSpreadPct}%`); continue; }
     if (maxOi > 0 && q.oi < maxOi * p.minRelativeOi) { reject('thin open interest'); continue; }
+    if (p.minOi && q.oi < p.minOi) { reject(`OI < ${p.minOi}`); continue; }
+    if (p.minVolume && q.volume < p.minVolume) { reject(`volume < ${p.minVolume}`); continue; }
     const delta = q.delta !== null ? Math.abs(q.delta) : null;
     if (delta !== null && (delta < p.minDelta || delta > p.maxDelta)) { reject('delta out of band'); continue; }
     candidates.push({ row, quote: q, delta, spreadPct: sp });
@@ -95,6 +101,13 @@ export function pickStrike(
   const atmStrike = rows[atmIdx]!.strike;
   const distance = (c: StrikePick): number =>
     c.delta !== null ? Math.abs(c.delta - p.targetDelta) : Math.abs(c.row.strike - atmStrike) / chain.spot;
-  candidates.sort((a, b) => distance(a) - distance(b) || (a.spreadPct ?? 0) - (b.spreadPct ?? 0));
+  // BUG FIX (B10): strictly prefer strikes with valid greeks over missing-greeks strikes
+  // instead of comparing raw delta distance (0.05) against strike/spot (~0.002).
+  candidates.sort((a, b) => {
+    const aHas = a.delta !== null ? 0 : 1;
+    const bHas = b.delta !== null ? 0 : 1;
+    if (aHas !== bHas) return aHas - bHas;
+    return distance(a) - distance(b) || (a.spreadPct ?? 0) - (b.spreadPct ?? 0);
+  });
   return { ok: true, pick: candidates[0]! };
 }

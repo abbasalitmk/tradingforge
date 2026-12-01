@@ -20,13 +20,26 @@ export interface StrategyContext {
  */
 export interface OptionWalls {
   readonly spot: number;
-  /** Strike at/above ATM with the most call OI — resistance. */
+  /** Strike above spot (or at/above ATM) with the most call OI — resistance. */
   readonly callWall: number;
-  /** Strike at/below ATM with the most put OI — support. */
+  /** Strike below spot (or at/below ATM) with the most put OI — support. */
   readonly putWall: number;
   /** OI at the wall strike versus the previous session: positive = writers adding. */
   readonly callWallOiChange: number;
   readonly putWallOiChange: number;
+  /** Rolling ~15-min intraday OI change at the call/put wall (negative = short covering / unwinding). */
+  readonly callWallDeltaOi15m?: number;
+  readonly putWallDeltaOi15m?: number;
+  /** Near-ATM PCR (±5 strikes) and its ~15-min intraday change. */
+  readonly nearPcrOi?: number;
+  readonly nearPcrDelta15m?: number;
+  /** Current ATM straddle premium (CE + PE) and its ~15-min % change (>0 = volatility expansion). */
+  readonly straddle?: number | null;
+  readonly straddleDeltaPct15m?: number | null;
+  readonly callBuildup?: string;
+  readonly putBuildup?: string;
+  readonly atmIv?: number | null;
+  readonly biasScore?: number;
   /** When the chain was fetched, epoch ms. */
   readonly at: number;
 }

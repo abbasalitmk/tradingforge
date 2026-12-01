@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { newSignalId, type Paise, type Signal } from '@tradeforger/core';
 import { parseMaster, parseEquities, FnoUniverse, daysToExpiry, type DerivativeContract } from './contracts.ts';
-import { analyzeChain, classifyBuildup, type OptionChain, type OptionQuote, type ChainRow } from './chain.ts';
+import { analyzeChain, classifyBuildup, computeChainDelta, type OptionChain, type OptionQuote, type ChainRow } from './chain.ts';
 import { pickExpiry, pickStrike, DEFAULT_STRIKE_PARAMS } from './select.ts';
-import { planOption, planFuture, DEFAULT_OPTION_PLAN } from './plan.ts';
+import { planOption, planFuture, bsmPrice, reanchorOptionPlan, DEFAULT_OPTION_PLAN } from './plan.ts';
 
 const P = (r: number) => Math.round(r * 100) as Paise;
 
@@ -259,5 +259,49 @@ describe('futures plan', () => {
     expect(r.plan.entry).toBe(P(2515));
     expect(r.plan.stopLoss - r.plan.entry).toBe(P(10));
     expect(r.plan.flags).toContain('UNCAPPED_GAP_RISK');
+  });
+});
+
+describe('Phase 2 F&O hardening', () => {
+  it('BSM option repricing is strictly monotonic even on very large adverse stops (B9 fix)', () => {
+    const pAtSpot = bsmPrice(25000, 25000, 5 / 365, 0.065, 0.14, 'CE');
+    const pDown200 = bsmPrice(24800, 25000, 5 / 365, 0.065, 0.14, 'CE');
+    const pDown1000 = bsmPrice(24000, 25000, 5 / 365, 0.065, 0.14, 'CE');
+    expect(pDown200).toBeLessThan(pAtSpot);
+    expect(pDown1000).toBeLessThan(pDown200);
+    expect(pDown1000).toBeGreaterThanOrEqual(0);
+  });
+
+  it('prefers strikes with valid greeks over missing-greeks ATM strikes (B10 fix)', () => {
+    const ch = chain();
+    const mutated: OptionChain = {
+      ...ch,
+      rows: ch.rows.map((r) => (r.strike === 25000 && r.call ? { ...r, call: { ...r.call, delta: null } } : r)),
+    };
+    const picked = pickStrike(mutated, 'CE');
+    expect(picked.ok).toBe(true);
+    if (picked.ok) expect(picked.pick.delta).not.toBeNull();
+  });
+
+  it('computes 15m intraday chain deltas (callWall unwinding, nearPcr delta, straddle expansion)', () => {
+    const t0 = Date.parse('2026-11-20T04:30:00Z');
+    const c0 = { ...chain({ callOi: (k) => (k === 25200 ? 5_000_000 : 1_000_000), putOi: () => 1_000_000 }), fetchedAt: t0 };
+    const c1 = { ...chain({ callOi: (k) => (k === 25200 ? 4_200_000 : 1_000_000), putOi: () => 1_400_000 }), fetchedAt: t0 + 15 * 60_000 };
+    const d = computeChainDelta(c0, analyzeChain(c0), c1, analyzeChain(c1));
+    expect(d.windowMin).toBe(15);
+    expect(d.callWallDeltaOi).toBe(-800_000);
+    expect(d.nearPcrDelta).toBeGreaterThan(0);
+  });
+
+  it('re-anchors option plan entry/stop/target proportionally to live primePrice', () => {
+    const c = chain();
+    const r = planOption(signal('BUY'), c, analyzeChain(c), resolver(c));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const oldEntry = r.plan.entry / 100;
+    const reanchored = reanchorOptionPlan(r.plan, oldEntry * 1.1);
+    expect(reanchored.entry).toBeGreaterThan(r.plan.entry);
+    expect(reanchored.stopLoss).toBeLessThan(reanchored.entry);
+    expect(reanchored.target).toBeGreaterThan(reanchored.entry);
   });
 });

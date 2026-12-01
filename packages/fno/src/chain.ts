@@ -5,6 +5,8 @@ export interface OptionQuote {
   readonly ltp: number | null;
   readonly bid: number | null;
   readonly ask: number | null;
+  readonly bidQty?: number;
+  readonly askQty?: number;
   readonly closePrice: number | null;
   readonly oi: number;
   readonly prevOi: number;
@@ -44,11 +46,15 @@ function quote(leg: schemas.OptionLeg | undefined): OptionQuote | null {
   if (!leg) return null;
   const m = leg.market_data;
   const g = leg.option_greeks;
+  const bidQty = n((m as Record<string, unknown> | undefined)?.['bid_qty'] as number | undefined);
+  const askQty = n((m as Record<string, unknown> | undefined)?.['ask_qty'] as number | undefined);
   return {
     instrumentKey: leg.instrument_key,
     ltp: pos(m?.ltp),
     bid: pos(m?.bid_price),
     ask: pos(m?.ask_price),
+    ...(bidQty !== null ? { bidQty } : {}),
+    ...(askQty !== null ? { askQty } : {}),
     closePrice: pos(m?.close_price),
     oi: n(m?.oi) ?? 0,
     prevOi: n(m?.prev_oi) ?? 0,
@@ -93,12 +99,14 @@ export interface ChainAnalytics {
   readonly spot: number;
   readonly atmStrike: number;
   readonly pcrOi: number;
+  /** Near-ATM (±window strikes) PCR — removes far-OTM hedge noise. */
+  readonly nearPcrOi?: number;
   readonly pcrVolume: number;
   /** Strike at which option writers' aggregate payout is smallest. */
   readonly maxPain: number;
-  /** Strike at/above ATM with the most call OI — overhead resistance. */
+  /** Strike above spot (or at/above ATM) with the most call OI — overhead resistance. */
   readonly callWall: number;
-  /** Strike at/below ATM with the most put OI — support beneath. */
+  /** Strike below spot (or at/below ATM) with the most put OI — support beneath. */
   readonly putWall: number;
   readonly atmIv: number | null;
   /** OTM put IV minus OTM call IV, in IV points. Positive = downside fear. */
@@ -115,11 +123,23 @@ export interface ChainAnalytics {
   readonly updatedAt: number;
 }
 
+/** Rolling intraday delta between an older option-chain snapshot (e.g. 15m ago) and now. */
+export interface ChainDelta {
+  readonly windowMin: number;
+  readonly callWallDeltaOi: number;
+  readonly putWallDeltaOi: number;
+  readonly nearPcrDelta: number;
+  readonly straddleDeltaPct: number | null;
+  readonly atmIvDelta: number | null;
+}
+
 const sum = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0);
 const mean = (xs: readonly number[]): number | null => (xs.length ? sum(xs) / xs.length : null);
 const round = (x: number, dp = 2): number => Math.round(x * 10 ** dp) / 10 ** dp;
 
-function maxPainStrike(rows: readonly ChainRow[]): number {
+function maxPainStrike(rows: readonly ChainRow[], fallbackStrike: number): number {
+  const totalOi = sum(rows.map((r) => (r.call?.oi ?? 0) + (r.put?.oi ?? 0)));
+  if (totalOi <= 0) return fallbackStrike;
   let best = rows[0]!.strike;
   let bestPayout = Infinity;
   for (const k of rows) {
@@ -139,9 +159,16 @@ function maxPainStrike(rows: readonly ChainRow[]): number {
 function sideBuildup(quotes: readonly OptionQuote[]): Buildup {
   const prevOi = sum(quotes.map((q) => q.prevOi));
   const oiPct = prevOi > 0 ? ((sum(quotes.map((q) => q.oi)) - prevOi) / prevOi) * 100 : 0;
-  const pricePct = mean(quotes
-    .filter((q) => q.ltp !== null && q.closePrice !== null)
-    .map((q) => ((q.ltp! - q.closePrice!) / q.closePrice!) * 100)) ?? 0;
+  // Volume/OI-weighted % price change so illiquid ₹2 OTM ticks cannot flip the buildup signal.
+  let weightedPct = 0;
+  let totalWeight = 0;
+  for (const q of quotes) {
+    if (q.ltp === null || q.closePrice === null || q.closePrice <= 0) continue;
+    const w = Math.max(1, q.volume > 0 ? q.volume : q.oi);
+    weightedPct += (((q.ltp - q.closePrice) / q.closePrice) * 100) * w;
+    totalWeight += w;
+  }
+  const pricePct = totalWeight > 0 ? weightedPct / totalWeight : 0;
   return classifyBuildup(pricePct, oiPct);
 }
 
@@ -175,16 +202,22 @@ export function analyzeChain(chain: OptionChain, window = 5): ChainAnalytics {
 
   const callOi = sum(rows.map((r) => r.call?.oi ?? 0));
   const putOi = sum(rows.map((r) => r.put?.oi ?? 0));
+  const nearCallOi = sum(near.map((r) => r.call?.oi ?? 0));
+  const nearPutOi = sum(near.map((r) => r.put?.oi ?? 0));
   const callVol = sum(rows.map((r) => r.call?.volume ?? 0));
   const putVol = sum(rows.map((r) => r.put?.volume ?? 0));
   const pcrOi = callOi > 0 ? putOi / callOi : 0;
+  const nearPcrOi = nearCallOi > 0 ? nearPutOi / nearCallOi : pcrOi;
   const pcrVolume = callVol > 0 ? putVol / callVol : 0;
 
-  const above = rows.filter((r) => r.strike >= atm.strike);
-  const below = rows.filter((r) => r.strike <= atm.strike);
+  // Separate callWall (> spot) vs putWall (< spot) when distinct strikes exist so walls never overlap at ATM.
+  const strictlyAbove = rows.filter((r) => r.strike > spot);
+  const strictlyBelow = rows.filter((r) => r.strike < spot);
+  const above = strictlyAbove.length > 0 ? strictlyAbove : rows.filter((r) => r.strike >= atm.strike);
+  const below = strictlyBelow.length > 0 ? strictlyBelow : rows.filter((r) => r.strike <= atm.strike);
   const callWall = above.reduce((b, r) => ((r.call?.oi ?? 0) > (b.call?.oi ?? 0) ? r : b), above[0]!).strike;
   const putWall = below.reduce((b, r) => ((r.put?.oi ?? 0) > (b.put?.oi ?? 0) ? r : b), below[0]!).strike;
-  const maxPain = maxPainStrike(rows);
+  const maxPain = maxPainStrike(rows, atm.strike);
 
   const atmIv = mean([atm.call?.iv, atm.put?.iv].filter((x): x is number => x !== null && x !== undefined));
   const otmPutIv = mean(near.filter((r) => r.strike < atm.strike).map((r) => r.put?.iv).filter((x): x is number => x != null));
@@ -217,14 +250,18 @@ export function analyzeChain(chain: OptionChain, window = 5): ChainAnalytics {
   if (painGap > 0.5) add(10, `spot ${Math.abs(painGap).toFixed(1)}% below max pain ${maxPain}`);
   else if (painGap < -0.5) add(-10, `spot ${Math.abs(painGap).toFixed(1)}% above max pain ${maxPain}`);
 
-  if ((callWall - spot) / spot < 0.003) add(-15, `pressing call wall ${callWall}`);
-  if ((spot - putWall) / spot < 0.003) add(15, `sitting on put wall ${putWall}`);
+  const callGap = (callWall - spot) / spot;
+  const putGap = (spot - putWall) / spot;
+  // Only flag pressing a wall while spot is approaching from inside (gap >= 0), never after breaking through.
+  if (callGap >= 0 && callGap < 0.003) add(-15, `pressing call wall ${callWall}`);
+  if (putGap >= 0 && putGap < 0.003) add(15, `sitting on put wall ${putWall}`);
 
   const biasScore = Math.max(-100, Math.min(100, score));
   return {
     spot,
     atmStrike: atm.strike,
     pcrOi: round(pcrOi),
+    nearPcrOi: round(nearPcrOi),
     pcrVolume: round(pcrVolume),
     maxPain,
     callWall,
@@ -239,5 +276,38 @@ export function analyzeChain(chain: OptionChain, window = 5): ChainAnalytics {
     biasScore,
     notes,
     updatedAt: chain.fetchedAt,
+  };
+}
+
+/**
+ * Intraday delta between an earlier option-chain snapshot and the current one.
+ * Captures true live writer addition vs short-covering unwinding (unlike EOD prevOi).
+ */
+export function computeChainDelta(
+  prevChain: OptionChain,
+  prevAnalytics: ChainAnalytics,
+  curChain: OptionChain,
+  curAnalytics: ChainAnalytics,
+): ChainDelta {
+  const oiAt = (ch: OptionChain, strike: number, side: 'call' | 'put'): number => {
+    const r = ch.rows.find((x) => x.strike === strike);
+    return r ? (r[side]?.oi ?? 0) : 0;
+  };
+  const callWallDeltaOi = oiAt(curChain, curAnalytics.callWall, 'call') - oiAt(prevChain, curAnalytics.callWall, 'call');
+  const putWallDeltaOi = oiAt(curChain, curAnalytics.putWall, 'put') - oiAt(prevChain, curAnalytics.putWall, 'put');
+  const nearPcrDelta = round((curAnalytics.nearPcrOi ?? curAnalytics.pcrOi) - (prevAnalytics.nearPcrOi ?? prevAnalytics.pcrOi), 3);
+  const straddleDeltaPct = prevAnalytics.straddle && prevAnalytics.straddle > 0 && curAnalytics.straddle !== null
+    ? round(((curAnalytics.straddle - prevAnalytics.straddle) / prevAnalytics.straddle) * 100, 2)
+    : null;
+  const atmIvDelta = prevAnalytics.atmIv !== null && curAnalytics.atmIv !== null
+    ? round(curAnalytics.atmIv - prevAnalytics.atmIv, 2)
+    : null;
+  return {
+    windowMin: Math.max(0, Math.round((curChain.fetchedAt - prevChain.fetchedAt) / 60_000)),
+    callWallDeltaOi,
+    putWallDeltaOi,
+    nearPcrDelta,
+    straddleDeltaPct,
+    atmIvDelta,
   };
 }

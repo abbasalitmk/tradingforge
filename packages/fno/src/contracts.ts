@@ -55,7 +55,7 @@ export function parseMaster(rows: readonly unknown[]): DerivativeContract[] {
     if (m.segment !== 'NSE_FO') continue;
     const type = m.instrument_type;
     if (type !== 'CE' && type !== 'PE' && type !== 'FUT') continue;
-    if (!m.expiry || !m.underlying_symbol || !m.underlying_key || m.lot_size < 1) continue;
+    if (!m.expiry || !m.underlying_symbol || !m.underlying_key || m.lot_size < 1 || !(m.tick_size > 0)) continue;
     out.push({
       instrumentKey: m.instrument_key,
       tradingSymbol: m.trading_symbol,

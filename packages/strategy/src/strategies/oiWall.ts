@@ -75,27 +75,36 @@ export class OiWallProfile implements StrategyProfile {
     let side: Side;
     let wall: number;
     let oiChange: number;
-    if (Math.abs(low - support) <= p.touchAtr * atrNow && price > support && last.close > last.open) {
-      side = 'BUY'; wall = support; oiChange = oi.putWallOiChange;
-    } else if (Math.abs(high - resistance) <= p.touchAtr * atrNow && price < resistance && last.close < last.open) {
-      side = 'SELL'; wall = resistance; oiChange = oi.callWallOiChange;
+    let delta15m: number | undefined;
+    // Allow true liquidity sweeps up to 0.6 ATR through the wall that close back on the defended side.
+    if (low <= support + p.touchAtr * atrNow && low >= support - 0.6 * atrNow && price > support && last.close > last.open) {
+      side = 'BUY'; wall = support; oiChange = oi.putWallOiChange; delta15m = oi.putWallDeltaOi15m;
+    } else if (high >= resistance - p.touchAtr * atrNow && high <= resistance + 0.6 * atrNow && price < resistance && last.close < last.open) {
+      side = 'SELL'; wall = resistance; oiChange = oi.callWallOiChange; delta15m = oi.callWallDeltaOi15m;
     } else return null;
     if (oiChange <= 0) return null;
+    // If live 15-min intraday chain delta shows writers are UNWINDING at this wall, do not fade into a breakout!
+    if (delta15m !== undefined && delta15m < 0) return null;
     const long = side === 'BUY';
     const dir = long ? 1 : -1;
 
-    const structural = (price - wall) * dir + p.stopBufferAtr * atrNow;
+    const extreme = long ? Math.min(low, wall) : Math.max(high, wall);
+    const structural = (price - extreme) * dir + p.stopBufferAtr * atrNow;
     const stopDistance = clampStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
-    const targetDistance = stopDistance * p.targetRR;
     const otherWall = long ? resistance : support;
     const room = (otherWall - price) * dir;
+    // Cap target cleanly inside the opposite OI wall (90% of wall distance) when opposite wall sits closer than R:R.
+    const rawTarget = stopDistance * p.targetRR;
+    const targetDistance = room >= stopDistance * 1.1 ? Math.min(rawTarget, room * 0.9) : rawTarget;
 
+    const writerBuildup = long
+      ? oi.putBuildup === undefined || oi.putBuildup === 'SHORT_BUILDUP'
+      : oi.callBuildup === undefined || oi.callBuildup === 'SHORT_BUILDUP';
     const checks: Confluence[] = [
-      { name: 'wallTest', passed: true, weight: 3, detail: `Tested the ${long ? 'put' : 'call'} OI wall ${long ? oi.putWall : oi.callWall} and closed back off it` },
-      { name: 'oiAdded', passed: true, weight: 3, detail: `${long ? 'Put' : 'Call'} writers adding at the wall (+${fmt(oiChange, 0)} OI)` },
-      { name: 'reversalBar', passed: true, weight: 2, detail: `Bar closed ${long ? 'up' : 'down'} off the wall` },
-      { name: 'rejectionWick', passed: recent.some((b) => rejectionWick(b, side) >= 0.3), weight: 1, detail: 'Rejection wick at the wall' },
-      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 1, detail: 'Closed near its extreme' },
+      { name: 'intradayWriters', passed: delta15m === undefined ? oiChange > 0 : delta15m > 0, weight: 2, detail: `${long ? 'Put' : 'Call'} writers adding at wall ${long ? oi.putWall : oi.callWall} (+${fmt(delta15m ?? oiChange, 0)} OI)` },
+      { name: 'writerBuildup', passed: writerBuildup, weight: 2, detail: `Option buildup confirms writer defence` },
+      { name: 'rejectionWick', passed: recent.some((b) => rejectionWick(b, side) >= 0.25), weight: 2, detail: 'Rejection wick at the wall' },
+      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 2, detail: 'Closed near its extreme' },
       { name: 'room', passed: room >= targetDistance, weight: 2, detail: `${long ? 'Call' : 'Put'} wall ${long ? oi.callWall : oi.putWall} beyond the target` },
     ];
     const confidence = scoreConfluence(checks);
@@ -106,7 +115,11 @@ export class OiWallProfile implements StrategyProfile {
 
     return buildSignal({
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
-      indicators: { atr: atrNow, putWall: oi.putWall, callWall: oi.callWall, basis, oiChange, spot: oi.spot },
+      indicators: {
+        atr: atrNow, putWall: oi.putWall, callWall: oi.callWall, basis, oiChange,
+        ...(delta15m !== undefined ? { deltaOi15m: delta15m } : {}),
+        spot: oi.spot, triggerPrice: wall,
+      },
     });
   }
 }

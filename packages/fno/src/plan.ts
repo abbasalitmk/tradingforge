@@ -1,6 +1,6 @@
-import { type Paise, type Side, type Signal, paiseToRupees, rupeesToPaise } from '@tradeforger/core';
+import { type Paise, type Side, type Signal, istDateKey, paiseToRupees, rupeesToPaise } from '@tradeforger/core';
 import type { ChainAnalytics, OptionChain } from './chain.ts';
-import type { DerivativeContract } from './contracts.ts';
+import { daysToExpiry, type DerivativeContract } from './contracts.ts';
 import { DEFAULT_STRIKE_PARAMS, pickStrike, type StrikeParams } from './select.ts';
 
 export interface OptionPlanParams {
@@ -54,6 +54,54 @@ export type PlanResult = { ok: true; plan: FnoPlan } | { ok: false; reasons: str
 const floorTick = (x: number, tick: number): number => Math.floor(x / tick + 1e-9) * tick;
 const ceilTick = (x: number, tick: number): number => Math.ceil(x / tick - 1e-9) * tick;
 const r2 = (x: number): number => Math.round(x * 100) / 100;
+
+/** Standard normal CDF (Abramowitz & Stegun 7.1.26, max error < 1.5e-7). */
+function normCdf(x: number): number {
+  const sign = x < 0 ? -1 : 1;
+  const ax = Math.abs(x) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * ax);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-ax * ax);
+  return 0.5 * (1 + sign * y);
+}
+
+/** Black-Scholes-Merton European option price (strictly monotonic in spot, handles large stops cleanly). */
+export function bsmPrice(
+  spot: number, strike: number, tYears: number, r: number, sigma: number, type: 'CE' | 'PE',
+): number {
+  if (!(spot > 0) || !(strike > 0)) return 0;
+  if (!(tYears > 1e-6) || !(sigma > 1e-4)) {
+    return type === 'CE' ? Math.max(0, spot - strike) : Math.max(0, strike - spot);
+  }
+  const sqrtT = Math.sqrt(tYears);
+  const d1 = (Math.log(spot / strike) + (r + 0.5 * sigma * sigma) * tYears) / (sigma * sqrtT);
+  const d2 = d1 - sigma * sqrtT;
+  const disc = Math.exp(-r * tYears);
+  return type === 'CE'
+    ? Math.max(0, spot * normCdf(d1) - strike * disc * normCdf(d2))
+    : Math.max(0, strike * disc * normCdf(-d2) - spot * normCdf(-d1));
+}
+
+/** Re-anchor an option plan's entry/stop/target to a freshly fetched live premium while preserving risk/reward ratios. */
+export function reanchorOptionPlan(plan: FnoPlan, livePremiumRs: number): FnoPlan {
+  if (plan.contract.instrumentType === 'FUT' || !(livePremiumRs > 0)) return plan;
+  const oldEntry = paiseToRupees(plan.entry);
+  if (!(oldEntry > 0) || Math.abs(livePremiumRs - oldEntry) / oldEntry < 0.005) return plan;
+  const tick = plan.contract.tickSize > 0 ? plan.contract.tickSize : 0.05;
+  const riskPct = (oldEntry - paiseToRupees(plan.stopLoss)) / oldEntry;
+  const rewardPct = (paiseToRupees(plan.target) - oldEntry) / oldEntry;
+  const entry = ceilTick(livePremiumRs, tick);
+  const stopLoss = floorTick(Math.max(tick, entry * (1 - riskPct)), tick);
+  const target = floorTick(entry * (1 + rewardPct), tick);
+  if (stopLoss >= entry || target <= entry) return plan;
+  const trailingGap = plan.trailingGap !== null ? rupeesToPaise(ceilTick(entry - stopLoss, tick)) : null;
+  return {
+    ...plan,
+    entry: rupeesToPaise(entry),
+    stopLoss: rupeesToPaise(stopLoss),
+    target: rupeesToPaise(target),
+    trailingGap,
+  };
+}
 
 /**
  * Turn a directional signal on the underlying into a long CE (bullish) or long
@@ -111,16 +159,40 @@ export function planOption(
   const reward = Math.abs(paiseToRupees(signal.target) - entryU);
   // Without greeks, assume ATM-like behaviour rather than refusing outright.
   const d = delta ?? 0.5;
-  const g = quote.gamma ?? 0;
   if (delta === null) flags.push('NO_GREEKS');
 
-  const modelStop = premium - d * risk + 0.5 * g * risk * risk;
+  // BUG FIX (B9): replace quadratic Taylor expansion (which bends upward into a gain on
+  // large adverse stops!) with exact Black-Scholes-Merton repricing + intraday theta & mild IV stress.
+  let modelStop: number;
+  let modelTarget: number;
+  if (quote.iv !== null && quote.iv > 0 && chain.spot > 0) {
+    const sigma = quote.iv / 100;
+    const dte = chain.fetchedAt > 86_400_000
+      ? Math.max(0.5, daysToExpiry(chain.expiry, istDateKey(new Date(chain.fetchedAt))))
+      : 5;
+    const tNow = dte / 365;
+    const tHold = Math.max(1 / 3650, (dte - 2 / 24) / 365); // ~2-hour intraday hold theta decay
+    const rRate = 0.065;
+    const spotAtStop = Math.max(1, chain.spot + (long ? -risk : risk));
+    const spotAtTarget = Math.max(1, chain.spot + (long ? reward : -reward));
+    const bsmNow = bsmPrice(chain.spot, row.strike, tNow, rRate, sigma, type);
+    const bsmStop = bsmPrice(spotAtStop, row.strike, tHold, rRate, sigma, type);
+    const bsmTarget = bsmPrice(spotAtTarget, row.strike, tHold, rRate, Math.max(0.05, sigma - 0.005), type);
+    modelStop = Math.max(tick, premium + (bsmStop - bsmNow));
+    modelTarget = Math.max(premium + tick, premium + (bsmTarget - bsmNow));
+  } else {
+    // Monotonic delta fallback when IV is absent: adverse moves always reduce option value.
+    const g = Math.min(quote.gamma ?? 0, d / Math.max(1, risk * 2));
+    modelStop = Math.max(tick, premium - d * risk);
+    modelTarget = premium + d * reward + 0.5 * g * reward * reward;
+  }
+
   const maxStop = premium * (1 - p.minPremiumLossPct / 100);   // tightest allowed
   const minStop = premium * (1 - p.maxPremiumLossPct / 100);   // widest allowed
   const stopLoss = floorTick(Math.min(maxStop, Math.max(minStop, modelStop)), tick);
   if (modelStop < minStop) flags.push('STOP_CLAMPED_TO_MAX_LOSS');
 
-  const target = floorTick(premium + d * reward + 0.5 * g * reward * reward, tick);
+  const target = floorTick(modelTarget, tick);
   const premiumRisk = premium - stopLoss;
   if (stopLoss <= 0 || premiumRisk <= 0) {
     return { ok: false, reasons: ['premium too small to place a stop below it'] };

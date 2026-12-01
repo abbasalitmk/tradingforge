@@ -43,7 +43,10 @@ const signalsOf = (def: StrategyDefinition, dir: 'up' | 'down', seed = 1) => {
  * overnight gap, an option chain, a ranging low-ADX tape, a narrow-CPR day).
  * Their signals are tested on hand-built scenarios in playbook.test.ts.
  */
-const SCENARIO_ONLY = new Set(['GAP_AND_GO', 'OI_WALL_REVERSAL', 'BB_RSI_REVERSION', 'PDH_PDL_CPR', 'PDH_PDL_CPR_15M']);
+const SCENARIO_ONLY = new Set([
+  'GAP_AND_GO', 'OI_WALL_REVERSAL', 'BB_RSI_REVERSION', 'PDH_PDL_CPR', 'PDH_PDL_CPR_15M',
+  'GAMMA_WALL_BREAKOUT_FNO', 'VWAP_OI_TREND_FNO', 'ORB_STRADDLE_OPT_FNO',
+]);
 
 describe.each(STRATEGY_CATALOG.map((d) => [d.id, d] as const))('%s', (_id, def) => {
   it('has bounded params whose defaults sit inside the bounds', () => {

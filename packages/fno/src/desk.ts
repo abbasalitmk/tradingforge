@@ -1,7 +1,7 @@
 import { type Clock, type Signal, type Side, istDateKey, paiseToRupees } from '@tradeforger/core';
 import type { UpstoxClient } from '@tradeforger/upstox';
 import { FnoUniverse, fetchMaster, type DerivativeContract } from './contracts.ts';
-import { chainFromUpstox, analyzeChain, type OptionChain, type ChainAnalytics } from './chain.ts';
+import { chainFromUpstox, analyzeChain, computeChainDelta, type OptionChain, type ChainAnalytics, type ChainDelta } from './chain.ts';
 import { pickExpiry } from './select.ts';
 import { planOption, planFuture, type FnoPlan, type OptionPlanParams, type PlanResult } from './plan.ts';
 
@@ -24,6 +24,8 @@ export interface UnderlyingState {
   lotSize: number | null;
   chain: OptionChain | null;
   analytics: ChainAnalytics | null;
+  /** Rolling intraday ~15-min delta vs earlier chain snapshot (null until ≥2 snapshots exist). */
+  delta15m?: ChainDelta | null;
   error: string | null;
 }
 
@@ -70,6 +72,8 @@ export class FnoDesk {
   universe: FnoUniverse | null = null;
   readonly states = new Map<string, UnderlyingState>();
   readonly plans: FnoPlanView[] = [];
+  /** Rolling 35-min ring buffer of chain snapshots per symbol for intraday ΔOI / ΔPCR / ΔStraddle. */
+  private readonly history = new Map<string, Array<{ chain: OptionChain; analytics: ChainAnalytics }>>();
   private readonly client: UpstoxClient;
   private readonly clock: Clock;
   private readonly settings: FnoSettings;
@@ -115,7 +119,13 @@ export class FnoDesk {
       });
       return;
     }
-    const expiry = pickExpiry(u.expiries(symbol, 'OPTION', today), today, this.settings.minDte);
+    // Stock F&O enters physical delivery margin escalation during expiry week: enforce >= 5 DTE.
+    const effectiveMinDte = future.underlyingType === 'EQUITY'
+      ? Math.max(this.settings.minDte, 5)
+      : this.settings.minDte;
+    const expiry = pickExpiry(u.expiries(symbol, 'OPTION', today), today, effectiveMinDte);
+    const sameExpiry = prev?.expiry === expiry && expiry !== null;
+    if (!sameExpiry) this.history.delete(symbol);
     this.states.set(symbol, {
       symbol,
       underlyingKey,
@@ -123,9 +133,10 @@ export class FnoDesk {
       future,
       expiry,
       lotSize: future.lotSize,
-      chain: prev?.chain ?? null,
-      analytics: prev?.analytics ?? null,
-      error: expiry ? null : `no option expiry with ≥${this.settings.minDte} days left`,
+      chain: sameExpiry ? (prev?.chain ?? null) : null,
+      analytics: sameExpiry ? (prev?.analytics ?? null) : null,
+      delta15m: sameExpiry ? (prev?.delta15m ?? null) : null,
+      error: expiry ? null : `no option expiry with ≥${effectiveMinDte} days left`,
     });
   }
 
@@ -160,10 +171,66 @@ export class FnoDesk {
       s.error = 'option chain empty (market closed or expiry has no strikes)';
       return s;
     }
+    const analytics = analyzeChain(chain);
     s.chain = chain;
-    s.analytics = analyzeChain(chain);
+    s.analytics = analytics;
+    const buf = this.history.get(symbol) ?? [];
+    buf.push({ chain, analytics });
+    const cutoff = chain.fetchedAt - 35 * 60_000;
+    while (buf.length > 1 && buf[0]!.chain.fetchedAt < cutoff) buf.shift();
+    this.history.set(symbol, buf);
+    // Find snapshot closest to 15 minutes ago (falling back to oldest available if <15m into session).
+    const targetTs = chain.fetchedAt - 15 * 60_000;
+    let ref: { chain: OptionChain; analytics: ChainAnalytics } | null = null;
+    if (buf.length >= 2) {
+      ref = buf[0]!;
+      let bestDiff = Math.abs(ref.chain.fetchedAt - targetTs);
+      for (let i = 1; i < buf.length - 1; i++) {
+        const diff = Math.abs(buf[i]!.chain.fetchedAt - targetTs);
+        if (diff < bestDiff) { bestDiff = diff; ref = buf[i]!; }
+      }
+    }
+    s.delta15m = ref ? computeChainDelta(ref.chain, ref.analytics, chain, analytics) : null;
     s.error = null;
     return s;
+  }
+
+  /** Build live OptionWalls + intraday 15m deltas for strategy evaluation. */
+  optionWalls(symbol: string): {
+    spot: number; callWall: number; putWall: number;
+    callWallOiChange: number; putWallOiChange: number; at: number;
+    callWallDeltaOi15m?: number; putWallDeltaOi15m?: number;
+    nearPcrOi?: number; nearPcrDelta15m?: number;
+    straddle?: number | null; straddleDeltaPct15m?: number | null;
+    callBuildup?: string; putBuildup?: string; atmIv?: number | null; biasScore?: number;
+  } | null {
+    const s = this.states.get(symbol);
+    if (!s?.chain || !s.analytics) return null;
+    const oiChangeAt = (strike: number, side: 'call' | 'put'): number => {
+      const q = s.chain!.rows.find((r) => r.strike === strike)?.[side];
+      return q ? q.oi - q.prevOi : 0;
+    };
+    const d = s.delta15m;
+    return {
+      spot: s.chain.spot,
+      callWall: s.analytics.callWall,
+      putWall: s.analytics.putWall,
+      callWallOiChange: oiChangeAt(s.analytics.callWall, 'call'),
+      putWallOiChange: oiChangeAt(s.analytics.putWall, 'put'),
+      at: s.chain.fetchedAt,
+      ...(d ? {
+        callWallDeltaOi15m: d.callWallDeltaOi,
+        putWallDeltaOi15m: d.putWallDeltaOi,
+        nearPcrDelta15m: d.nearPcrDelta,
+        straddleDeltaPct15m: d.straddleDeltaPct,
+      } : {}),
+      ...(s.analytics.nearPcrOi !== undefined ? { nearPcrOi: s.analytics.nearPcrOi } : {}),
+      straddle: s.analytics.straddle,
+      callBuildup: s.analytics.callBuildup,
+      putBuildup: s.analytics.putBuildup,
+      atmIv: s.analytics.atmIv,
+      biasScore: s.analytics.biasScore,
+    };
   }
 
   async refreshAll(): Promise<void> {

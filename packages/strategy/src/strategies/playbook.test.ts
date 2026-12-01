@@ -7,6 +7,7 @@ import { PDH_PDL_CPR, PDH_PDL_CPR_15M, cpr } from './pdhCpr.ts';
 import { BB_RSI_REVERSION } from './bbRsiReversion.ts';
 import { FAILED_BREAKOUT_TRAP } from './failedBreakout.ts';
 import { OI_WALL_REVERSAL } from './oiWall.ts';
+import { GAMMA_WALL_BREAKOUT_FNO, VWAP_OI_TREND_FNO, ORB_STRADDLE_OPT_FNO } from './fnoStrategies.ts';
 
 /** [open, high, low, close, volume] */
 type Bar = [number, number, number, number, number];
@@ -151,5 +152,90 @@ describe('Option-chain OI wall reversal', () => {
     expect(run(OI_WALL_REVERSAL, candles)).toBeNull();
     expect(run(OI_WALL_REVERSAL, candles, { ...walls, putWallOiChange: -10_000 })).toBeNull();
     expect(run(OI_WALL_REVERSAL, candles, { ...walls, at: t - 20 * 60_000 })).toBeNull();
+  });
+});
+
+describe('Institutional F&O strategies (Phase 2)', () => {
+  it('GAMMA_WALL_BREAKOUT_FNO buys call-wall breakout when call writers unwind (ΔOI < 0)', () => {
+    const baseDay = (d: string) => day(d, Array.from({ length: 30 }, (_, i): Bar => {
+      const px = 25040 + Math.sin(i * 0.7) * 35;
+      return [px - 8, px + 18, px - 18, px + 6, 1000];
+    }));
+    const todayBars: Bar[] = [
+      ...Array.from({ length: 18 }, (_, i): Bar => {
+        const px = 25050 + Math.sin(i * 0.8) * 30;
+        return [px - 6, px + 16, px - 16, px + 4, 1000];
+      }),
+      [25075, 25098, 25070, 25092, 1300],
+      [25092, 25128, 25088, 25124, 3000],
+    ];
+    const candles = [...baseDay('2026-01-05'), ...baseDay('2026-01-06'), ...day('2026-01-07', todayBars)];
+    const t = candles[candles.length - 1]!.ts + 300_000;
+    const walls: OptionWalls = {
+      spot: 25124, callWall: 25100, putWall: 24800,
+      callWallOiChange: -250_000, putWallOiChange: 300_000,
+      callWallDeltaOi15m: -120_000, putWallDeltaOi15m: 90_000,
+      nearPcrDelta15m: 0.08, straddleDeltaPct15m: 3.5, callBuildup: 'SHORT_COVERING',
+      at: t - 20_000,
+    };
+    const s = run(GAMMA_WALL_BREAKOUT_FNO, candles, walls);
+    expect(s?.side).toBe('BUY');
+    expect(s?.strategyId).toBe('GAMMA_WALL_BREAKOUT_FNO');
+    // Refuses breakout if writers are adding OI instead of unwinding.
+    expect(run(GAMMA_WALL_BREAKOUT_FNO, candles, { ...walls, callWallDeltaOi15m: 50_000 })).toBeNull();
+  });
+
+  it('ORB_STRADDLE_OPT_FNO fires on ORB break only when ATM straddle is expanding', () => {
+    const d1 = day('2026-01-05', quiet(25, 25000, 1000, 10)).map((b, i) => ({ ...b, ts: at('2026-01-05', i * 3) }));
+    const d2 = day('2026-01-06', quiet(25, 25000, 1000, 10)).map((b, i) => ({ ...b, ts: at('2026-01-06', i * 3) }));
+    const d3Bars: Bar[] = [
+      [25000, 25040, 24980, 25020, 1500],
+      [25020, 25050, 24990, 25030, 1400],
+      [25030, 25110, 25025, 25105, 3200],
+    ];
+    const d3 = d3Bars.map((bar, i) => ({
+      ts: at('2026-01-07', i * 3), open: bar[0], high: bar[1], low: bar[2], close: bar[3], volume: bar[4],
+    }));
+    const all15 = [...d1, ...d2, ...d3];
+    const clock = new FixedClock(new Date(all15[all15.length - 1]!.ts + 900_000));
+    const walls: OptionWalls = {
+      spot: 25105, callWall: 25300, putWall: 24900,
+      callWallOiChange: -10_000, putWallOiChange: 200_000,
+      straddle: 280, straddleDeltaPct15m: 2.8, biasScore: 25,
+      at: clock.ms() - 30_000,
+    };
+    const s = ORB_STRADDLE_OPT_FNO.create().evaluate({ instrumentKey: 'K', symbol: 'NIFTY', candles: all15, higherTf: [], clock, options: walls });
+    expect(s?.side).toBe('BUY');
+    expect(s?.strategyId).toBe('ORB_STRADDLE_OPT_FNO');
+    // Refuses ORB breakout during straddle crush (theta decay trap).
+    expect(ORB_STRADDLE_OPT_FNO.create().evaluate({
+      instrumentKey: 'K', symbol: 'NIFTY', candles: all15, higherTf: [], clock, options: { ...walls, straddleDeltaPct15m: -1.5 },
+    })).toBeNull();
+  });
+
+  it('VWAP_OI_TREND_FNO confirms trend continuation with intraday ΔPCR put writing', () => {
+    const mkTrendDay = (d: string, base: number) => day(d, Array.from({ length: 25 }, (_, i): Bar => {
+      const px = base + i * 5 + (i % 3 === 0 ? -12 : 6);
+      return [px - 6, px + 14, px - 14, px + 4, 1500];
+    })).map((b, i) => ({ ...b, ts: at(d, i * 3) }));
+    const d3Bars: Bar[] = [
+      [25100, 25120, 25085, 25115, 1600],
+      [25115, 25122, 25095, 25105, 1300],
+      [25105, 25148, 25102, 25144, 2200],
+    ];
+    const d3 = d3Bars.map((bar, i) => ({
+      ts: at('2026-01-07', i * 3), open: bar[0], high: bar[1], low: bar[2], close: bar[3], volume: bar[4],
+    }));
+    const all15 = [...mkTrendDay('2026-01-05', 24850), ...mkTrendDay('2026-01-06', 24970), ...d3];
+    const clock = new FixedClock(new Date(all15[all15.length - 1]!.ts + 900_000));
+    const walls: OptionWalls = {
+      spot: 25144, callWall: 25400, putWall: 25000,
+      callWallOiChange: 10_000, putWallOiChange: 400_000,
+      nearPcrOi: 1.25, nearPcrDelta15m: 0.06, putBuildup: 'SHORT_BUILDUP', biasScore: 30,
+      at: clock.ms() - 30_000,
+    };
+    const s = VWAP_OI_TREND_FNO.create().evaluate({ instrumentKey: 'K', symbol: 'NIFTY', candles: all15, higherTf: [], clock, options: walls });
+    expect(s?.side).toBe('BUY');
+    expect(s?.strategyId).toBe('VWAP_OI_TREND_FNO');
   });
 });

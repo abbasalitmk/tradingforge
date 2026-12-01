@@ -22,7 +22,7 @@ import {
 } from '@tradeforger/strategy';
 import { AiReviewer, type AiDecision } from '@tradeforger/ai';
 import {
-  DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseMaster, parseEquities, FnoDesk,
+  DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseMaster, parseEquities, FnoDesk, reanchorOptionPlan,
   type FnoPlan, type FnoPlanView, type DerivativeContract, type EquityInstrument,
 } from '@tradeforger/fno';
 import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, type ScanFilters, type QuoteLite, type OptionWalls } from '@tradeforger/strategy';
@@ -269,6 +269,7 @@ const fnoDesk = new FnoDesk({
     refreshMs: cfg.TF_FNO_CHAIN_REFRESH_SEC * 1000,
     plan: {
       ...DEFAULT_OPTION_PLAN,
+      trail: false, // Avoid noisy tick-0 exchange trailing on options; use staged/time exits instead.
       maxPremiumLossPct: cfg.TF_FNO_MAX_PREMIUM_LOSS_PCT,
       maxIv: cfg.TF_FNO_MAX_IV,
       strike: {
@@ -967,7 +968,13 @@ async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: En
     fnoDesk.record(fnoDesk.view(symbol, signal, null, 'REJECTED', reason));
     return { ok: false, reason };
   }
-  const { plan } = planned;
+  let { plan } = planned;
+  // Enforce option plan's own post-flag confidence floor in LIVE mode (so WALL_BEFORE_TARGET / CHAIN_BIAS penalties matter).
+  if (currentMode() === 'LIVE' && plan.confidence < Math.min(state.auto.minQuality, 60)) {
+    const reason = `option plan confidence ${plan.confidence} too low after flags (${plan.flags.join(', ') || 'none'})`;
+    fnoDesk.record(fnoDesk.view(symbol, signal, plan, 'REJECTED', reason));
+    return { ok: false, reason };
+  }
   // The filter is on the view: a put is a bearish (SELL) view even though the order buys.
   // Aggressive PAPER collects both CE (BUY) and PE (SELL) option trades for the F&O ranking.
   const allowPaperPut = currentMode() !== 'LIVE' && state.auto.paperAggressive;
@@ -976,6 +983,25 @@ async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: En
     fnoDesk.record(fnoDesk.view(symbol, signal, plan, 'REJECTED', reason));
     return { ok: false, reason };
   }
+
+  const c = plan.contract;
+  feed.subscribe([c.instrumentKey], 'full');
+  const primed = await primePrice(c.instrumentKey);
+  if (primed === null) {
+    if (trader.activeBroker === 'PAPER') {
+      const chainPx = paiseToRupees(plan.entry);
+      lastLtp.set(c.instrumentKey, chainPx);
+      paperBroker.onTick({ instrumentKey: c.instrumentKey, ltp: chainPx, ts: clock.ms() });
+    } else {
+      const reason = `no live quote for ${c.tradingSymbol}`;
+      fnoDesk.record(fnoDesk.view(symbol, signal, plan, 'REJECTED', reason));
+      return { ok: false, reason };
+    }
+  } else if (c.instrumentType !== 'FUT') {
+    // Re-anchor option entry/stop/target to freshly fetched live LTP instead of stale option-chain snapshot.
+    plan = reanchorOptionPlan(plan, primed);
+  }
+
   const sized = await sizeFno(plan, planned.volume, ai.sizeMultiplier);
   if (!sized.ok) {
     fnoDesk.record(fnoDesk.view(symbol, signal, plan, 'REJECTED', sized.reason));
@@ -989,23 +1015,38 @@ async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: En
   };
   if (!verdictNow().allowEntries) return fail('breaker tripped while planning');
 
-  const c = plan.contract;
-  feed.subscribe([c.instrumentKey], 'full');
-  const primed = await primePrice(c.instrumentKey);
-  if (primed === null) {
-    if (trader.activeBroker === 'PAPER') {
-      const chainPx = paiseToRupees(plan.entry);
-      lastLtp.set(c.instrumentKey, chainPx);
-      paperBroker.onTick({ instrumentKey: c.instrumentKey, ltp: chainPx, ts: clock.ms() });
-    } else {
-      return fail(`no live quote for ${c.tradingSymbol}`);
-    }
-  }
   const funded = await fitToFunds({
     instrumentKey: c.instrumentKey, quantity: sized.qty, lotSize: c.lotSize, side: plan.side, product: 'I', price: paiseToRupees(plan.entry),
   });
   if (!funded.ok) return fail(funded.reason);
   const lots = funded.quantity / c.lotSize;
+
+  // Enforce round-trip Indian F&O charges & net reward:risk check (prevents tiny-lot brokerage bleed).
+  const entryRs = paiseToRupees(plan.entry);
+  const stopRs = paiseToRupees(plan.stopLoss);
+  const targetRs = paiseToRupees(plan.target);
+  const fnoRoundTrip = (exitRs: number): number => {
+    const buyVal = (plan.side === 'BUY' ? entryRs : exitRs) * funded.quantity;
+    const sellVal = (plan.side === 'BUY' ? exitRs : entryRs) * funded.quantity;
+    if (c.instrumentType === 'FUT') {
+      return computeIndianCharges({ style: 'INTRADAY', qty: funded.quantity, buyPrice: buyVal / funded.quantity, sellPrice: sellVal / funded.quantity }).totalCharges;
+    }
+    const brokerage = 40; // ₹20/leg flat on NSE options
+    const stt = sellVal * 0.001; // 0.1% STT on option sell value
+    const txn = (buyVal + sellVal) * 0.0003503; // NSE option txn charge
+    const sebi = (buyVal + sellVal) * 0.000001;
+    const stamp = buyVal * 0.00003;
+    const gst = (brokerage + txn + sebi) * 0.18;
+    return brokerage + stt + txn + sebi + stamp + gst;
+  };
+  const fnoCostAtStop = fnoRoundTrip(stopRs);
+  const fnoCostAtTarget = fnoRoundTrip(targetRs);
+  const fnoRiskRs = Math.abs(entryRs - stopRs) * funded.quantity;
+  const fnoRewardRs = Math.abs(targetRs - entryRs) * funded.quantity;
+  const fnoNetRR = (fnoRewardRs - fnoCostAtTarget) / Math.max(1, fnoRiskRs + fnoCostAtStop);
+  if (currentMode() === 'LIVE' && fnoNetRR < state.auto.minNetRewardRisk) {
+    return fail(`F&O net R:R after ₹${fnoCostAtTarget.toFixed(2)} charges is ${fnoNetRR.toFixed(2)} (min ${state.auto.minNetRewardRisk})`);
+  }
 
   const r = await trader.open({
     segment: 'FO',
@@ -1065,22 +1106,13 @@ let masterContracts: DerivativeContract[] | null = null;
 /** The index autonomous trend entries are judged against: direction and relative strength. */
 const MARKET_KEY = 'NSE_INDEX|Nifty 50';
 
-/** Call/put OI walls from the loaded chain of the F&O underlying `key` signals for. */
+/** Call/put OI walls + intraday 15m deltas from the loaded chain of the F&O underlying `key` signals for. */
 function optionWallsFor(key: string): OptionWalls | null {
   if (!state.fnoEnabled && currentMode() === 'LIVE') return null;
   for (const d of fnoDesk.states.values()) {
-    if (d.signalKey !== key || !d.chain || !d.analytics) continue;
-    const { chain, analytics } = d;
-    const at = (strike: number) => chain.rows.find((r) => r.strike === strike);
-    const added = (q: { oi: number; prevOi: number } | null | undefined): number => (q ? q.oi - q.prevOi : 0);
-    return {
-      spot: chain.spot,
-      callWall: analytics.callWall,
-      putWall: analytics.putWall,
-      callWallOiChange: added(at(analytics.callWall)?.call),
-      putWallOiChange: added(at(analytics.putWall)?.put),
-      at: chain.fetchedAt,
-    };
+    if (d.signalKey !== key) continue;
+    const walls = fnoDesk.optionWalls(d.symbol);
+    if (walls) return walls;
   }
   return null;
 }
