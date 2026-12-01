@@ -1358,13 +1358,12 @@ async function refreshAutoUniverse(): Promise<void> {
 /** Each strategy's own recent record in the current mode (LIVE vs simulated), refreshed every minute. */
 let strategyRecords = new Map<string, StrategyRecord>();
 /**
- * Each strategy's PAPER record whatever the mode — the ranking LIVE eligibility
- * is drawn from — by style: intraday and swing rank separately, and a strategy
- * that trades both appears in both.
+ * Each strategy's combined PAPER + LIVE record — the ranking and learned targets
+ * draw from both modes, split by style so intraday and swing rank separately.
  */
-let paperRecords: Record<'INTRADAY' | 'SWING', Map<string, StrategyRecord>> = { INTRADAY: new Map(), SWING: new Map() };
+let rankingRecords: Record<'INTRADAY' | 'SWING', Map<string, StrategyRecord>> = { INTRADAY: new Map(), SWING: new Map() };
 let recentTradeAnalyses: TradeLogEntry[] = [];
-/** Target learned from every intraday PAPER trade: LIVE's target for a strategy with too few of its own. */
+/** Target learned from every intraday PAPER + LIVE trade: LIVE's target for a strategy with too few of its own. */
 let pooledTargetR: number | null = null;
 /** Whether each LIVE filter's blocked PAPER trades did worse than the rest. */
 let filterStudyRows: FilterStudyRow[] = [];
@@ -1421,9 +1420,12 @@ function summarizeStrategyTrades(entries: readonly TradeLogEntry[]): StrategyRec
 
   const profitFactor = grossLossR > 0 ? Math.round((grossWinR / grossLossR) * 100) / 100 : grossWinR > 0 ? 3 : 1;
   const topFinding = [...findingCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  const liveTrades = entries.filter((t) => t.mode === 'LIVE').length;
 
   return {
     trades: n,
+    paperTrades: n - liveTrades,
+    liveTrades,
     wins,
     winRatePct: Math.round((wins / n) * 1000) / 10,
     expectancyR,
@@ -1441,30 +1443,31 @@ async function refreshStrategyRecords(): Promise<void> {
   const recent = await memory.recent(1000);
   const all = recent.filter((t) => t.strategyId && t.rMultiple !== null && !isOperatorExit(t.exitReason));
   recentTradeAnalyses = recent.slice(0, 25);
-  const recordsOf = (live: boolean, style?: 'INTRADAY' | 'SWING'): Map<string, StrategyRecord> => {
+  const recordsOf = (filter: { liveOnly?: boolean; style?: 'INTRADAY' | 'SWING' }): Map<string, StrategyRecord> => {
     const by = new Map<string, TradeLogEntry[]>();
     for (const t of all) {
-      if ((t.mode === 'LIVE') !== live) continue;
-      if (style && t.style !== style) continue;
+      if (filter.liveOnly !== undefined && (t.mode === 'LIVE') !== filter.liveOnly) continue;
+      if (filter.style && t.style !== filter.style) continue;
       const list = by.get(t.strategyId!) ?? [];
       if (list.length < RECORD_WINDOW) list.push(t); // newest first
       by.set(t.strategyId!, list);
     }
     return new Map([...by].map(([id, list]) => [id, summarizeStrategyTrades(list)]));
   };
-  strategyRecords = recordsOf(currentMode() === 'LIVE');
-  paperRecords = { INTRADAY: recordsOf(false, 'INTRADAY'), SWING: recordsOf(false, 'SWING') };
-  const paperTrades = all.filter((t) => t.mode !== 'LIVE');
-  pooledTargetR = learnTarget(paperTrades.slice(0, RECORD_WINDOW * 4), POOLED_TARGET_MIN_TRADES);
-  filterStudyRows = filterStudy(paperTrades.filter((t) => t.style === 'INTRADAY').map((t) => ({ rMultiple: t.rMultiple!, paperSkipped: t.paperSkipped ?? [] })));
+  strategyRecords = recordsOf({ liveOnly: currentMode() === 'LIVE' });
+  rankingRecords = { INTRADAY: recordsOf({ style: 'INTRADAY' }), SWING: recordsOf({ style: 'SWING' }) };
+  const intradayTrades = all.filter((t) => t.style === 'INTRADAY');
+  pooledTargetR = learnTarget(intradayTrades.slice(0, RECORD_WINDOW * 4), POOLED_TARGET_MIN_TRADES);
+  const paperIntraday = intradayTrades.filter((t) => t.mode !== 'LIVE');
+  filterStudyRows = filterStudy(paperIntraday.map((t) => ({ rMultiple: t.rMultiple!, paperSkipped: t.paperSkipped ?? [] })));
 }
 
 /**
- * A style's paper ranking. Only intraday has a 12-month study; swing ranks on
- * paper, still shrunk toward break-even so one lucky trade cannot top it.
+ * A style's automated ranking across PAPER and LIVE closed trades. Only intraday has
+ * a 12-month study prior; swing ranks on live + paper performance alone.
  */
 function rankingFor(style: 'INTRADAY' | 'SWING') {
-  return paperLiveRanking(paperRecords[style], style === 'INTRADAY' ? state.auto : { ...state.auto, priorOf: () => 0 });
+  return paperLiveRanking(rankingRecords[style], style === 'INTRADAY' ? state.auto : { ...state.auto, priorOf: () => 0 });
 }
 
 /** Everything `decide()` needs to know about the account right now. */
@@ -1497,7 +1500,7 @@ function decisionContext(): DecisionContext {
     },
     record: (id) => strategyRecords.get(id) ?? null,
     verdict: (id) => registry.activeVerdict(id),
-    learnedTargetR: (id) => paperRecords.INTRADAY.get(id)?.learnedTargetR ?? pooledTargetR,
+    learnedTargetR: (id) => rankingRecords.INTRADAY.get(id)?.learnedTargetR ?? pooledTargetR,
   };
 }
 

@@ -190,6 +190,13 @@ describe('autonomous entry decision', () => {
     const top5 = paperLiveRanking(six, DEFAULT_AUTO);
     expect(top5.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['S1', 'S2', 'S3', 'S4', 'S5']);
     expect(top5.find((r) => r.strategyId === 'S6')!.live).toBe(false);
+
+    // Combined PAPER + LIVE breakdown is preserved for ranking rows.
+    const mixed = paperLiveRanking(new Map([
+      ['MIXED', { trades: 40, paperTrades: 30, liveTrades: 10, expectancyR: 0.25, profitFactor: 1.5, winRatePct: 55 }],
+    ]), DEFAULT_AUTO);
+    expect(mixed[0]!.paperTrades).toBe(30);
+    expect(mixed[0]!.liveTrades).toBe(10);
   });
 
   it('weighs a thin paper record against the 12-month study', () => {

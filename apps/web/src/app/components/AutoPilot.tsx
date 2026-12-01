@@ -78,6 +78,8 @@ interface AutoConfig {
 interface PaperRank {
   strategyId: string;
   trades: number;
+  paperTrades?: number;
+  liveTrades?: number;
   wins?: number;
   winRatePct?: number;
   expectancyR: number;
@@ -283,6 +285,7 @@ const ROUTE_LABEL: Record<string, string> = { EQ_INTRADAY: 'Cash · Intraday', E
 const OUTCOME_COLOR: Record<AutoLogEntry['outcome'], string> = { PLACED: 'var(--ok)', REJECTED: 'var(--warn)', AI_BLOCKED: 'var(--danger)' };
 
 type RulesTab = 'LIVE' | 'PAPER' | 'COMMON';
+type RankingTab = 'INTRADAY' | 'SWING';
 type NumberKey = { [K in keyof Draft]: Draft[K] extends number ? K : never }[keyof Draft];
 const RULES_TABS: ReadonlyArray<readonly [RulesTab, string, string]> = [
   ['LIVE', 'LIVE', 'real-money rules: caps, ranking → LIVE, market filters'],
@@ -290,11 +293,11 @@ const RULES_TABS: ReadonlyArray<readonly [RulesTab, string, string]> = [
   ['COMMON', 'Common', 'rules both modes share: quality, R:R, stops, targets, exits, stock selection, strategies'],
 ];
 
-function RankingTable({ rows, study, live }: { rows: PaperRank[]; study: boolean; live: LiveAnalysisResponse }) {
+function RankingTable({ rows, study, styleLabel, live }: { rows: PaperRank[]; study: boolean; styleLabel: 'intraday' | 'swing'; live: LiveAnalysisResponse }) {
   return (
     <>
         {rows.length === 0
-          ? <Note>No closed paper trades yet — the ranking fills in automatically as AutoPilot closes PAPER trades.</Note>
+          ? <Note>No closed {styleLabel} trades yet — the ranking fills in automatically as PAPER and LIVE trades close.</Note>
           : (
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
@@ -311,7 +314,10 @@ function RankingTable({ rows, study, live }: { rows: PaperRank[]; study: boolean
                       <td style={{ padding: '6px 10px', fontWeight: 600 }}>{r.strategyId}</td>
                       <td style={{ padding: '6px 10px', fontWeight: 700, color: (r.rankR ?? r.expectancyR) >= 0 ? 'var(--ok)' : 'var(--danger)' }}>{fmtR(r.rankR ?? r.expectancyR)}</td>
                       <td style={{ padding: '6px 10px', fontWeight: 700, color: (r.score ?? 0) >= 60 ? 'var(--ok)' : (r.score ?? 0) >= 40 ? 'var(--warn)' : 'var(--muted)' }}>{r.score != null ? r.score.toFixed(1) : '—'}</td>
-                      <td style={{ padding: '6px 10px' }}>{r.trades}{r.winRatePct != null ? ` (${r.winRatePct.toFixed(0)}%)` : ''}</td>
+                      <td style={{ padding: '6px 10px' }} title={r.paperTrades != null || r.liveTrades != null ? `${r.paperTrades ?? 0} paper · ${r.liveTrades ?? 0} live` : undefined}>
+                        {r.trades}{r.winRatePct != null ? ` (${r.winRatePct.toFixed(0)}%)` : ''}
+                        {(r.liveTrades ?? 0) > 0 && <span style={{ fontSize: 10.5, color: 'var(--accent)', marginLeft: 4 }}>· {r.liveTrades}L</span>}
+                      </td>
                       <td style={{ padding: '6px 10px', color: r.expectancyR >= 0 ? 'var(--ok)' : 'var(--danger)', fontWeight: 600 }}>{r.expectancyR >= 0 ? '+' : ''}{r.expectancyR.toFixed(2)}R</td>
                       {study && <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.priorR != null ? fmtR(r.priorR) : '—'}</td>}
                       <td style={{ padding: '6px 10px' }}>{r.profitFactor != null ? r.profitFactor.toFixed(2) : '—'}</td>
@@ -348,6 +354,7 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
   const [addSymbol, setAddSymbol] = useState('');
   const [showAll, setShowAll] = useState(false);
   const [rulesTab, setRulesTab] = useState<RulesTab>('LIVE');
+  const [rankingTab, setRankingTab] = useState<RankingTab>('INTRADAY');
   const [fnoBusy, setFnoBusy] = useState(false);
   const narrow = useNarrow();
   const serverDraft = useRef<Draft | null>(null);
@@ -942,19 +949,25 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
       </div>
 
       <Panel
-        title={`Intraday Paper Ranking → LIVE Top ${live.auto.liveTopStrategies}`}
-        subtitle={live.auto.liveFromPaper
-          ? `PAPER runs every strategy unconditionally (up to ${live.auto.paperMaxEntriesPerDay}/day, ${live.auto.paperMaxOpenPositions} open). Strategies rank by profit per trade after charges${live.auto.rankPriorTrades > 0 ? `, blended with the 12-month study as if it were ${live.auto.rankPriorTrades} extra trades until paper has the depth to stand alone` : ''}; ${live.auto.liveTopUnconditional ? `the top ${live.auto.liveTopStrategies} trade LIVE with no conditions, losing ones included` : `only the top ${live.auto.liveTopStrategies} qualified strategies (${live.auto.liveMinPaperTrades}+ trades, avg ≥ ${live.auto.liveMinPaperExpectancyR}R, PF ≥ 1.0) promote to LIVE`}. Intraday and swing rank separately; a strategy that trades both can be in both top lists.${live.auto.liveStrongOverride ? ` A strong setup (quality ≥ ${live.auto.liveStrongMinQuality}, ${live.auto.liveStrongMinAgreeing}+ other strategies agreeing, none against) trades LIVE even outside the top ${live.auto.liveTopStrategies}.` : ''} LIVE targets are learned from how far each strategy's paper trades ran (pooled: ${live.pooledTargetR != null ? `${live.pooledTargetR.toFixed(1)}R` : `${live.auto.targetR}R until 30 trades`}).`
-          : 'LIVE from paper ranking is off — only approved strategies trade LIVE.'}
+        title={`${rankingTab === 'INTRADAY' ? 'Intraday' : 'Swing'} Strategy Ranking → LIVE Top ${live.auto.liveTopStrategies}`}
+        subtitle={rankingTab === 'INTRADAY'
+          ? (live.auto.liveFromPaper
+            ? `Updates continuously from both PAPER and LIVE closed trades (last 50 per strategy). Strategies rank by profit per trade after charges${live.auto.rankPriorTrades > 0 ? `, blended with the 12-month study as if it were ${live.auto.rankPriorTrades} extra trades until live + paper have depth to stand alone` : ''}; ${live.auto.liveTopUnconditional ? `the top ${live.auto.liveTopStrategies} trade LIVE with no conditions, losing ones included` : `the top ${live.auto.liveTopStrategies} qualified strategies (${live.auto.liveMinPaperTrades}+ trades, avg ≥ ${live.auto.liveMinPaperExpectancyR}R, PF ≥ 1.0) promote to LIVE`}. Intraday and swing rank separately; a strategy that trades both can be in both top lists.${live.auto.liveStrongOverride ? ` A strong setup (quality ≥ ${live.auto.liveStrongMinQuality}, ${live.auto.liveStrongMinAgreeing}+ other strategies agreeing, none against) trades LIVE even outside the top ${live.auto.liveTopStrategies}.` : ''} LIVE targets are learned from how far each strategy's trades ran (pooled: ${live.pooledTargetR != null ? `${live.pooledTargetR.toFixed(1)}R` : `${live.auto.targetR}R until 30 trades`}).`
+            : 'LIVE from ranking is off — only approved strategies trade LIVE.')
+          : `Swing strategies ranked separately on their own PAPER and LIVE closed trades (${live.auto.segments.swing ? 'Swing segment on' : 'Swing segment off'}). No 12-month intraday study applied; thin records shrink toward break-even. Top ${live.auto.liveTopStrategies} lead Swing LIVE.`}
       >
-        <RankingTable rows={live.paperRanking ?? []} study live={live} />
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+          <Chip on={rankingTab === 'INTRADAY'} onClick={() => setRankingTab('INTRADAY')}>
+            Intraday ({(live.paperRanking ?? []).length})
+          </Chip>
+          <Chip on={rankingTab === 'SWING'} onClick={() => setRankingTab('SWING')}>
+            Swing ({(live.paperRankingSwing ?? []).length})
+          </Chip>
+        </div>
+        {rankingTab === 'INTRADAY'
+          ? <RankingTable rows={live.paperRanking ?? []} study styleLabel="intraday" live={live} />
+          : <RankingTable rows={live.paperRankingSwing ?? []} study={false} styleLabel="swing" live={live} />}
       </Panel>
-
-      {live.auto.segments.swing && (
-        <Panel title={`Swing Paper Ranking → LIVE Top ${live.auto.liveTopStrategies}`} subtitle="Swing strategies ranked on their own paper trades, apart from intraday. No 12-month study yet, so a thin record is pulled toward break-even instead.">
-          <RankingTable rows={live.paperRankingSwing ?? []} study={false} live={live} />
-        </Panel>
-      )}
 
       <Panel
         title="LIVE Filter Study"

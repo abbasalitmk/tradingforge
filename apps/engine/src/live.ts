@@ -377,6 +377,8 @@ export const DEFAULT_AUTO: AutoConfig = {
 export interface PaperRank {
   readonly strategyId: string;
   readonly trades: number;
+  readonly paperTrades?: number;
+  readonly liveTrades?: number;
   readonly wins: number;
   readonly winRatePct: number;
   readonly expectancyR: number;
@@ -494,6 +496,8 @@ export function paperLiveRanking(
     return {
       strategyId,
       trades: r.trades,
+      paperTrades: r.paperTrades ?? r.trades,
+      liveTrades: r.liveTrades ?? 0,
       wins,
       winRatePct,
       expectancyR: r.expectancyR,
@@ -531,6 +535,8 @@ export const MIN_TRADES_TO_JUDGE = 20;
 export interface StrategyRecord {
   readonly trades: number;
   readonly expectancyR: number;
+  readonly paperTrades?: number;
+  readonly liveTrades?: number;
   readonly wins?: number;
   readonly winRatePct?: number;
   readonly profitFactor?: number;
