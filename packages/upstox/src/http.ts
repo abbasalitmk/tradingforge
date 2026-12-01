@@ -22,18 +22,12 @@ export interface HttpOptions {
   readonly timeoutMs?: number;
   readonly maxRetries?: number;
   readonly onHalt?: (e: UpstoxError) => void;
-  readonly onRateLimit?: (e: UpstoxError, delayMs: number) => void;
-  readonly orderLimiter?: RateLimiter;
-  readonly standardLimiter?: RateLimiter;
-  readonly candleLimiter?: RateLimiter;
 }
 
 interface RequestOptions {
   readonly method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   readonly query?: Record<string, string | number | undefined>;
   readonly body?: unknown;
-  readonly headers?: Record<string, string>;
-  readonly baseUrl?: string;
   readonly category?: Category;
   /** 'data' uses the analytics token (no static-IP requirement); 'trading'
    *  uses the daily OAuth token and must come from the allowlisted IP. */
@@ -62,9 +56,9 @@ export class UpstoxHttp {
     this.tokens = tokens;
     this.opts = opts;
     this.clock = opts.clock ?? SystemClock;
-    this.orderLimiter = opts.orderLimiter ?? new RateLimiter(ORDER_LIMITS, this.clock, 'order');
-    this.standardLimiter = opts.standardLimiter ?? new RateLimiter(STANDARD_LIMITS, this.clock, 'standard');
-    this.candleLimiter = opts.candleLimiter ?? new RateLimiter(CANDLE_CHAIN_LIMITS, this.clock, 'candle');
+    this.orderLimiter = new RateLimiter(ORDER_LIMITS, this.clock, 'order');
+    this.standardLimiter = new RateLimiter(STANDARD_LIMITS, this.clock, 'standard');
+    this.candleLimiter = new RateLimiter(CANDLE_CHAIN_LIMITS, this.clock, 'candle');
   }
 
   limiterStats() {
@@ -95,7 +89,7 @@ export class UpstoxHttp {
       return err(new UpstoxError('TOKEN_INVALID', `no ${plane} token available`));
     }
 
-    const url = new URL(path, o.baseUrl ?? this.opts.baseUrl ?? LIVE_BASE);
+    const url = new URL(path, this.opts.baseUrl ?? LIVE_BASE);
     for (const [k, v] of Object.entries(o.query ?? {})) {
       if (v !== undefined) url.searchParams.set(k, String(v));
     }
@@ -115,7 +109,6 @@ export class UpstoxHttp {
             accept: 'application/json',
             authorization: `Bearer ${token}`,
             ...(o.body === undefined ? {} : { 'content-type': 'application/json' }),
-            ...(o.headers ?? {}),
           },
           ...(o.body === undefined ? {} : { body: JSON.stringify(o.body) }),
           signal: controller.signal,
@@ -142,10 +135,7 @@ export class UpstoxHttp {
             ? Math.min(retryAfterSec * 1000, 15_000)
             : Math.min((attempt + 1) * 1500, 6_000))
           : undefined;
-        if (rateDelayMs !== undefined) {
-          limiter.cooldown(rateDelayMs);
-          this.opts.onRateLimit?.(lastError, rateDelayMs);
-        }
+        if (rateDelayMs !== undefined) limiter.cooldown(rateDelayMs);
 
         // A halting failure will not fix itself on retry — surface it now.
         if (lastError.shouldHalt) {

@@ -16,12 +16,8 @@ export interface OpeningRange {
  * before it may be traded: acting on a partial range means breaking out of a
  * level that is still moving.
  */
-export function openingRange(
-  candles: readonly Candle[],
-  minutes = 15,
-  sessionOpenMin: number = SESSION.OPEN,
-): OpeningRange | null {
-  const rangeEnd = sessionOpenMin + minutes;
+export function openingRange(candles: readonly Candle[], minutes = 15): OpeningRange | null {
+  const rangeEnd = SESSION.OPEN + minutes;
   const last = candles[candles.length - 1];
   if (!last) return null;
   // Only the CURRENT session's opening bars. Callers pass prior days for
@@ -30,15 +26,15 @@ export function openingRange(
   const inRange = candles.filter((c) => {
     const d = new Date(c.ts);
     const m = istMinutes(d);
-    return m >= sessionOpenMin && m < rangeEnd && istDateKey(d) === session;
+    return m >= SESSION.OPEN && m < rangeEnd && istDateKey(d) === session;
   });
   if (inRange.length === 0) return null;
 
   const lastBar = candles[candles.length - 1];
   const nowMin = lastBar ? istMinutes(new Date(lastBar.ts)) : 0;
   const firstMin = istMinutes(new Date(inRange[0]!.ts));
-  // Require the opening bar itself to be present before declaring the range complete.
-  const startsAtOpen = firstMin <= sessionOpenMin + 5;
+  // Require the opening bar itself (09:15) to be present before declaring the range complete.
+  const startsAtOpen = firstMin <= SESSION.OPEN + 5;
 
   return {
     high: Math.max(...inRange.map((c) => c.high)),
@@ -107,22 +103,4 @@ export function findLevels(
 /** Gap between yesterday's close and today's open, as a fraction. */
 export function gapPct(prevClose: number, todayOpen: number): number {
   return prevClose === 0 ? 0 : (todayOpen - prevClose) / prevClose;
-}
-
-export interface CprLevels {
-  readonly pivot: number;
-  readonly bc: number;
-  readonly tc: number;
-  readonly widthPct: number;
-}
-
-/** Central Pivot Range (CPR) from prior session's high/low/close. */
-export function cpr(prevHigh: number, prevLow: number, prevClose: number): CprLevels {
-  const pivot = (prevHigh + prevLow + prevClose) / 3;
-  const bcRaw = (prevHigh + prevLow) / 2;
-  const tcRaw = 2 * pivot - bcRaw;
-  const bc = Math.min(bcRaw, tcRaw);
-  const tc = Math.max(bcRaw, tcRaw);
-  const widthPct = pivot === 0 ? 0 : ((tc - bc) / pivot) * 100;
-  return { pivot, bc, tc, widthPct };
 }

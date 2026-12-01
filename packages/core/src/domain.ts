@@ -107,50 +107,12 @@ export interface Candle {
   readonly oi?: number;
 }
 
-export type EngineId = 'equity' | 'fno' | 'commodities';
-export type EngineMode = 'PAPER' | 'LIVE';
-export type LedgerId =
-  | 'equity_paper'
-  | 'equity_live'
-  | 'fno_paper'
-  | 'fno_live'
-  | 'mcx_paper'
-  | 'mcx_live';
-
-export const ALL_ENGINES: readonly EngineId[] = ['equity', 'fno', 'commodities'];
-export const ALL_LEDGERS: readonly LedgerId[] = [
-  'equity_paper',
-  'equity_live',
-  'fno_paper',
-  'fno_live',
-  'mcx_paper',
-  'mcx_live',
-];
-
-export function ledgerFor(engine: EngineId, mode: EngineMode): LedgerId {
-  const prefix = engine === 'commodities' ? 'mcx' : engine;
-  const suffix = mode === 'LIVE' ? 'live' : 'paper';
-  return `${prefix}_${suffix}` as LedgerId;
-}
-
 export interface Tick {
   readonly instrumentKey: string;
   readonly ltp: number;
   readonly ltq?: number;
   readonly volume?: number;
   readonly close?: number;
-  readonly bid?: number;
-  readonly ask?: number;
-  readonly bidQty?: number;
-  readonly askQty?: number;
-  readonly oi?: number;
-  readonly iv?: number;
-  readonly delta?: number;
-  readonly gamma?: number;
-  readonly theta?: number;
-  readonly vega?: number;
-  readonly atp?: number;
-  readonly source?: 'WS' | 'HTTP_POLLING';
   readonly ts: number;
 }
 

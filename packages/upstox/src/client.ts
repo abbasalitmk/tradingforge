@@ -1,5 +1,5 @@
 import { type Result, ok, err, type Candle, type Instrument } from '@tradeforger/core';
-import { UpstoxHttp, HFT_BASE, type TokenSource, type HttpOptions } from './http.ts';
+import { UpstoxHttp, type TokenSource, type HttpOptions } from './http.ts';
 import { UpstoxError } from './errors.ts';
 import * as S from './schemas.ts';
 
@@ -80,8 +80,6 @@ export class UpstoxClient {
       grant_type: 'authorization_code',
     });
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
     try {
       const res = await fetch('https://api.upstox.com/v2/login/authorization/token', {
         method: 'POST',
@@ -90,7 +88,6 @@ export class UpstoxClient {
           'content-type': 'application/x-www-form-urlencoded',
         },
         body: form.toString(),
-        signal: controller.signal,
       });
 
       const body = await res.json().catch(() => ({}));
@@ -108,10 +105,7 @@ export class UpstoxClient {
         userProfile: data,
       });
     } catch (e) {
-      const aborted = e instanceof Error && e.name === 'AbortError';
-      return err(new UpstoxError(aborted ? 'TIMEOUT' : 'NETWORK', e instanceof Error ? e.message : String(e)));
-    } finally {
-      clearTimeout(timer);
+      return err(new UpstoxError('NETWORK', e instanceof Error ? e.message : String(e)));
     }
   }
 
@@ -164,98 +158,6 @@ export class UpstoxClient {
     }
     if (bad.length > 0) console.warn(`[upstox] skipped ${bad.length} malformed quote(s): ${bad.slice(0, 3).join('; ')}`);
     return ok(out);
-  }
-
-  /** Batch full quotes via /v3/market-quote/quotes (falling back to /v2/market-quote/quotes on 404). */
-  async quotesV3(instrumentKeys: readonly string[]): Promise<Result<S.FullQuote[], UpstoxError>> {
-    if (instrumentKeys.length === 0) return ok([]);
-    if (instrumentKeys.length > 500) {
-      return err(new UpstoxError('BAD_REQUEST', `${instrumentKeys.length} keys exceeds the 500 limit`));
-    }
-    const r = await this.http.request<unknown>('/v3/market-quote/quotes', {
-      query: { instrument_key: instrumentKeys.join(',') },
-      plane: 'data',
-    });
-    if (!r.ok && (r.error.status === 404 || r.error.status === 405)) {
-      return this.quotes(instrumentKeys);
-    }
-    if (!r.ok) return r;
-    const env = S.quoteEnvelope.safeParse(r.value);
-    if (!env.success) return this.quotes(instrumentKeys);
-    const out: S.FullQuote[] = [];
-    for (const raw of Object.values(env.data.data)) {
-      const q = S.fullQuote.safeParse(raw);
-      if (q.success) out.push(q.data);
-    }
-    return ok(out);
-  }
-
-  /** Batch OHLC sync via GET /v3/market-quote/ohlc (up to 500 keys per call). */
-  async ohlc(
-    instrumentKeys: readonly string[],
-    interval: '1d' | 'I1' | 'I30' = '1d',
-  ): Promise<Result<Record<string, S.OhlcQuote>, UpstoxError>> {
-    if (instrumentKeys.length === 0) return ok({});
-    if (instrumentKeys.length > 500) {
-      return err(new UpstoxError('BAD_REQUEST', `${instrumentKeys.length} keys exceeds the 500 limit`));
-    }
-    const r = await this.http.request<unknown>('/v3/market-quote/ohlc', {
-      query: { instrument_key: instrumentKeys.join(','), interval },
-      plane: 'data',
-    });
-    if (!r.ok) return r;
-    const parsed = S.ohlcResponse.safeParse(r.value);
-    return parsed.success
-      ? ok(parsed.data.data)
-      : err(new UpstoxError('BAD_REQUEST', `unexpected OHLC shape: ${parsed.error.message}`));
-  }
-
-  /** Batch option Greeks via GET /v3/market-quote/option-greek (up to 50 keys per call). */
-  async optionGreeks(instrumentKeys: readonly string[]): Promise<Result<Record<string, S.OptionGreekQuote>, UpstoxError>> {
-    if (instrumentKeys.length === 0) return ok({});
-    if (instrumentKeys.length > 50) {
-      return err(new UpstoxError('BAD_REQUEST', `${instrumentKeys.length} keys exceeds the 50 option-greek limit`));
-    }
-    const r = await this.http.request<unknown>('/v3/market-quote/option-greek', {
-      query: { instrument_key: instrumentKeys.join(',') },
-      plane: 'data',
-    });
-    if (!r.ok) return r;
-    const parsed = S.optionGreekResponse.safeParse(r.value);
-    return parsed.success
-      ? ok(parsed.data.data)
-      : err(new UpstoxError('BAD_REQUEST', `unexpected option-greek shape: ${parsed.error.message}`));
-  }
-
-  /** Live market status for an exchange (NSE, NFO, MCX, BSE). */
-  async marketStatus(exchange: 'NSE' | 'NFO' | 'MCX' | 'BSE'): Promise<Result<S.MarketStatusInfo, UpstoxError>> {
-    const r = await this.http.request<unknown>(`/v2/market/status/${exchange}`, { plane: 'data' });
-    if (!r.ok) return r;
-    const parsed = S.marketStatusResponse.safeParse(r.value);
-    return parsed.success
-      ? ok(parsed.data.data)
-      : err(new UpstoxError('BAD_REQUEST', `unexpected market status shape: ${parsed.error.message}`));
-  }
-
-  /** Exchange timings for a YYYY-MM-DD date (detects MCX 23:30 vs 23:55 IST winter DST). */
-  async marketTimings(date: string): Promise<Result<S.MarketTimingEntry[], UpstoxError>> {
-    const r = await this.http.request<unknown>(`/v2/market/timings/${date}`, { plane: 'data' });
-    if (!r.ok) return r;
-    const parsed = S.marketTimingsResponse.safeParse(r.value);
-    return parsed.success
-      ? ok(parsed.data.data)
-      : err(new UpstoxError('BAD_REQUEST', `unexpected market timings shape: ${parsed.error.message}`));
-  }
-
-  /** Exchange holiday calendar (including evening-only MCX sessions on NSE holidays). */
-  async marketHolidays(date?: string): Promise<Result<S.MarketHolidayEntry[], UpstoxError>> {
-    const path = date ? `/v2/market/holidays/${date}` : '/v2/market/holidays';
-    const r = await this.http.request<unknown>(path, { plane: 'data' });
-    if (!r.ok) return r;
-    const parsed = S.marketHolidaysResponse.safeParse(r.value);
-    return parsed.success
-      ? ok(parsed.data.data)
-      : err(new UpstoxError('BAD_REQUEST', `unexpected market holidays shape: ${parsed.error.message}`));
   }
 
   async historicalCandles(
@@ -408,76 +310,28 @@ export class UpstoxClient {
     return ok({ requiredMargin: d.required_margin ?? 0, finalMargin: d.final_margin ?? d.required_margin ?? 0 });
   }
 
-  async commodityFunds(): Promise<Result<{ capital: number; available: number; used: number }, UpstoxError>> {
-    const r = await this.http.request<unknown>('/v2/user/get-funds-and-margin', {
-      query: { segment: 'COM' },
-      plane: 'trading',
-    });
-    if (!r.ok) return r;
-    const parsed = S.commodityFundsResponse.safeParse(r.value);
-    if (!parsed.success || !parsed.data.data.commodity) {
-      return err(new UpstoxError('BAD_REQUEST', 'unexpected commodity funds shape'));
-    }
-    const c = parsed.data.data.commodity;
-    const available = c.available_margin ?? 0;
-    const used = c.used_margin ?? 0;
-    return ok({ capital: available + used, available, used });
-  }
-
-  async placeOrder(
-    body: Record<string, unknown>,
-    opts: { hft?: boolean; algoName?: string } = {},
-  ): Promise<Result<unknown, UpstoxError>> {
+  async placeOrder(body: Record<string, unknown>): Promise<Result<unknown, UpstoxError>> {
     return this.http.request('/v3/order/place', {
-      method: 'POST',
-      body,
-      category: 'order',
-      plane: 'trading',
-      ...(opts.hft ? { baseUrl: HFT_BASE } : {}),
-      ...(opts.algoName ? { headers: { 'X-Algo-Name': opts.algoName } } : {}),
+      method: 'POST', body, category: 'order', plane: 'trading',
     });
   }
 
-  async modifyOrder(
-    body: Record<string, unknown>,
-    opts: { hft?: boolean; algoName?: string } = {},
-  ): Promise<Result<unknown, UpstoxError>> {
+  async modifyOrder(body: Record<string, unknown>): Promise<Result<unknown, UpstoxError>> {
     return this.http.request('/v3/order/modify', {
-      method: 'PUT',
-      body,
-      category: 'order',
-      plane: 'trading',
-      ...(opts.hft ? { baseUrl: HFT_BASE } : {}),
-      ...(opts.algoName ? { headers: { 'X-Algo-Name': opts.algoName } } : {}),
+      method: 'PUT', body, category: 'order', plane: 'trading',
     });
   }
 
-  async cancelOrder(
-    orderId: string,
-    opts: { hft?: boolean; algoName?: string } = {},
-  ): Promise<Result<unknown, UpstoxError>> {
+  async cancelOrder(orderId: string): Promise<Result<unknown, UpstoxError>> {
     return this.http.request('/v3/order/cancel', {
-      method: 'DELETE',
-      query: { order_id: orderId },
-      category: 'order',
-      plane: 'trading',
-      ...(opts.hft ? { baseUrl: HFT_BASE } : {}),
-      ...(opts.algoName ? { headers: { 'X-Algo-Name': opts.algoName } } : {}),
+      method: 'DELETE', query: { order_id: orderId }, category: 'order', plane: 'trading',
     });
   }
 
   /** GTT MULTIPLE is the native bracket — see docs/00-PLAN.md §0.1. */
-  async placeGtt(
-    body: Record<string, unknown>,
-    opts: { hft?: boolean; algoName?: string } = {},
-  ): Promise<Result<unknown, UpstoxError>> {
+  async placeGtt(body: Record<string, unknown>): Promise<Result<unknown, UpstoxError>> {
     return this.http.request('/v3/order/gtt/place', {
-      method: 'POST',
-      body,
-      category: 'order',
-      plane: 'trading',
-      ...(opts.hft ? { baseUrl: HFT_BASE } : {}),
-      ...(opts.algoName ? { headers: { 'X-Algo-Name': opts.algoName } } : {}),
+      method: 'POST', body, category: 'order', plane: 'trading',
     });
   }
 
@@ -513,19 +367,9 @@ export class UpstoxClient {
     return uri ? ok(uri) : err(new UpstoxError('BAD_REQUEST', 'no authorized redirect URI in response'));
   }
 
-  async exitAllPositions(opts?: {
-    segment?: 'NSE_EQ' | 'NSE_FO' | 'MCX_FO' | 'BSE_EQ' | 'BSE_FO';
-    tag?: string;
-  }): Promise<Result<unknown, UpstoxError>> {
-    const query: Record<string, string | undefined> = {};
-    if (opts?.segment) query['segment'] = opts.segment;
-    if (opts?.tag) query['tag'] = opts.tag;
+  async exitAllPositions(): Promise<Result<unknown, UpstoxError>> {
     return this.http.request('/v2/order/positions/exit', {
-      method: 'POST',
-      ...(Object.keys(query).length > 0 ? { query } : {}),
-      body: {},
-      category: 'order',
-      plane: 'trading',
+      method: 'POST', body: {}, category: 'order', plane: 'trading',
     });
   }
 

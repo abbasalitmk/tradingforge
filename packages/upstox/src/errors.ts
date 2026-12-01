@@ -4,17 +4,11 @@ export const UPSTOX_ERRORS = {
   STATIC_IP_REQUIRED: 'UDAPI1221',
   /** Token expired or invalid. */
   INVALID_CREDENTIALS: 'UDAPI100016',
-  /** Rate limit exceeded. */
-  RATE_LIMIT_EXCEEDED: 'UDAPI10005',
-  /** MCX live order placement temporarily disabled via API. */
-  MCX_API_DISABLED_1161: 'UDAPI1161',
-  MCX_API_DISABLED_1250: 'UDAPI1250',
 } as const;
 
 export type UpstoxFailureKind =
   | 'STATIC_IP_REQUIRED'
   | 'TOKEN_INVALID'
-  | 'MCX_API_DISABLED'
   | 'RATE_LIMITED'
   | 'MAINTENANCE'
   | 'BAD_REQUEST'
@@ -74,12 +68,7 @@ export function classify(status: number, body: unknown): UpstoxError {
   if (code === UPSTOX_ERRORS.INVALID_CREDENTIALS || status === 401) {
     return new UpstoxError('TOKEN_INVALID', msg, status, code, body);
   }
-  if (code === UPSTOX_ERRORS.MCX_API_DISABLED_1161 || code === UPSTOX_ERRORS.MCX_API_DISABLED_1250) {
-    return new UpstoxError('MCX_API_DISABLED', msg, status, code, body);
-  }
-  if (status === 429 || code === UPSTOX_ERRORS.RATE_LIMIT_EXCEEDED) {
-    return new UpstoxError('RATE_LIMITED', msg, status, code, body);
-  }
+  if (status === 429) return new UpstoxError('RATE_LIMITED', msg, status, code, body);
   // 423 Locked: funds API during the 00:00–05:30 IST maintenance window.
   if (status === 423) return new UpstoxError('MAINTENANCE', msg, status, code, body);
   if (status >= 500) return new UpstoxError('SERVER_ERROR', msg, status, code, body);

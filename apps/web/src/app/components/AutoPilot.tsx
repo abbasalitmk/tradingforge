@@ -1,0 +1,1068 @@
+'use client';
+
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Panel, Chip, Pill, Stat, Note, inputStyle, buttonStyle, api, rupees, num, sideColor, qualityColor, useNarrow, type Side } from './ui.tsx';
+import StrategyLab from './StrategyLab.tsx';
+
+interface AutoConfig {
+  enabled: boolean;
+  targetMode: 'ALL_SCANNED' | 'SINGLE_STOCK';
+  targetSymbol: string;
+  minPrice: number;
+  maxPrice: number;
+  segments: { intraday: boolean; swing: boolean; fno: boolean };
+  minQuality: number;
+  minRewardRisk: number;
+  minNetRewardRisk: number;
+  confirmSeconds: number;
+  strategies: string[];
+  maxEntriesPerDay: number;
+  maxOpenPositions: number;
+  maxPerStrategy: number;
+  maxSameSide: number;
+  trailStop: boolean;
+  pauseLosingStrategies: boolean;
+  skipFailedStrategies: boolean;
+  tradeSide: 'BUY' | 'SELL' | 'BOTH';
+  autoUniverse: boolean;
+  autoUniverseSize: number;
+  autoUniverseMinTurnoverCr: number;
+  maxEntriesMorning: number;
+  maxEntriesAfternoon: number;
+  maxPerSector: number;
+  reentryCooldownMin: number;
+  closedBarEntries: boolean;
+  htfBias: boolean;
+  htfBiasStrict: boolean;
+  maxLeverage: number;
+  maxVwapStretchAtr: number;
+  maxSetupAgeMin: number;
+  minStopPct: number;
+  stopClusterGuard: boolean;
+  marketFilter: boolean;
+  marketAboveOpen: boolean;
+  marketFlatRsPct: number;
+  marketAgainstRsPct: number;
+  relativeStrength: boolean;
+  targetR: number;
+  maxTargetDailyAtr: number;
+  minRoomDailyAtr: number;
+  maxEntryChaseAtr: number;
+  stagedTrail: boolean;
+  maxCostPctOfRisk: number;
+  maxSpreadPct: number;
+  stallExit: boolean;
+  stallBars: number;
+  stallMinR: number;
+  retestEntry: boolean;
+  retestAtr: number;
+  retestBars: number;
+  liveFromPaper: boolean;
+  paperAggressive: boolean;
+  paperMaxEntriesPerDay: number;
+  paperMaxOpenPositions: number;
+  paperCapital: number;
+  liveTopStrategies: number;
+  liveMinPaperTrades: number;
+  liveMinPaperExpectancyR: number;
+  liveTopUnconditional: boolean;
+  rankPriorTrades: number;
+  liveStrongOverride: boolean;
+  liveStrongMinQuality: number;
+  liveStrongMinAgreeing: number;
+  offWindowQuality: boolean;
+  offWindowMinQuality: number;
+  offWindowMinAgreeing: number;
+}
+
+interface PaperRank {
+  strategyId: string;
+  trades: number;
+  paperTrades?: number;
+  liveTrades?: number;
+  wins?: number;
+  winRatePct?: number;
+  expectancyR: number;
+  profitFactor?: number;
+  maxDrawdownR?: number;
+  avgMfeR?: number;
+  avgCaptureRatio?: number | null;
+  targetHitRatePct?: number;
+  score?: number;
+  topFinding?: string | null;
+  learnedTargetR?: number | null;
+  priorR?: number;
+  rankR?: number;
+  qualified: boolean;
+  live: boolean;
+}
+
+interface FilterStudyRow {
+  filter: string;
+  blockedTrades: number;
+  blockedExpectancyR: number | null;
+  passedTrades: number;
+  passedExpectancyR: number | null;
+  verdict: 'HELPS' | 'HURTS' | null;
+}
+
+const FILTER_LABEL: Record<string, string> = {
+  MARKET: 'NIFTY direction', REL_STRENGTH: 'Relative strength', HTF_BIAS: '15-min trend',
+  VWAP_STRETCH: 'VWAP stretch', PRICE_RANGE: 'Price range',
+};
+
+interface ClosedTradeAnalysisView {
+  verdict: 'WIN' | 'SCRATCH' | 'LOSS';
+  successful: boolean;
+  holdMinutes: number | null;
+  plannedRiskRs: number;
+  plannedRR: number;
+  entrySlippagePct: number;
+  costDragPct: number;
+  captureRatio: number | null;
+  targetReachedPct: number | null;
+  findings: string[];
+  diagnosis: string;
+}
+
+interface RecentTradeAnalysis {
+  positionId: string;
+  strategyId: string | null;
+  mode: string;
+  symbol: string;
+  side: Side;
+  quantity: number;
+  entryPrice: number | null;
+  plannedEntry: number;
+  stopLoss: number;
+  target: number;
+  exitPrice: number | null;
+  exitReason: string | null;
+  netPnl: number;
+  rMultiple: number | null;
+  maeR: number | null;
+  mfeR: number | null;
+  exitTime: number | null;
+  analysis?: ClosedTradeAnalysisView;
+}
+
+interface AutoUniverseView {
+  enabled: boolean;
+  picks: string[];
+  refreshedAt: number | null;
+  scanned: number;
+  error: string | null;
+}
+
+interface LiveSetupView {
+  instrumentKey: string;
+  symbol: string;
+  style: 'INTRADAY' | 'SWING';
+  side: Side;
+  entry: number;
+  stopLoss: number;
+  target: number;
+  rewardRisk: number;
+  quality: number;
+  primaryStrategyId: string;
+  agreeing: string[];
+  conflicting: string[];
+  reasons: string[];
+  stableSeconds: number;
+  partialBar: boolean;
+  route: 'EQ_INTRADAY' | 'EQ_SWING' | 'FNO' | null;
+  eligible: boolean;
+  blockers: string[];
+}
+
+interface AutoLogEntry {
+  at: number;
+  symbol: string;
+  style: string;
+  side: Side;
+  route: string;
+  quality: number;
+  strategyId: string;
+  outcome: 'PLACED' | 'REJECTED' | 'AI_BLOCKED';
+  detail: string;
+}
+
+interface LiveAnalysisResponse {
+  intervalMs: number;
+  mode: string;
+  auto: AutoConfig;
+  entriesToday: number;
+  entriesBySession?: { MORNING: number; AFTERNOON: number };
+  account?: {
+    riskCapital: number; fromBroker: boolean; available: number | null;
+    marginUtilisationPct: number; maxExposure: number; deployed: number;
+  };
+  setups: LiveSetupView[];
+  analyzed: number;
+  autoUniverse?: AutoUniverseView;
+  autoLog: AutoLogEntry[];
+  priceSource?: 'WEBSOCKET' | 'REST_POLL' | 'NONE';
+  feedIssue?: string | null;
+  breakers?: Array<{ id: string; detail: string }>;
+  paperRanking?: PaperRank[];
+  paperRankingSwing?: PaperRank[];
+  paperRankingFno?: PaperRank[];
+  pooledTargetR?: number | null;
+  filterStudy?: FilterStudyRow[];
+  recentTradeAnalyses?: RecentTradeAnalysis[];
+  fno?: {
+    deskEnabled: boolean;
+    instrument: 'OPTIONS' | 'FUTURES';
+    maxLots: number;
+    underlyings: Array<{ symbol: string; expiry: string | null; lotSize: number | null; error: string | null; spot: number | null }>;
+  };
+  strategies: Array<{
+    id: string; name: string; style: 'INTRADAY' | 'SWING'; timeframe?: '5m' | '15m' | '1d'; approved: string | null;
+    record: { trades: number; expectancyR: number } | null;
+    verdict: { status: 'APPROVED' | 'VALIDATED' | 'REJECTED'; oosExpectancyR: number | null } | null;
+  }>;
+}
+
+interface WatchlistResponse {
+  max: number;
+  default: string[];
+  added: Array<{ symbol: string; name: string; instrumentKey: string; bars: number }>;
+  autoUniverse?: AutoUniverseView;
+}
+
+type Draft = Pick<AutoConfig,
+  | 'minQuality' | 'minRewardRisk' | 'minNetRewardRisk' | 'confirmSeconds' | 'maxEntriesPerDay' | 'strategies'
+  | 'maxOpenPositions' | 'maxPerStrategy' | 'maxSameSide' | 'trailStop' | 'pauseLosingStrategies' | 'skipFailedStrategies'
+  | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
+  | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
+  | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'offWindowMinQuality' | 'offWindowMinAgreeing'>;
+
+const draftOf = (a: AutoConfig): Draft => ({
+  minQuality: a.minQuality, minRewardRisk: a.minRewardRisk, minNetRewardRisk: a.minNetRewardRisk, confirmSeconds: a.confirmSeconds,
+  maxEntriesPerDay: a.maxEntriesPerDay, strategies: [...a.strategies],
+  maxOpenPositions: a.maxOpenPositions, maxPerStrategy: a.maxPerStrategy, maxSameSide: a.maxSameSide,
+  trailStop: a.trailStop, pauseLosingStrategies: a.pauseLosingStrategies, skipFailedStrategies: a.skipFailedStrategies,
+  autoUniverse: a.autoUniverse,
+  autoUniverseSize: a.autoUniverseSize, autoUniverseMinTurnoverCr: a.autoUniverseMinTurnoverCr,
+  maxEntriesMorning: a.maxEntriesMorning, maxEntriesAfternoon: a.maxEntriesAfternoon,
+  maxPerSector: a.maxPerSector, reentryCooldownMin: a.reentryCooldownMin,
+  closedBarEntries: a.closedBarEntries, htfBias: a.htfBias, htfBiasStrict: a.htfBiasStrict,
+  maxLeverage: a.maxLeverage, maxVwapStretchAtr: a.maxVwapStretchAtr, maxSetupAgeMin: a.maxSetupAgeMin,
+  minStopPct: a.minStopPct, stopClusterGuard: a.stopClusterGuard,
+  marketFilter: a.marketFilter, marketAboveOpen: a.marketAboveOpen ?? true, marketFlatRsPct: a.marketFlatRsPct ?? 0, marketAgainstRsPct: a.marketAgainstRsPct ?? 0, relativeStrength: a.relativeStrength, targetR: a.targetR,
+  maxTargetDailyAtr: a.maxTargetDailyAtr ?? 1.25,
+  minRoomDailyAtr: a.minRoomDailyAtr ?? 0.5,
+  maxEntryChaseAtr: a.maxEntryChaseAtr ?? 0.5,
+  stagedTrail: a.stagedTrail ?? false,
+  maxCostPctOfRisk: a.maxCostPctOfRisk ?? 20,
+  maxSpreadPct: a.maxSpreadPct ?? 0.15,
+  stallExit: a.stallExit ?? false,
+  stallBars: a.stallBars ?? 4,
+  stallMinR: a.stallMinR ?? 0.25,
+  retestEntry: a.retestEntry ?? false,
+  retestAtr: a.retestAtr ?? 0.25,
+  retestBars: a.retestBars ?? 3,
+  liveFromPaper: a.liveFromPaper ?? true,
+  paperAggressive: a.paperAggressive ?? true,
+  paperMaxEntriesPerDay: a.paperMaxEntriesPerDay ?? 100,
+  paperMaxOpenPositions: a.paperMaxOpenPositions ?? 20,
+  paperCapital: a.paperCapital ?? 200_000,
+  liveTopStrategies: a.liveTopStrategies ?? 5,
+  liveMinPaperTrades: a.liveMinPaperTrades ?? 30,
+  liveMinPaperExpectancyR: a.liveMinPaperExpectancyR ?? 0.1,
+  liveTopUnconditional: a.liveTopUnconditional ?? false,
+  rankPriorTrades: a.rankPriorTrades ?? 30,
+  liveStrongOverride: a.liveStrongOverride ?? true,
+  liveStrongMinQuality: a.liveStrongMinQuality ?? 95,
+  liveStrongMinAgreeing: a.liveStrongMinAgreeing ?? 1,
+  offWindowQuality: a.offWindowQuality ?? true,
+  offWindowMinQuality: a.offWindowMinQuality ?? 90,
+  offWindowMinAgreeing: a.offWindowMinAgreeing ?? 1,
+});
+const sameDraft = (x: Draft, y: Draft): boolean => JSON.stringify(x) === JSON.stringify(y);
+
+const ROUTE_LABEL: Record<string, string> = { EQ_INTRADAY: 'Cash · Intraday', EQ_SWING: 'Cash · Swing', FNO: 'F&O' };
+const OUTCOME_COLOR: Record<AutoLogEntry['outcome'], string> = { PLACED: 'var(--ok)', REJECTED: 'var(--warn)', AI_BLOCKED: 'var(--danger)' };
+
+type RulesTab = 'LIVE' | 'PAPER' | 'COMMON';
+type RankingTab = 'INTRADAY' | 'SWING' | 'FNO';
+type NumberKey = { [K in keyof Draft]: Draft[K] extends number ? K : never }[keyof Draft];
+const RULES_TABS: ReadonlyArray<readonly [RulesTab, string, string]> = [
+  ['LIVE', 'LIVE', 'real-money rules: caps, ranking → LIVE, market filters'],
+  ['PAPER', 'PAPER', 'paper limits and capital'],
+  ['COMMON', 'Common', 'rules both modes share: quality, R:R, stops, targets, exits, stock selection, strategies'],
+];
+
+function RankingTable({ rows, study, styleLabel, live }: { rows: PaperRank[]; study: boolean; styleLabel: 'intraday' | 'swing' | 'F&O'; live: LiveAnalysisResponse }) {
+  return (
+    <>
+        {rows.length === 0
+          ? <Note>No closed {styleLabel} trades yet — the ranking fills in automatically as PAPER and LIVE trades close.</Note>
+          : (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    <th style={th}>#</th><th style={th}>Strategy</th><th style={th}>Rank R</th><th style={th}>Score</th><th style={th}>Trades (Win%)</th>
+                    <th style={th}>Avg R</th>{study && <th style={th}>12-mo study</th>}<th style={th}>PF</th><th style={th}>Avg MFE / Hit%</th><th style={th}>Max DD</th><th style={th}>LIVE Target</th><th style={th}>Primary Finding</th><th style={th}>LIVE</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r, i) => (
+                    <tr key={r.strategyId} style={{ borderTop: '1px solid var(--border)' }}>
+                      <td style={{ padding: '6px 10px' }}>{i + 1}</td>
+                      <td style={{ padding: '6px 10px', fontWeight: 600 }}>{r.strategyId}</td>
+                      <td style={{ padding: '6px 10px', fontWeight: 700, color: (r.rankR ?? r.expectancyR) >= 0 ? 'var(--ok)' : 'var(--danger)' }}>{fmtR(r.rankR ?? r.expectancyR)}</td>
+                      <td style={{ padding: '6px 10px', fontWeight: 700, color: (r.score ?? 0) >= 60 ? 'var(--ok)' : (r.score ?? 0) >= 40 ? 'var(--warn)' : 'var(--muted)' }}>{r.score != null ? r.score.toFixed(1) : '—'}</td>
+                      <td style={{ padding: '6px 10px' }} title={r.paperTrades != null || r.liveTrades != null ? `${r.paperTrades ?? 0} paper · ${r.liveTrades ?? 0} live` : undefined}>
+                        {r.trades}{r.winRatePct != null ? ` (${r.winRatePct.toFixed(0)}%)` : ''}
+                        {(r.liveTrades ?? 0) > 0 && <span style={{ fontSize: 10.5, color: 'var(--accent)', marginLeft: 4 }}>· {r.liveTrades}L</span>}
+                      </td>
+                      <td style={{ padding: '6px 10px', color: r.expectancyR >= 0 ? 'var(--ok)' : 'var(--danger)', fontWeight: 600 }}>{r.expectancyR >= 0 ? '+' : ''}{r.expectancyR.toFixed(2)}R</td>
+                      {study && <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.priorR != null ? fmtR(r.priorR) : '—'}</td>}
+                      <td style={{ padding: '6px 10px' }}>{r.profitFactor != null ? r.profitFactor.toFixed(2) : '—'}</td>
+                      <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.avgMfeR != null ? `${r.avgMfeR.toFixed(2)}R` : '—'}{r.targetHitRatePct != null ? ` · ${r.targetHitRatePct.toFixed(0)}% tgt` : ''}</td>
+                      <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.maxDrawdownR != null ? `${r.maxDrawdownR.toFixed(2)}R` : '—'}</td>
+                      <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.learnedTargetR != null ? `${r.learnedTargetR.toFixed(1)}R` : live.pooledTargetR != null ? `${live.pooledTargetR.toFixed(1)}R pooled` : `${live.auto.targetR}R`}</td>
+                      <td style={{ padding: '6px 10px', fontSize: 11, color: 'var(--muted)' }}>{r.topFinding ?? '—'}</td>
+                      <td style={{ padding: '6px 10px' }}>{r.live ? <Pill color="var(--ok)">TOP {live.auto.liveTopStrategies} LIVE</Pill> : r.qualified ? 'qualified (outside top)' : `needs ${Math.max(0, live.auto.liveMinPaperTrades - r.trades)} more${r.expectancyR < live.auto.liveMinPaperExpectancyR ? ` & ≥ ${live.auto.liveMinPaperExpectancyR}R` : ''}`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+    </>
+  );
+}
+
+const fmtR = (v: number): string => `${v >= 0 ? '+' : ''}${v.toFixed(2)}R`;
+const th: React.CSSProperties = { padding: '8px 10px', textAlign: 'left', fontSize: 10.5, fontWeight: 700, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' };
+const td: React.CSSProperties = { padding: '8px 10px', fontSize: 12, verticalAlign: 'top' };
+
+/**
+ * What autonomous mode is actually doing: the rules it applies, every setup it
+ * is watching with the exact reasons it is or is not trading each one, its
+ * recent decisions, and the set of stocks it watches.
+ */
+export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: 'ok' | 'error') => void }) {
+  const [live, setLive] = useState<LiveAnalysisResponse | null>(null);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [watch, setWatch] = useState<WatchlistResponse | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [addSymbol, setAddSymbol] = useState('');
+  const [showAll, setShowAll] = useState(false);
+  const [rulesTab, setRulesTab] = useState<RulesTab>('LIVE');
+  const [rankingTab, setRankingTab] = useState<RankingTab>('INTRADAY');
+  const [fnoBusy, setFnoBusy] = useState(false);
+  const narrow = useNarrow();
+  const serverDraft = useRef<Draft | null>(null);
+
+  const loadLive = useCallback(async () => {
+    const r = await api<LiveAnalysisResponse>('/api/proxy/analysis/live');
+    if (!r.ok) { setLiveError(r.error); return; }
+    setLiveError(null);
+    setLive(r.data);
+    const fresh = draftOf(r.data.auto);
+    // Follow the engine until the user starts editing; never clobber an unsaved edit.
+    setDraft((d) => (d === null || (serverDraft.current && sameDraft(d, serverDraft.current)) ? fresh : d));
+    serverDraft.current = fresh;
+  }, []);
+
+  const loadWatch = useCallback(async () => {
+    const r = await api<WatchlistResponse>('/api/proxy/watchlist');
+    if (r.ok) setWatch(r.data);
+  }, []);
+
+  useEffect(() => {
+    void loadLive();
+    void loadWatch();
+    const a = setInterval(() => void loadLive(), 2_000);
+    const b = setInterval(() => void loadWatch(), 15_000);
+    return () => { clearInterval(a); clearInterval(b); };
+  }, [loadLive, loadWatch]);
+
+  const dirty = draft !== null && serverDraft.current !== null && !sameDraft(draft, serverDraft.current);
+
+  /** One switch for autonomous F&O: loads the desk if needed and allows or stops F&O entries. */
+  const setFnoAuto = async (on: boolean) => {
+    if (on && !window.confirm(
+      'Turn ON automated F&O trading?\n\n'
+      + '• Setups on F&O underlyings route to index options (or futures, per TF_FNO_INSTRUMENT).\n'
+      + '• An option can lose its entire premium; size is capped per trade and by the max-lots limit.\n'
+      + '• Every entry still has to pass the same rules (validated strategy, R:R, limits, AI review).',
+    )) return;
+    setFnoBusy(true);
+    const r = await api<{ fnoAuto: boolean; deskEnabled: boolean }>('/api/proxy/auto/fno', { enabled: on });
+    setFnoBusy(false);
+    if (!r.ok) return onToast(`F&O auto-trading NOT changed: ${r.error}`, 'error');
+    onToast(r.data.fnoAuto ? '📈 F&O auto-trading ON' : 'F&O auto-trading OFF');
+    void loadLive();
+  };
+
+  const save = async () => {
+    if (!draft || !live) return;
+    setSaving(true);
+    const r = await api<AutoConfig>('/api/proxy/auto/config', {
+      minQuality: draft.minQuality,
+      minRewardRisk: draft.minRewardRisk,
+      minNetRewardRisk: draft.minNetRewardRisk,
+      confirmSeconds: draft.confirmSeconds,
+      maxEntriesPerDay: draft.maxEntriesPerDay,
+      strategies: draft.strategies,
+      maxOpenPositions: draft.maxOpenPositions,
+      maxPerStrategy: draft.maxPerStrategy,
+      maxSameSide: draft.maxSameSide,
+      trailStop: draft.trailStop,
+      pauseLosingStrategies: draft.pauseLosingStrategies,
+      skipFailedStrategies: draft.skipFailedStrategies,
+      autoUniverse: draft.autoUniverse,
+      autoUniverseSize: draft.autoUniverseSize,
+      autoUniverseMinTurnoverCr: draft.autoUniverseMinTurnoverCr,
+      maxEntriesMorning: draft.maxEntriesMorning,
+      maxEntriesAfternoon: draft.maxEntriesAfternoon,
+      maxPerSector: draft.maxPerSector,
+      reentryCooldownMin: draft.reentryCooldownMin,
+      closedBarEntries: draft.closedBarEntries,
+      htfBias: draft.htfBias,
+      htfBiasStrict: draft.htfBiasStrict,
+      maxLeverage: draft.maxLeverage,
+      maxVwapStretchAtr: draft.maxVwapStretchAtr,
+      maxSetupAgeMin: draft.maxSetupAgeMin,
+      minStopPct: draft.minStopPct,
+      stopClusterGuard: draft.stopClusterGuard,
+      marketFilter: draft.marketFilter,
+      marketAboveOpen: draft.marketAboveOpen,
+      marketFlatRsPct: draft.marketFlatRsPct,
+      marketAgainstRsPct: draft.marketAgainstRsPct,
+      relativeStrength: draft.relativeStrength,
+      targetR: draft.targetR,
+      maxTargetDailyAtr: draft.maxTargetDailyAtr,
+      minRoomDailyAtr: draft.minRoomDailyAtr,
+      maxEntryChaseAtr: draft.maxEntryChaseAtr,
+      stagedTrail: draft.stagedTrail,
+      maxCostPctOfRisk: draft.maxCostPctOfRisk,
+      maxSpreadPct: draft.maxSpreadPct,
+      stallExit: draft.stallExit,
+      stallBars: draft.stallBars,
+      stallMinR: draft.stallMinR,
+      retestEntry: draft.retestEntry,
+      retestAtr: draft.retestAtr,
+      retestBars: draft.retestBars,
+      liveFromPaper: draft.liveFromPaper,
+      paperAggressive: draft.paperAggressive,
+      paperMaxEntriesPerDay: draft.paperMaxEntriesPerDay,
+      paperMaxOpenPositions: draft.paperMaxOpenPositions,
+      paperCapital: draft.paperCapital,
+      liveTopStrategies: draft.liveTopStrategies,
+      liveMinPaperTrades: draft.liveMinPaperTrades,
+      liveMinPaperExpectancyR: draft.liveMinPaperExpectancyR,
+      liveTopUnconditional: draft.liveTopUnconditional,
+      rankPriorTrades: draft.rankPriorTrades,
+      liveStrongOverride: draft.liveStrongOverride,
+      liveStrongMinQuality: draft.liveStrongMinQuality,
+      liveStrongMinAgreeing: draft.liveStrongMinAgreeing,
+      offWindowQuality: draft.offWindowQuality,
+      offWindowMinQuality: draft.offWindowMinQuality,
+      offWindowMinAgreeing: draft.offWindowMinAgreeing,
+    });
+    setSaving(false);
+    if (!r.ok) return onToast(`Autopilot rules NOT saved: ${r.error}`, 'error');
+    serverDraft.current = draftOf(r.data);
+    setDraft(draftOf(r.data));
+    onToast('✓ Autopilot rules saved — applied from the next analysis cycle');
+  };
+
+  const addToWatch = async () => {
+    const symbols = addSymbol.split(/[\s,]+/).map((s) => s.trim().toUpperCase()).filter(Boolean);
+    if (symbols.length === 0) return;
+    const r = await api<{ added: string[]; failed: Array<{ symbol: string; error: string }> }>('/api/proxy/watchlist/add', { symbols });
+    if (!r.ok) return onToast(`Watchlist: ${r.error}`, 'error');
+    setAddSymbol('');
+    void loadWatch();
+    const failed = r.data.failed.map((f) => `${f.symbol} (${f.error})`).join(', ');
+    onToast(`Watching ${r.data.added.join(', ')} live${failed ? ` — not added: ${failed}` : ''}`, failed ? 'error' : 'ok');
+  };
+
+  const removeFromWatch = async (symbol: string) => {
+    const r = await api('/api/proxy/watchlist/remove', { symbol });
+    if (!r.ok) return onToast(`Could not remove ${symbol}: ${r.error}`, 'error');
+    void loadWatch();
+  };
+
+  if (!live || !draft) {
+    return (
+      <Panel title="Autopilot" subtitle="Live analysis and autonomous entry rules">
+        <Note kind={liveError ? 'danger' : 'muted'}>{liveError ? `Engine analysis unavailable: ${liveError}` : 'Loading live analysis…'}</Note>
+      </Panel>
+    );
+  }
+
+  const a = live.auto;
+  const eligible = live.setups.filter((s) => s.eligible);
+  const liveApproved = live.strategies.filter((st) => st.approved).map((st) => st.name);
+  const shown = showAll ? live.setups : live.setups.slice(0, 30);
+  const numberFields = (list: ReadonlyArray<readonly [NumberKey, string, number, number, number, string]>) => list.map(([key, label, min, max, step, hint]) => (
+    <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}>
+      {label}
+      <input
+        type="number" min={min} max={max} step={step} value={draft[key]}
+        onChange={(e) => {
+          const v = Number(e.target.value);
+          if (Number.isFinite(v)) setDraft({ ...draft, [key]: v });
+        }}
+        style={inputStyle}
+      />
+      <span style={{ fontWeight: 400, fontSize: 10.5 }}>{hint}</span>
+    </label>
+  ));
+
+  const toggleStrategy = (id: string) => setDraft((d) => d && ({
+    ...d, strategies: d.strategies.includes(id) ? d.strategies.filter((x) => x !== id) : [...d.strategies, id],
+  }));
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <Panel
+        title="Autopilot status"
+        subtitle={`Every ${Math.round(live.intervalMs / 1000)}s the engine re-analyses ${live.analyzed} instruments with every enabled strategy and acts on at most one eligible setup per cycle.`}
+        right={<Pill color={a.enabled ? 'var(--ok)' : 'var(--muted)'}>{a.enabled ? '● AUTO ON' : '○ AUTO OFF'}</Pill>}
+      >
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 6 }}>
+          <Stat label="Mode" value={live.mode} color={live.mode === 'LIVE' ? 'var(--danger)' : undefined} />
+          <Stat label="Scope" value={a.targetMode === 'SINGLE_STOCK' ? a.targetSymbol : 'All watched'} />
+          <Stat label="Eligible now" value={eligible.length} color={eligible.length ? 'var(--ok)' : undefined} />
+          <Stat label="Entries today" value={`${live.entriesToday} / ${a.maxEntriesPerDay}`} />
+          <Stat
+            label="AM · PM entries"
+            value={`${live.entriesBySession?.MORNING ?? 0}/${a.maxEntriesMorning} · ${live.entriesBySession?.AFTERNOON ?? 0}/${a.maxEntriesAfternoon}`}
+          />
+          {live.account && (
+            <Stat
+              label={live.account.fromBroker ? 'Capital (Upstox)' : 'Capital (configured)'}
+              value={`₹${live.account.riskCapital.toLocaleString('en-IN')} · ₹${live.account.deployed.toLocaleString('en-IN')} / ₹${live.account.maxExposure.toLocaleString('en-IN')}`}
+            />
+          )}
+          {live.account?.fromBroker && (
+            <Stat
+              label="Margin used"
+              value={`${live.account.marginUtilisationPct}%`}
+              color={live.account.marginUtilisationPct >= 80 ? 'var(--danger)' : live.account.marginUtilisationPct >= 60 ? 'var(--warn)' : undefined}
+            />
+          )}
+          <Stat label="Direction" value={a.tradeSide === 'BUY' ? 'Buy only' : a.tradeSide === 'SELL' ? 'Short only' : 'Buy + Short'} />
+          <Stat label="Segments" value={[a.segments.intraday && 'Intraday', a.segments.swing && 'Swing', a.segments.fno && 'F&O'].filter(Boolean).join(' + ') || 'none'} />
+          <Stat
+            label="Prices"
+            value={live.priceSource === 'WEBSOCKET' ? 'Live ticks' : live.priceSource === 'REST_POLL' ? 'REST · 2s' : 'NO PRICES'}
+            color={live.priceSource === 'WEBSOCKET' ? 'var(--ok)' : live.priceSource === 'REST_POLL' ? 'var(--warn)' : 'var(--danger)'}
+          />
+        </div>
+        {live.breakers && live.breakers.length > 0 && (
+          <Note kind="danger">Entries blocked by circuit breaker: {live.breakers.map((b) => `${b.id} (${b.detail})`).join(' · ')}</Note>
+        )}
+        {live.feedIssue && <Note kind="warn">Market feed: {live.feedIssue}. Prices come from REST polling every 2 s, so entries and exits react slower than tick data.</Note>}
+        {!a.enabled && <Note>Autonomous entries are off — the table below shows what it <em>would</em> do. Turn it on from the command hub.</Note>}
+        {live.mode === 'LIVE' && (
+          <Note kind={liveApproved.length < 3 ? 'warn' : 'muted'}>
+            In LIVE only strategies with an APPROVED version can lead an entry: {liveApproved.length ? liveApproved.join(', ') : 'none'}.
+            {liveApproved.length < 3 ? ' Validate and approve more in the Strategy Lab below to trade more setups.' : ''}
+          </Note>
+        )}
+      </Panel>
+
+      <Panel
+        title="F&O auto-trading"
+        subtitle="Index setups become option (or futures) trades: strike by delta, premium stop, time stop against theta."
+        right={
+          <button
+            type="button" disabled={fnoBusy} onClick={() => void setFnoAuto(!a.segments.fno)}
+            aria-pressed={a.segments.fno}
+            style={{
+              ...buttonStyle, padding: '6px 14px', opacity: fnoBusy ? 0.6 : 1,
+              background: a.segments.fno ? 'var(--ok)' : 'var(--panel-subtle)',
+              color: a.segments.fno ? '#ffffff' : 'var(--fg)',
+              border: `1px solid ${a.segments.fno ? 'var(--ok)' : 'var(--line)'}`, boxShadow: 'none',
+            }}
+          >
+            {fnoBusy ? '…' : a.segments.fno ? '● F&O ON — turn off' : '○ F&O OFF — turn on'}
+          </button>
+        }
+      >
+        {live.fno && live.fno.deskEnabled ? (
+          <>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {live.fno.underlyings.map((u) => (
+                <span key={u.symbol} style={{ fontSize: 11.5, padding: '4px 9px', borderRadius: 8, border: `1px solid ${u.error ? 'var(--danger)' : 'var(--line)'}`, background: 'var(--panel-subtle)' }}>
+                  <strong>{u.symbol}</strong>{u.spot !== null ? ` ${num(u.spot)}` : ''}
+                  <span style={{ color: u.error ? 'var(--danger)' : 'var(--muted)' }}> · {u.error ?? `exp ${u.expiry ?? '—'} · lot ${u.lotSize ?? '—'}`}</span>
+                </span>
+              ))}
+            </div>
+            <Note>{live.fno.instrument === 'FUTURES' ? 'Futures' : 'Long options (buy calls / puts)'} · max {live.fno.maxLots} lot(s) per trade{a.segments.fno ? '' : ' · desk loaded for analysis, entries off'}</Note>
+          </>
+        ) : (
+          <Note>F&O desk not loaded. Turning F&O on loads the contract master and option chains (a few seconds).</Note>
+        )}
+      </Panel>
+
+      <Panel
+        title="Entry rules"
+        subtitle="Every rule must pass before the engine enters. Price range, scope, strategy mode and sizing are set in the filter form."
+        right={
+          <button type="button" onClick={save} disabled={!dirty || saving}
+            style={{ ...buttonStyle, opacity: !dirty || saving ? 0.5 : 1, cursor: !dirty || saving ? 'default' : 'pointer' }}>
+            {saving ? 'Saving…' : dirty ? 'Save rules' : 'Saved'}
+          </button>
+        }
+      >
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {RULES_TABS.map(([id, label, hint]) => (
+            <Chip key={id} on={rulesTab === id} onClick={() => setRulesTab(id)} title={hint}>{label}</Chip>
+          ))}
+        </div>
+
+        {rulesTab === 'LIVE' && (
+          <>
+            <Note>Real money only. With Aggressive PAPER on, paper skips the market filters below, so they decide LIVE alone.</Note>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
+              {numberFields([
+                ['maxOpenPositions', 'LIVE: max open positions', 1, 50, 1, 'across all strategies; PAPER uses its own cap'],
+                ['maxSameSide', 'LIVE: max same direction', 1, 50, 1, 'open longs, or open shorts'],
+                ['maxPerStrategy', 'LIVE: max per strategy', 1, 50, 1, 'open positions one strategy may lead'],
+                ['maxPerSector', 'LIVE: max per sector', 1, 50, 1, 'open positions in one NSE industry'],
+                ['maxEntriesPerDay', 'LIVE: max entries per day', 0, 50, 1, '0 pauses LIVE entries; PAPER uses its own cap'],
+                ['maxEntriesMorning', 'LIVE: max morning entries', 0, 50, 1, '09:30–11:30 IST (no session caps in PAPER)'],
+                ['maxEntriesAfternoon', 'LIVE: max afternoon entries', 0, 50, 1, '13:30–14:45 IST (no session caps in PAPER)'],
+                ['liveTopStrategies', 'LIVE: top paper strategies', 1, 24, 1, 'how many of the best paper strategies may trade LIVE'],
+                ['liveMinPaperTrades', 'LIVE: min paper trades', 5, 500, 1, 'paper trades a strategy needs before it can trade LIVE'],
+                ['liveMinPaperExpectancyR', 'LIVE: min paper avg (R)', 0, 2, 0.05, 'average paper result after charges needed for LIVE'],
+                ['rankPriorTrades', 'Ranking: 12-month study weight (trades)', 0, 500, 1, 'the study counts as this many trades in the ranking, so a few lucky paper trades cannot outrank a year of evidence; 0 = paper only'],
+                ['liveStrongMinQuality', 'LIVE strong setup: min quality', 0, 100, 1, 'a setup this good, with the agreement below and none against, trades LIVE even outside the top N'],
+                ['liveStrongMinAgreeing', 'LIVE strong setup: strategies agreeing', 0, 10, 1, 'other strategies that must agree for a strong setup (none may disagree)'],
+                ['offWindowMinQuality', 'LIVE off-window: min quality', 0, 100, 1, 'between the entry sessions (09:20–09:29, 11:30–13:29) only setups at least this good'],
+                ['offWindowMinAgreeing', 'LIVE off-window: strategies agreeing', 0, 10, 1, 'other strategies that must agree with the lead between the entry sessions (none may disagree)'],
+                ['marketFlatRsPct', 'Strong stock, flat NIFTY (% vs NIFTY)', 0, 10, 0.25, 'when NIFTY has no clear direction, still trade a stock at least this % ahead of it (behind, for shorts); 0 = off'],
+                ['marketAgainstRsPct', 'Strong stock, NIFTY against (% vs NIFTY)', 0, 10, 0.25, 'the same when NIFTY clearly moves the other way; 0 = off'],
+                ['maxVwapStretchAtr', 'Max distance from VWAP (ATR)', 0, 20, 0.5, "don't chase a move already this far from VWAP; 0 = off"],
+              ] as const)}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Ranking → LIVE:</span>
+              <Chip on={draft.liveFromPaper} onClick={() => setDraft({ ...draft, liveFromPaper: !draft.liveFromPaper })}
+                title="Let the top paper strategies (by their own recent paper results) trade LIVE, besides approved ones, once they have enough paper trades at a good enough average">
+                LIVE from paper ranking {draft.liveFromPaper ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.liveTopUnconditional} onClick={() => setDraft({ ...draft, liveTopUnconditional: !draft.liveTopUnconditional })}
+                title="On: whatever ranks in the top N trades LIVE, even with few paper trades or a losing paper record. Off: a strategy needs the minimum paper trades, average and profit factor first">
+                LIVE top {draft.liveTopStrategies}: {draft.liveTopUnconditional ? 'no conditions' : 'qualified only'}
+              </Chip>
+              <Chip on={draft.liveStrongOverride} onClick={() => setDraft({ ...draft, liveStrongOverride: !draft.liveStrongOverride })}
+                title="On: a strong setup (quality ≥ min quality, none against, and either enough agreeing strategies or positive blended profitability) trades LIVE even outside the top N, and entries rank by combined trade score & profitability">
+                LIVE strong setups: {draft.liveStrongOverride ? 'trade outside the top' : 'top only'}
+              </Chip>
+              <Chip on={draft.offWindowQuality} onClick={() => setDraft({ ...draft, offWindowQuality: !draft.offWindowQuality })}
+                title="LIVE entry sessions are 09:30–11:30 and 13:30–14:45. On: between them (09:20–09:29, 11:30–13:29) only high-quality setups are taken (min quality, strategies agreeing, none disagreeing). Off: no entries between the sessions. After 14:45 never">
+                LIVE off-window: {draft.offWindowQuality ? 'quality setups only' : 'blocked'}
+              </Chip>
+              <Chip on={draft.pauseLosingStrategies} onClick={() => setDraft({ ...draft, pauseLosingStrategies: !draft.pauseLosingStrategies })}
+                title="A strategy whose own last 20+ recorded trades in this mode have negative expectancy after costs stops leading new entries">
+                Pause losing strategies {draft.pauseLosingStrategies ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.skipFailedStrategies} onClick={() => setDraft({ ...draft, skipFailedStrategies: !draft.skipFailedStrategies })}
+                title="LIVE: a strategy whose parameters in use FAILED validation in the Strategy Lab does not lead entries (paper still trades it, for the ranking)">
+                Skip failed strategies {draft.skipFailedStrategies ? 'on' : 'off'}
+              </Chip>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Market filters:</span>
+              <Chip on={draft.htfBias} onClick={() => setDraft({ ...draft, htfBias: !draft.htfBias })}
+                title="Intraday entries only in the direction of the 15-minute trend: close vs VWAP, EMA20 vs EMA50, ADX ≥ 20">
+                15-min trend filter {draft.htfBias ? 'on' : 'off'}
+              </Chip>
+              {draft.htfBias && (
+                <Chip on={draft.htfBiasStrict} onClick={() => setDraft({ ...draft, htfBiasStrict: !draft.htfBiasStrict })}
+                  title="Strict: VWAP side, EMA20/50 and ADX must all agree. Off: price on the trade's side of 15-min VWAP and no full 15-min trend against it">
+                  {draft.htfBiasStrict ? 'Strict: full alignment' : 'VWAP side, no trend against'}
+                </Chip>
+              )}
+              <Chip on={draft.marketFilter} onClick={() => setDraft({ ...draft, marketFilter: !draft.marketFilter })}
+                title="Trend entries only with the NIFTY: buy when its 15-min EMA20 is above EMA50; short on the mirror">
+                With the NIFTY {draft.marketFilter ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.marketAboveOpen} onClick={() => setDraft({ ...draft, marketAboveOpen: !draft.marketAboveOpen })}
+                title="Also require the NIFTY above today's open for longs (below for shorts). On by default: over 20 months it did better in 3 of 4 periods, though it blocks more entries as 'no clear direction'">
+                NIFTY above open {draft.marketAboveOpen ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.relativeStrength} onClick={() => setDraft({ ...draft, relativeStrength: !draft.relativeStrength })}
+                title="Buy only stocks up more than the NIFTY today; short only those doing worse">
+                Relative strength {draft.relativeStrength ? 'on' : 'off'}
+              </Chip>
+            </div>
+          </>
+        )}
+
+        {rulesTab === 'PAPER' && (
+          <>
+            <Note>Paper builds the strategy ranking, so it trades far more freely than LIVE: no session caps, no losing-streak or daily-loss stop.</Note>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
+              {numberFields([
+                ['paperMaxEntriesPerDay', 'PAPER: max entries per day', 1, 500, 1, 'paper builds the ranking, so it trades far more than LIVE'],
+                ['paperMaxOpenPositions', 'PAPER: max open positions', 1, 50, 1, 'also the per-strategy, per-side and per-sector cap in paper'],
+                ['paperCapital', 'PAPER: capital (₹)', 10000, 10000000, 10000, 'virtual capital used for PAPER sizing; no ₹10k spend or deployed cap in paper'],
+              ] as const)}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Paper:</span>
+              <Chip on={draft.paperAggressive} onClick={() => setDraft({ ...draft, paperAggressive: !draft.paperAggressive })}
+                title="PAPER skips the market-context filters (NIFTY direction, relative strength, 15-min trend, VWAP stretch, price range) so every strategy trades as often as it signals; quality, R:R, stop, chase and staleness gates still apply. Each paper trade records the filters it skipped, for the filter study">
+                Aggressive PAPER {draft.paperAggressive ? 'on' : 'off'}
+              </Chip>
+            </div>
+          </>
+        )}
+
+        {rulesTab === 'COMMON' && (
+          <>
+            <Note>Applies to both LIVE and PAPER.</Note>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
+              {numberFields([
+                ['minQuality', 'Min setup quality', 40, 100, 1, '0–100 ensemble score'],
+                ['minRewardRisk', 'Min reward : risk', 1, 10, 0.1, 'strategy levels, at the live price'],
+                ['minNetRewardRisk', 'Min R:R after charges', 0.5, 10, 0.05, 'brokerage, STT, fees, GST, stamp'],
+                ['minStopPct', 'Min intraday stop (%)', 0, 5, 0.05, 'tighter stops lose the edge to charges; 0 = off'],
+                ['maxCostPctOfRisk', 'Max fee % of 1R risk', 0, 100, 5, 'reject if charges exceed this % of initial stop risk; 0 = off'],
+                ['targetR', 'Trend target (× risk)', 0, 6, 0.25, "winners must carry charges; 0 = strategy's own"],
+                ['maxTargetDailyAtr', 'Max daily ADR target (× ATR)', 0, 5, 0.25, 'caps intraday target within prior 14d Daily ATR from open'],
+                ['minRoomDailyAtr', 'Min day range left (× ATR)', 0, 2, 0.25, "skip if the day's normal move is already spent; 0 = off"],
+                ['maxEntryChaseAtr', 'Max entry chase (× ATR)', 0, 5, 0.1, 'reject LTP drift past signal bar close / breakout trigger'],
+                ['confirmSeconds', 'Hold before entry (s)', 2, 300, 1, 'setup must stay unchanged'],
+                ['maxSetupAgeMin', 'Max setup age (min)', 0, 120, 1, 'older signals are stale — not taken when a slot frees; 0 = off'],
+                ['reentryCooldownMin', 'Re-entry cooldown (min)', 0, 120, 1, 'after a position in the symbol closes'],
+                ['maxLeverage', 'Max intraday leverage (×)', 1, 5, 0.5, 'open MIS exposure ÷ capital; risk stays a % of capital'],
+                ['autoUniverseSize', 'Auto-picked stocks', 1, 300, 1, "today's movers added to the watchlist (a wide list is analysed in turns, each stock every few seconds)"],
+                ['autoUniverseMinTurnoverCr', 'Pick min turnover (₹ Cr)', 1, 5000, 1, 'day turnover of an auto-picked stock'],
+                ['maxSpreadPct', 'Pick max spread (%)', 0, 2, 0.05, 'bid-ask spread of an auto-picked stock; 0 = off'],
+                ['stallBars', 'No-follow-through bars', 1, 24, 1, "strategy-timeframe bars before a trade that hasn't moved is cut"],
+                ['stallMinR', 'No-follow-through min move (R)', 0, 1.5, 0.05, 'favourable move a trade needs by then to be kept'],
+                ['retestAtr', 'Retest depth (× ATR)', 0.05, 2, 0.05, 'how far back toward the breakout the resting entry sits'],
+                ['retestBars', 'Retest wait (bars)', 1, 12, 1, 'strategy-timeframe bars before an unfilled retest order is cancelled'],
+              ] as const)}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Exits & stops:</span>
+              <Chip on={draft.stopClusterGuard} onClick={() => setDraft({ ...draft, stopClusterGuard: !draft.stopClusterGuard })}
+                title="Move a stop that sits on a stop cluster (previous-day high/low, opening range, equal highs/lows, round number) just beyond the sweep zone, when that is a small move">
+                Stop-hunt guard {draft.stopClusterGuard ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.stagedTrail} onClick={() => setDraft({ ...draft, stagedTrail: !draft.stagedTrail })}
+                title="At +1R locks +0.4R (covering charges); at +1.4R locks +0.75R and trails 0.85 ATR behind the best price">
+                Staged profit trail {draft.stagedTrail ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.stallExit} onClick={() => setDraft({ ...draft, stallExit: !draft.stallExit })}
+                title="Close an intraday trade that is flat or losing after the set bars without the set favourable move. Backtest Aug–Nov 2026: stop-outs 32% → 18% of trades, expectancy unchanged">
+                No-follow-through exit {draft.stallExit ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.trailStop} onClick={() => setDraft({ ...draft, trailStop: !draft.trailStop })}
+                title="Legacy exchange-side trailing GTT from bar 0. Prefer Staged profit trail for intraday.">
+                Exchange GTT trail {draft.trailStop ? 'on' : 'off'}
+              </Chip>
+              <Note>Each entry is re-checked at its real size: R:R after round-trip charges must clear the floor above.</Note>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Entry timing:</span>
+              <Chip on={draft.closedBarEntries} onClick={() => setDraft({ ...draft, closedBarEntries: !draft.closedBarEntries })}
+                title="Intraday setups are read off closed 5-minute bars only, never the bar still forming">
+                Closed-bar entries {draft.closedBarEntries ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.retestEntry} onClick={() => setDraft({ ...draft, retestEntry: !draft.retestEntry })}
+                title="Instead of buying at market when a breakout bar closes, rest the entry a little back toward the breakout and fill only if price returns within the set bars">
+                Retest entry {draft.retestEntry ? 'on' : 'off'}
+              </Chip>
+              <Note>LIVE entries 09:30–11:30 and 13:30–14:45 IST (PAPER all session). Pending entries cancel at 15:00; intraday positions square off at 15:05.</Note>
+            </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Stock selection:</span>
+                <Chip on={draft.autoUniverse} onClick={() => setDraft({ ...draft, autoUniverse: !draft.autoUniverse })}
+                  title="Every 5 minutes from 09:20, pick the day's most liquid stocks that are up and holding their gains, and analyse them with the watchlist">
+                  Auto-pick today&apos;s movers {draft.autoUniverse ? 'on' : 'off'}
+                </Chip>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Segments:</span>
+                <Pill color={a.segments.intraday ? 'var(--ok)' : 'var(--muted)'}>Intraday {a.segments.intraday ? 'on' : 'off'}</Pill>
+                <Pill color={a.segments.swing ? 'var(--ok)' : 'var(--muted)'}>Swing {a.segments.swing ? 'on' : 'off'}</Pill>
+                <Pill color={a.segments.fno ? 'var(--ok)' : 'var(--muted)'}>F&O {a.segments.fno ? 'on' : 'off'}</Pill>
+                <Note>Intraday / Swing follow the Strategy mode in the filter form; F&O has its own switch above.</Note>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>
+                  Strategies allowed to lead an entry {draft.strategies.length === 0 ? '— all' : `— ${draft.strategies.length} selected`}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  <Chip on={draft.strategies.length === 0} onClick={() => setDraft({ ...draft, strategies: [] })}>All strategies</Chip>
+                  {live.strategies.map((st) => (
+                    <Chip key={st.id} on={draft.strategies.includes(st.id)} onClick={() => toggleStrategy(st.id)}
+                      title={`${st.style}${st.approved ? ' · has an APPROVED version (eligible in LIVE)' : ' · no APPROVED version — paper only'}${st.verdict ? ` · validation ${st.verdict.status}${st.verdict.oosExpectancyR !== null ? ` (${st.verdict.oosExpectancyR.toFixed(2)}R out-of-sample)` : ''}` : ' · not validated'}`}>
+                      {st.name} <span style={{ opacity: 0.7 }}>· {st.style === 'SWING' ? 'D' : st.timeframe ?? '5m'}</span>{st.approved ? ' ✓' : ''}
+                      {st.verdict?.status === 'REJECTED' && <span style={{ color: 'var(--danger)' }}> ✗</span>}
+                    </Chip>
+                  ))}
+                </div>
+                <Note>Every strategy still votes on every stock — this list only limits which one may <em>lead</em> an entry. ✓ = human-approved, required for LIVE. ✗ = failed validation, skipped while “Skip failed strategies” is on.</Note>
+              </div>
+          </>
+        )}
+      </Panel>
+
+      <Panel
+        title="Live setups"
+        subtitle={`Analyzing ${live.analyzed} stocks across all strategies · showing ${shown.length} of ${live.setups.length} active-segment setups ranked by priority & quality.`}
+        right={live.setups.length > 30 ? <Chip on={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? 'Top 30' : `All ${live.setups.length}`}</Chip> : undefined}
+      >
+        {live.setups.length === 0 ? (
+          <Note>No strategy currently sees a setup on the watched instruments. Intraday strategies fire 09:20–14:45 IST on today&apos;s bars; entries are placed 09:30–11:30 and 13:30–14:45.</Note>
+        ) : narrow ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {shown.map((s) => (
+              <div key={`${s.instrumentKey}|${s.style}`} style={{ border: '1px solid var(--line)', borderLeft: `3px solid ${s.eligible ? 'var(--ok)' : 'var(--line)'}`, borderRadius: 8, padding: '7px 10px', fontSize: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                  <span><strong>{s.symbol}</strong> <span style={{ color: sideColor(s.side), fontWeight: 700 }}>{s.side}</span> <span style={{ color: 'var(--muted)' }}>{s.style === 'SWING' ? 'Swing' : 'Intraday'}</span></span>
+                  <span style={{ fontWeight: 700, color: qualityColor(s.quality) }}>Q{s.quality} · R:R {num(s.rewardRisk)}</span>
+                </div>
+                <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: 11, color: 'var(--muted)' }}>
+                  {rupees(s.entry)} · SL {rupees(s.stopLoss)} · T {rupees(s.target)} · {s.primaryStrategyId}
+                </div>
+                <div style={{ fontSize: 11, color: s.eligible ? 'var(--ok)' : 'var(--warn)' }}>
+                  {s.eligible ? `✓ eligible · ${ROUTE_LABEL[s.route ?? ''] ?? ''}` : s.blockers.join(' · ')}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 760 }}>
+              <thead><tr style={{ borderBottom: '1px solid var(--line)' }}>
+                {['Stock', 'Setup', 'Quality', 'Entry / SL / Target', 'R:R', 'Lead strategy', 'Status'].map((h) => <th key={h} style={th}>{h}</th>)}
+              </tr></thead>
+              <tbody>
+                {shown.map((s) => (
+                  <tr key={`${s.instrumentKey}|${s.style}`} style={{ borderBottom: '1px solid var(--line)', background: s.eligible ? 'var(--ok-subtle, transparent)' : undefined }}>
+                    <td style={{ ...td, fontWeight: 700 }}>{s.symbol}</td>
+                    <td style={td}>
+                      <span style={{ color: sideColor(s.side), fontWeight: 700 }}>{s.side}</span>{' '}
+                      <span style={{ color: 'var(--muted)' }}>{s.style === 'SWING' ? 'Swing' : 'Intraday'}</span>
+                      <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>held {s.stableSeconds}s{s.partialBar ? ' · forming bar' : ''}</div>
+                    </td>
+                    <td style={{ ...td, fontWeight: 700, color: qualityColor(s.quality) }}>{s.quality}</td>
+                    <td style={{ ...td, fontFamily: 'ui-monospace, monospace', whiteSpace: 'nowrap' }}>
+                      {rupees(s.entry)}<div style={{ fontSize: 10.5, color: 'var(--muted)' }}>{rupees(s.stopLoss)} / {rupees(s.target)}</div>
+                    </td>
+                    <td style={{ ...td, fontFamily: 'ui-monospace, monospace' }}>{num(s.rewardRisk)}</td>
+                    <td style={td}>
+                      {s.primaryStrategyId}
+                      {(s.agreeing.length > 0 || s.conflicting.length > 0) && (
+                        <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>+{s.agreeing.length} agree · {s.conflicting.length} oppose</div>
+                      )}
+                    </td>
+                    <td style={td}>
+                      {s.eligible
+                        ? <Pill color="var(--ok)">✓ {ROUTE_LABEL[s.route ?? ''] ?? 'eligible'}</Pill>
+                        : (
+                          <ul style={{ margin: 0, paddingLeft: 14, fontSize: 11, color: 'var(--warn)', lineHeight: 1.4 }}>
+                            {s.blockers.map((b) => <li key={b}>{b}</li>)}
+                          </ul>
+                        )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
+        <Panel title="Decision log" subtitle="What autonomous mode did with each setup it acted on (latest first).">
+          {live.autoLog.length === 0 ? <Note>No autonomous decisions yet this session.</Note> : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 360, overflowY: 'auto' }}>
+              {live.autoLog.map((l) => (
+                <div key={`${l.at}-${l.symbol}-${l.style}`} style={{ borderLeft: `3px solid ${OUTCOME_COLOR[l.outcome]}`, paddingLeft: 10 }}>
+                  <div style={{ fontSize: 12, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'baseline' }}>
+                    <strong>{l.symbol}</strong>
+                    <span style={{ color: sideColor(l.side), fontWeight: 700 }}>{l.side}</span>
+                    <span style={{ color: 'var(--muted)' }}>{l.style} · {ROUTE_LABEL[l.route] ?? l.route} · Q{l.quality} · {l.strategyId}</span>
+                    <span style={{ marginLeft: 'auto', color: 'var(--muted)', fontSize: 10.5 }}>{new Date(l.at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: OUTCOME_COLOR[l.outcome], fontWeight: 600 }}>{l.outcome.replace('_', ' ')}</div>
+                  <div style={{ fontSize: 11, color: 'var(--muted)' }}>{l.detail}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Panel>
+
+        <Panel
+          title="Live watchlist"
+          subtitle={`Every stock here is streamed, analysed each cycle and eligible for "All watched" scope. ${watch ? `${watch.default.length} default + ${watch.added.length}/${watch.max} added.` : ''}`}
+        >
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              value={addSymbol} onChange={(e) => setAddSymbol(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') void addToWatch(); }}
+              placeholder="NSE symbols, e.g. TATASTEEL, BEL" style={{ ...inputStyle, flex: 1 }}
+            />
+            <button type="button" onClick={() => void addToWatch()} style={buttonStyle}>Watch</button>
+          </div>
+          <Note>Tip: add stocks straight from the Market Scanner with its “Watch live” button.</Note>
+          {watch && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {watch.default.map((s) => <Pill key={s} color="var(--muted)">{s}</Pill>)}
+              {watch.added.map((w) => (
+                <span key={w.instrumentKey} title={`${w.name} · ${w.bars} bars today`}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, padding: '2px 4px 2px 8px', borderRadius: 999, border: '1px solid var(--accent)', color: 'var(--accent-fg)', background: 'var(--accent-subtle)' }}>
+                  {w.symbol}
+                  <button type="button" aria-label={`Stop watching ${w.symbol}`} onClick={() => void removeFromWatch(w.symbol)}
+                    style={{ border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 12, padding: '0 4px' }}>×</button>
+                </span>
+              ))}
+            </div>
+          )}
+          {watch?.autoUniverse && (
+            watch.autoUniverse.enabled ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <Note kind={watch.autoUniverse.error ? 'warn' : 'muted'}>
+                  Auto-picked from {watch.autoUniverse.scanned || 'the whole'} NSE stocks
+                  {watch.autoUniverse.refreshedAt ? ` at ${new Date(watch.autoUniverse.refreshedAt).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })}` : ' — first pick at 09:20, then every 5 min'}
+                  {watch.autoUniverse.error ? ` · last refresh failed: ${watch.autoUniverse.error}` : ''}
+                </Note>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {watch.autoUniverse.picks.map((s) => <Pill key={s} color="var(--ok)">{s}</Pill>)}
+                </div>
+              </div>
+            ) : <Note>Auto-pick is off — only the stocks above are analysed.</Note>
+          )}
+        </Panel>
+      </div>
+
+      <Panel
+        title={`${rankingTab === 'INTRADAY' ? 'Intraday' : rankingTab === 'SWING' ? 'Swing' : 'F&O'} Strategy Ranking → LIVE Top ${live.auto.liveTopStrategies}`}
+        subtitle={rankingTab === 'INTRADAY'
+          ? (live.auto.liveFromPaper
+            ? `Updates continuously from both PAPER and LIVE closed trades (last 50 per strategy). Strategies rank by profit per trade after charges${live.auto.rankPriorTrades > 0 ? `, blended with the 12-month study as if it were ${live.auto.rankPriorTrades} extra trades until live + paper have depth to stand alone` : ''}; ${live.auto.liveTopUnconditional ? `the top ${live.auto.liveTopStrategies} trade LIVE with no conditions, losing ones included` : `the top ${live.auto.liveTopStrategies} qualified strategies (${live.auto.liveMinPaperTrades}+ trades, avg ≥ ${live.auto.liveMinPaperExpectancyR}R, PF ≥ 1.0) promote to LIVE`}. Intraday, swing, and F&O rank separately; a strategy that trades multiple segments can be in multiple top lists.${live.auto.liveStrongOverride ? ` A strong setup (quality ≥ ${live.auto.liveStrongMinQuality}, none against, and ${live.auto.liveStrongMinAgreeing}+ agreeing or positive profitability) also trades LIVE outside the top ${live.auto.liveTopStrategies}, ordered by combined trade score and profitability.` : ''} LIVE targets are learned from how far each strategy's trades ran (pooled: ${live.pooledTargetR != null ? `${live.pooledTargetR.toFixed(1)}R` : `${live.auto.targetR}R until 30 trades`}).`
+            : 'LIVE from ranking is off — only approved strategies trade LIVE.')
+          : rankingTab === 'SWING'
+            ? `Swing strategies ranked separately on their own PAPER and LIVE closed trades (${live.auto.segments.swing ? 'Swing segment on' : 'Swing segment off'}). No 12-month intraday study applied; thin records shrink toward break-even. Top ${live.auto.liveTopStrategies} lead Swing LIVE.`
+            : `F&O (options / futures) strategies ranked separately on closed F&O PAPER and LIVE trades (${live.auto.segments.fno ? 'LIVE F&O auto-trading on' : 'PAPER options testing active; LIVE F&O off'}). Top ${live.auto.liveTopStrategies} lead F&O LIVE when F&O auto-trading is on.`}
+      >
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+          <Chip on={rankingTab === 'INTRADAY'} onClick={() => setRankingTab('INTRADAY')}>
+            Intraday ({(live.paperRanking ?? []).length})
+          </Chip>
+          <Chip on={rankingTab === 'SWING'} onClick={() => setRankingTab('SWING')}>
+            Swing ({(live.paperRankingSwing ?? []).length})
+          </Chip>
+          <Chip on={rankingTab === 'FNO'} onClick={() => setRankingTab('FNO')}>
+            F&amp;O ({(live.paperRankingFno ?? []).length})
+          </Chip>
+        </div>
+        {rankingTab === 'INTRADAY'
+          ? <RankingTable rows={live.paperRanking ?? []} study styleLabel="intraday" live={live} />
+          : rankingTab === 'SWING'
+            ? <RankingTable rows={live.paperRankingSwing ?? []} study={false} styleLabel="swing" live={live} />
+            : <RankingTable rows={live.paperRankingFno ?? []} study={false} styleLabel="F&O" live={live} />}
+      </Panel>
+
+      <Panel
+        title="LIVE Filter Study"
+        subtitle="Aggressive PAPER takes trades LIVE's market filters would block and tags them. Comparing those trades with the rest shows whether each filter protects LIVE or only costs it trades (verdict after 20 trades on each side)."
+      >
+        {(live.filterStudy ?? []).length === 0
+          ? <Note>No closed paper trades yet.</Note>
+          : (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    <th style={th}>LIVE filter</th><th style={th}>Trades it would block</th><th style={th}>Trades it passes</th><th style={th}>Verdict</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(live.filterStudy ?? []).map((f) => {
+                    const fmt = (n: number, r: number | null) => `${n}${r !== null ? ` · ${r >= 0 ? '+' : ''}${r.toFixed(2)}R` : ''}`;
+                    return (
+                      <tr key={f.filter} style={{ borderTop: '1px solid var(--border)' }}>
+                        <td style={{ padding: '6px 10px', fontWeight: 600 }}>{FILTER_LABEL[f.filter] ?? f.filter}</td>
+                        <td style={{ padding: '6px 10px' }}>{fmt(f.blockedTrades, f.blockedExpectancyR)}</td>
+                        <td style={{ padding: '6px 10px' }}>{fmt(f.passedTrades, f.passedExpectancyR)}</td>
+                        <td style={{ padding: '6px 10px' }}>
+                          {f.verdict === 'HELPS' ? <Pill color="var(--ok)">HELPS — keep in LIVE</Pill>
+                            : f.verdict === 'HURTS' ? <Pill color="var(--warn)">HURTS — consider off</Pill>
+                              : <span style={{ color: 'var(--muted)' }}>collecting</span>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+      </Panel>
+
+      <Panel
+        title="Closed-Trade Deep Analysis"
+        subtitle="Automatic post-close inspection of execution slippage, charges as % of 1R risk, MFE capture, and target distance."
+      >
+        {(live.recentTradeAnalyses ?? []).length === 0
+          ? <Note>No closed trades analysed yet.</Note>
+          : (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    <th style={th}>Symbol</th><th style={th}>Strategy</th><th style={th}>Mode</th><th style={th}>Verdict</th>
+                    <th style={th}>Net P&L (R)</th><th style={th}>MFE / Tgt%</th><th style={th}>Fees %1R</th><th style={th}>Exit</th><th style={th}>Deep Finding</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(live.recentTradeAnalyses ?? []).map((t) => {
+                    const a = t.analysis;
+                    const color = a?.verdict === 'WIN' ? 'var(--ok)' : a?.verdict === 'SCRATCH' ? 'var(--warn)' : 'var(--danger)';
+                    return (
+                      <tr key={t.positionId} style={{ borderTop: '1px solid var(--border)' }}>
+                        <td style={{ padding: '6px 10px', fontWeight: 600 }}>{t.symbol} <span style={{ fontSize: 10, color: sideColor(t.side) }}>{t.side}</span></td>
+                        <td style={{ padding: '6px 10px' }}>{t.strategyId ?? '—'}</td>
+                        <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{t.mode}</td>
+                        <td style={{ padding: '6px 10px' }}><Pill color={color}>{a?.verdict ?? '—'}</Pill></td>
+                        <td style={{ padding: '6px 10px', color: t.netPnl >= 0 ? 'var(--ok)' : 'var(--danger)' }}>
+                          {t.netPnl >= 0 ? '+' : ''}₹{t.netPnl.toFixed(0)} ({t.rMultiple != null ? `${t.rMultiple >= 0 ? '+' : ''}${t.rMultiple.toFixed(2)}R` : '—'})
+                        </td>
+                        <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>
+                          {t.mfeR != null ? `${t.mfeR.toFixed(2)}R` : '—'}{a?.targetReachedPct != null ? ` (${a.targetReachedPct}%)` : ''}
+                        </td>
+                        <td style={{ padding: '6px 10px', color: (a?.costDragPct ?? 0) >= 25 ? 'var(--warn)' : 'var(--muted)' }}>
+                          {a ? `${a.costDragPct.toFixed(0)}%` : '—'}
+                        </td>
+                        <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{t.exitReason ?? '—'}</td>
+                        <td style={{ padding: '6px 10px', fontSize: 11, color: 'var(--muted)', maxWidth: 320 }}>{a?.diagnosis ?? '—'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+      </Panel>
+
+      <StrategyLab
+        mode={live.mode}
+        records={Object.fromEntries(live.strategies.map((st) => [st.id, st.record]))}
+        onToast={onToast}
+      />
+    </div>
+  );
+}

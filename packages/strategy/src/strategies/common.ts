@@ -2,7 +2,6 @@ import {
   type Candle, type Side, type Signal, type TradingStyle, type Paise,
   istDateKey, istMinutes, SESSION, rupeesToPaise, newSignalId,
 } from '@tradeforger/core';
-import { vwap as canonicalVwap, vwapBands as canonicalVwapBands } from '@tradeforger/indicators';
 import type { StrategyContext } from '../profile.ts';
 import { type Confluence, passedNames } from '../profile.ts';
 
@@ -74,17 +73,25 @@ export function sessionStartIndex(candles: readonly Candle[]): number {
 
 /**
  * Cumulative VWAP over one session's bars, aligned index-for-index.
- * Delegates to canonical `@tradeforger/indicators` `vwap` (IST daily-reset),
- * falling back to typical price on zero-volume synthetic bars.
+ *
+ * Computed here rather than via the indicators package's `vwap`, which resets
+ * on the UTC date: identical for the NSE cash session, but anchoring on the
+ * IST session explicitly removes any doubt about which day's volume counts.
  */
 export function sessionVwap(session: readonly Candle[]): number[] {
-  const v = canonicalVwap(session);
-  return session.map((c, i) => v[i] ?? (c.high + c.low + c.close) / 3);
+  const out: number[] = [];
+  let pv = 0, vol = 0;
+  for (const c of session) {
+    const typical = (c.high + c.low + c.close) / 3;
+    pv += typical * c.volume;
+    vol += c.volume;
+    out.push(vol === 0 ? typical : pv / vol);
+  }
+  return out;
 }
 
 /**
- * Session VWAP with volume-weighted standard deviation bands (±2σ).
- * Delegates to canonical `@tradeforger/indicators` `vwapBands`.
+ * Session VWAP with volume-weighted standard deviation bands (±1σ / ±2σ).
  */
 export function sessionVwapBands(session: readonly Candle[]): {
   readonly vwap: number[];
@@ -92,15 +99,26 @@ export function sessionVwapBands(session: readonly Candle[]): {
   readonly upper2: number[];
   readonly lower2: number[];
 } {
-  const hasVolume = session.some((c) => c.volume > 0);
-  const src = hasVolume ? session : session.map((c) => ({ ...c, volume: 1 }));
-  const b = canonicalVwapBands(src, 2);
-  return {
-    vwap: session.map((c, i) => b.vwap[i] ?? (c.high + c.low + c.close) / 3),
-    stdev: session.map((_, i) => b.stdev[i] ?? 0),
-    upper2: session.map((c, i) => b.upper[i] ?? (c.high + c.low + c.close) / 3),
-    lower2: session.map((c, i) => b.lower[i] ?? (c.high + c.low + c.close) / 3),
-  };
+  const vwapArr: number[] = [];
+  const stdevArr: number[] = [];
+  const upper2: number[] = [];
+  const lower2: number[] = [];
+  let pv = 0, p2v = 0, vol = 0;
+  for (const c of session) {
+    const typical = (c.high + c.low + c.close) / 3;
+    const w = c.volume > 0 ? c.volume : 1;
+    pv += typical * w;
+    p2v += typical * typical * w;
+    vol += w;
+    const mean = pv / vol;
+    const variance = Math.max(0, p2v / vol - mean * mean);
+    const sd = Math.sqrt(variance);
+    vwapArr.push(mean);
+    stdevArr.push(sd);
+    upper2.push(mean + 2 * sd);
+    lower2.push(mean - 2 * sd);
+  }
+  return { vwap: vwapArr, stdev: stdevArr, upper2, lower2 };
 }
 
 /** Share of `values` strictly below `x`, as 0-100 (50 on a completely flat series). */

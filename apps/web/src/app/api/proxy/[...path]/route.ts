@@ -5,30 +5,52 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 /**
- * Thin, honest pass-through proxy to the 3-engine TradeForger backend (port 4000).
+ * Thin, honest pass-through to the trading engine.
  *
- * Invariants:
- *  - Never fabricates data: offline engine returns 503 { error: 'engine_offline', offline: true }.
- *  - Only explicitly allowlisted paths are forwarded; everything else returns 404.
- *  - Zero caching (`no-store`).
+ * Invariants (this app controls real money):
+ *   - Never fabricates data. If the engine cannot be reached, the caller gets
+ *     503 {error:'engine_offline', offline:true} — never a 2xx.
+ *   - The engine's status code and JSON body are passed through unchanged,
+ *     including 4xx/5xx, so the UI can surface the real error.
+ *   - Only whitelisted subpaths are forwarded; everything else is 404.
  */
 
-const EXACT_GET = new Set(['/health', '/auth/status', '/engines/state', '/state']);
-const EXACT_POST = new Set(['/transport/retry-ws', '/transport/force-http', '/kill/live', '/kill']);
+const GET_PATHS = new Set(['/state', '/health', '/auth/status', '/fno/chain', '/analysis/live', '/auto/config', '/watchlist', '/memory/trades', '/research/strategies']);
 
-const ENGINE_GET_RE = /^\/engines\/(equity|fno|commodities)\/candles$/;
-const ENGINE_POST_RE = /^\/engines\/(equity|fno|commodities)\/(start|pause|stop|mode|settings|exit-all|positions\/exit|positions\/modify-sl)$/;
+const POST_PATHS = new Set([
+  '/auto/fno',
+  '/research/validate',
+  '/research/approve',
+  '/research/propose',
+  '/research/retire',
+  '/auto/config',
+  '/watchlist/add',
+  '/watchlist/remove',
+  '/positions/resolve',
+  '/strategy/autotrade',
+  '/strategy/target',
+  '/strategy/filters',
+  '/strategy/mode',
+  '/sizing',
+  '/scanner/analyze',
+  '/kill',
+  '/positions/exit',
+  '/fno/toggle',
+  '/fno/analyze',
+  '/mode/arm',
+  '/mode/disarm',
+  '/mode/switch',
+  '/mode/set',
+  '/halt/reset',
+]);
 
-function isAllowed(method: 'GET' | 'POST', subpath: string): boolean {
-  if (method === 'GET') {
-    return EXACT_GET.has(subpath) || ENGINE_GET_RE.test(subpath);
-  }
-  return EXACT_POST.has(subpath) || ENGINE_POST_RE.test(subpath);
-}
-
-const GET_TIMEOUT_MS = 5_000;
+const GET_TIMEOUT_MS = 3_000;
+// The kill switch cancels orders / GTTs and may flatten positions; give it room.
 const POST_TIMEOUT_MS = 10_000;
+// A HARD/NUCLEAR kill against Upstox cancels GTTs, exits and re-syncs. Timing
+// out mid-kill would report failure for a kill that is still executing.
 const KILL_TIMEOUT_MS = 30_000;
+
 const NO_STORE = { 'cache-control': 'no-store, max-age=0' };
 
 type RouteCtx = { params: Promise<{ path: string[] }> };
@@ -48,8 +70,9 @@ async function forward(
 ): Promise<NextResponse> {
   const { path } = await ctx.params;
   const subpath = '/' + path.join('/');
-  if (!isAllowed(method, subpath)) {
-    return jsonResponse({ error: 'not_found', path: subpath }, 404);
+  const allowed = method === 'GET' ? GET_PATHS : POST_PATHS;
+  if (!allowed.has(subpath)) {
+    return jsonResponse({ error: 'not_found' }, 404);
   }
 
   let engineUrl: string;
@@ -78,11 +101,10 @@ async function forward(
   }
 
   const target = `${engineUrl.replace(/\/+$/, '')}${subpath}${req.nextUrl.search}`;
-  const isKill = subpath === '/kill/live' || subpath === '/kill' || subpath.endsWith('/exit-all');
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(),
-    method === 'GET' ? GET_TIMEOUT_MS : isKill ? KILL_TIMEOUT_MS : POST_TIMEOUT_MS,
+    method === 'GET' ? GET_TIMEOUT_MS : subpath === '/kill' ? KILL_TIMEOUT_MS : POST_TIMEOUT_MS,
   );
 
   let status: number;
@@ -102,6 +124,7 @@ async function forward(
     status = res.status;
     text = await res.text();
   } catch {
+    // Connection refused, DNS failure, tunnel down, or timeout.
     return offline();
   } finally {
     clearTimeout(timer);
@@ -110,11 +133,16 @@ async function forward(
   if (status === 204 || status === 205 || status === 304) {
     return new NextResponse(null, { status, headers: NO_STORE });
   }
-  if (text.trim() === '') return jsonResponse({}, status);
+
+  if (text.trim() === '') {
+    return jsonResponse({}, status);
+  }
 
   try {
     return jsonResponse(JSON.parse(text), status);
   } catch {
+    // Non-JSON from the engine (e.g. a tunnel/proxy error page). Never let it
+    // masquerade as success.
     return jsonResponse(
       { error: 'engine_non_json_response', engineStatus: status, body: text.slice(0, 500) },
       status >= 400 ? status : 502,

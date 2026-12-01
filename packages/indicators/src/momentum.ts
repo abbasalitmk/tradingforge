@@ -132,62 +132,6 @@ export function relativeVolume(candles: readonly Candle[], period = 20): Series 
   return out;
 }
 
-export interface VwapBandsResult {
-  readonly vwap: Series;
-  readonly upper: Series;
-  readonly lower: Series;
-  readonly stdev: Series;
-}
-
-/**
- * Daily-reset session VWAP with volume-weighted standard deviation bands.
- * Resets on IST calendar day boundaries (works for both NSE 09:15 and MCX 09:00).
- */
-export function vwapBands(candles: readonly Candle[], stdDevs = 2): VwapBandsResult {
-  const vwapOut: Series = [];
-  const upper: Series = [];
-  const lower: Series = [];
-  const stdevOut: Series = [];
-  let cumPV = 0, cumP2V = 0, cumVol = 0;
-  let currentDay = '';
-
-  for (const c of candles) {
-    const day = istDateKey(new Date(c.ts));
-    if (day !== currentDay) {
-      currentDay = day;
-      cumPV = 0;
-      cumP2V = 0;
-      cumVol = 0;
-    }
-    const typical = (c.high + c.low + c.close) / 3;
-    cumPV += typical * c.volume;
-    cumP2V += typical * typical * c.volume;
-    cumVol += c.volume;
-    if (cumVol === 0) {
-      vwapOut.push(null); upper.push(null); lower.push(null); stdevOut.push(null);
-    } else {
-      const mean = cumPV / cumVol;
-      const variance = Math.max(0, cumP2V / cumVol - mean * mean);
-      const sd = Math.sqrt(variance);
-      vwapOut.push(mean);
-      stdevOut.push(sd);
-      upper.push(mean + stdDevs * sd);
-      lower.push(mean - stdDevs * sd);
-    }
-  }
-  return { vwap: vwapOut, upper, lower, stdev: stdevOut };
-}
-
-/** Trailing simple mean of bar volumes excluding the current bar. */
-export function avgVolume(candles: readonly Candle[], period = 20): number {
-  const end = candles.length - 1;
-  const start = Math.max(0, end - period);
-  if (end <= start) return 0;
-  let sum = 0;
-  for (let i = start; i < end; i++) sum += candles[i]!.volume;
-  return sum / (end - start);
-}
-
 /** On-balance volume: volume added on up-closes, subtracted on down-closes. */
 export function obv(candles: readonly Candle[]): number[] {
   const out: number[] = [];

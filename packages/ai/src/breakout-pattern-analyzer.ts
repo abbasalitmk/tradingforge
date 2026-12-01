@@ -95,12 +95,7 @@ export class BreakoutPatternAnalyzer {
       }
     }
 
-    // 4. Momentum Acceleration & Exhaustion (RSI) + Volume Expansion (RVOL)
-    const rvol = signal.indicators['rvol'];
-    if (rvol !== undefined && rvol >= 1.3) {
-      patterns.push('HIGH_RVOL_BREAKOUT');
-    }
-
+    // 4. Momentum Acceleration & Exhaustion (RSI)
     const rsi = signal.indicators['rsi'];
     if (rsi && rsi > 0) {
       if (isLong && rsi >= 55 && rsi <= 68) {

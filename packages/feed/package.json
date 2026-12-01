@@ -7,9 +7,9 @@
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
     "@tradeforger/core": "*",
+    "@tradeforger/upstox": "*",
     "protobufjs": "^7.4.0",
-    "ws": "^8.18.0",
-    "zod": "^3.25.76"
+    "ws": "^8.18.0"
   },
   "devDependencies": { "@types/ws": "^8.5.13" }
 }

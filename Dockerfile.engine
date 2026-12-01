@@ -10,8 +10,6 @@ COPY .npmrc ./
 COPY apps/web/package*.json ./apps/web/
 COPY apps/engine/package*.json ./apps/engine/
 COPY packages/ ./packages/
-COPY core/ ./core/
-COPY engines/ ./engines/
 
 RUN npm install --legacy-peer-deps --production=false
 

@@ -34,10 +34,10 @@ export class AiReviewer {
 
   constructor(opts: AiReviewerOptions = {}) {
     const clock = opts.clock ?? SystemClock;
+    this.quantModel = new FreeRealtimeAnalyzer({ clock });
+    this.patternModel = new BreakoutPatternAnalyzer({ clock });
+    this.mlModel = new MlExpectancyAnalyzer({ clock });
     this.consensusEngine = new AiConsensusEngine({ clock });
-    this.quantModel = this.consensusEngine.quantModel;
-    this.patternModel = this.consensusEngine.patternModel;
-    this.mlModel = this.consensusEngine.mlModel;
 
     this.geminiConfirmer = opts.geminiConfig ? new Confirmer(opts.geminiConfig) : null;
     this.grokConfirmer = opts.grokConfig ? new Confirmer(opts.grokConfig) : null;

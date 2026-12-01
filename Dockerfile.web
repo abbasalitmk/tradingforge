@@ -23,10 +23,6 @@ COPY packages/execution/package*.json ./packages/execution/
 COPY packages/ai/package*.json ./packages/ai/
 COPY packages/fno/package*.json ./packages/fno/
 COPY packages/backtest/package*.json ./packages/backtest/
-COPY core/package*.json ./core/
-COPY engines/equity/package*.json ./engines/equity/
-COPY engines/fno/package*.json ./engines/fno/
-COPY engines/commodities/package*.json ./engines/commodities/
 
 RUN npm install --legacy-peer-deps
 
