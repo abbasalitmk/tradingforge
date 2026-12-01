@@ -1645,12 +1645,14 @@ async function loadCandles(key: string): Promise<void> {
     client.historicalCandles(key, 'days', 1, today, yearAgo),
   ]);
   if (hist.ok) historyCache.set(key, hist.value);
+  else console.warn(`[candles] ${key} history failed: ${hist.error.message}`);
   if (intra.ok) {
     intradayCandlesCache.set(key, intra.value);
     const last = intra.value[intra.value.length - 1];
     if (last && !lastLtp.has(key)) lastLtp.set(key, last.close);
   }
   if (daily.ok && daily.value.length > 0) dailyCandlesCache.set(key, daily.value);
+  else if (!daily.ok) console.warn(`[candles] ${key} daily failed: ${daily.error.message}`);
 }
 
 /** Strip candle-heavy signal objects for the dashboard. */
@@ -1806,7 +1808,8 @@ function startLoops(): void {
   // the warmup history.
   setInterval(() => {
     const mins = istMinutes(clock.now());
-    if (warmupDay === istDateKey(clock.now()) || mins < SESSION.OPEN - 10 || mins > SESSION.CLOSE) return;
+    const needsNifty = (historyCache.get(MARKET_KEY)?.length ?? 0) === 0;
+    if ((warmupDay === istDateKey(clock.now()) && !needsNifty) || mins < SESSION.OPEN - 10 || mins > SESSION.CLOSE) return;
     void seedWarmupCandles().catch((e) => console.error('[warmup] daily reseed', e));
   }, 60_000);
 
@@ -1851,7 +1854,6 @@ let warmupDay = '';
 
 async function seedWarmupCandles(): Promise<void> {
   console.log('[warmup] fetching prior sessions, today and daily bars from Upstox REST...');
-  warmupDay = istDateKey(clock.now());
   const keys = [...new Set([
     MARKET_KEY, ...watchlist.keys(), ...fnoDesk.feedKeys(),
     ...(state.focus ? [state.focus.instrumentKey] : []),
@@ -1872,6 +1874,7 @@ async function seedWarmupCandles(): Promise<void> {
       stock.close = last.close;
     }
   }
+  if ((historyCache.get(MARKET_KEY)?.length ?? 0) > 0) warmupDay = istDateKey(clock.now());
   console.log(`[warmup] ${keys.length} instruments: history ${historyCache.size}, today ${intradayCandlesCache.size}, daily ${dailyCandlesCache.size}`);
 }
 
