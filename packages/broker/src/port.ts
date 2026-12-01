@@ -26,6 +26,8 @@ export interface BracketOrder {
   readonly trailingGap?: Paise;
   /** -1 auto, 0 none, 1-25 percent. Caps slippage on the market exit leg. */
   readonly marketProtection?: number;
+  /** Contract tick size in paise (defaults to 5 = ₹0.05 for NSE; e.g. 100 for MCX Gold/Crude, 10 for NatGas). */
+  readonly tickSizePaise?: number;
 }
 
 export interface BracketAck {
@@ -40,6 +42,8 @@ export interface ExitRequest {
   readonly side: Side;
   readonly quantity: number;
   readonly product: Product;
+  /** Automatically slice above exchange freeze quantity (enabled by default for NFO/MCX). */
+  readonly slice?: boolean;
 }
 
 export type ExitLeg = 'TARGET' | 'STOPLOSS' | 'MANUAL';

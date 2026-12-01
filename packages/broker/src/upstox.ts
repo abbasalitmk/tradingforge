@@ -52,6 +52,8 @@ export interface UpstoxBrokerOptions {
    * must stop the very next order, not the next engine restart.
    */
   readonly modeGate: () => Mode;
+  /** Segment scope for isolated exitAllPositions (NSE_EQ | NSE_FO | MCX_FO). */
+  readonly segment?: 'NSE_EQ' | 'NSE_FO' | 'MCX_FO';
   /** Records the exact payload an order write would have sent while not LIVE. */
   readonly onDryRun?: (kind: string, payload: unknown) => void;
 }
@@ -90,6 +92,7 @@ export class UpstoxBroker implements BrokerPort {
   private readonly client: UpstoxClient;
   private readonly clock: Clock;
   private readonly modeGate: () => Mode;
+  private readonly segment: 'NSE_EQ' | 'NSE_FO' | 'MCX_FO' | undefined;
   private readonly onDryRun: ((kind: string, payload: unknown) => void) | undefined;
   private readonly listeners: BrokerListener[] = [];
   private readonly tracked = new Map<string, Tracked>();
@@ -99,6 +102,7 @@ export class UpstoxBroker implements BrokerPort {
     this.client = opts.client;
     this.clock = opts.clock;
     this.modeGate = opts.modeGate;
+    this.segment = opts.segment;
     this.onDryRun = opts.onDryRun;
   }
 
@@ -174,9 +178,10 @@ export class UpstoxBroker implements BrokerPort {
 
   /** Entry + target + stop as one GTT MULTIPLE. The ENTRY leg is mandatory. */
   async placeBracketOrder(o: BracketOrder): Promise<Result<BracketAck, BrokerError>> {
-    // Upstox strictly rejects GTT legs not rounded to the 0.05 NSE tick size.
+    // Round to contract tick size (default ₹0.05 = 5 paise for NSE; ₹1.00 = 100 paise for MCX Gold/Crude, ₹0.10 = 10 paise for NatGas).
+    const tickPaise = o.tickSizePaise && o.tickSizePaise > 0 ? o.tickSizePaise : 5;
     const toTick = (paiseVal: number): number => {
-      const roundedPaise = Math.round(paiseVal / 5) * 5;
+      const roundedPaise = Math.round(paiseVal / tickPaise) * tickPaise;
       return paiseToRupees(roundedPaise as Paise);
     };
 
@@ -254,11 +259,12 @@ export class UpstoxBroker implements BrokerPort {
     if (!t || !t.entryDone || t.exitDone) {
       return err(new BrokerError('REJECTED', `no open live position ${req.positionId} to exit`));
     }
+    const isDerivative = req.instrumentKey.startsWith('NSE_FO|') || req.instrumentKey.startsWith('MCX_FO|');
     const r = await this.sendOrder({
       quantity: req.quantity, product: req.product, validity: 'DAY', price: 0,
       tag: `x-${req.positionId}`.slice(0, 20), instrument_token: req.instrumentKey,
       order_type: 'MARKET', transaction_type: req.side, disclosed_quantity: 0,
-      trigger_price: 0, is_amo: false, slice: false, market_protection: MARKET_PROTECTION,
+      trigger_price: 0, is_amo: false, slice: req.slice ?? isDerivative, market_protection: MARKET_PROTECTION,
     });
     if (r.ok) t.manualExitOrderId = r.value.brokerOrderId;
     return r;
@@ -427,7 +433,7 @@ export class UpstoxBroker implements BrokerPort {
     }
     // Sync before exitAllPositions so already-triggered GTT legs settle instead of doubling up.
     await this.sync();
-    const res = await this.client.exitAllPositions();
+    const res = await this.client.exitAllPositions(this.segment ? { segment: this.segment } : undefined);
     if (!res.ok) {
       return err(new BrokerError('REJECTED', res.error.message, res.error.body));
     }

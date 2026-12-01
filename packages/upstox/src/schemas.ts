@@ -187,3 +187,81 @@ export const fullQuoteResponse = envelope(z.record(z.string(), fullQuote));
 /** The envelope alone, so each instrument can be validated on its own. */
 export const quoteEnvelope = envelope(z.record(z.string(), z.unknown()));
 export type FullQuote = z.infer<typeof fullQuote>;
+
+/** GET /v3/market-quote/ohlc — up to 500 instruments per call. */
+export const ohlcQuote = z.object({
+  instrument_token: z.string(),
+  last_price: z.number(),
+  live_ohlc: z.object({
+    open: z.number(), high: z.number(), low: z.number(), close: z.number(),
+    volume: z.number().optional(), ts: z.number().optional(),
+  }).partial().nullable().optional(),
+  prev_ohlc: z.object({
+    open: z.number(), high: z.number(), low: z.number(), close: z.number(),
+    volume: z.number().optional(), ts: z.number().optional(),
+  }).partial().nullable().optional(),
+}).passthrough();
+export const ohlcResponse = envelope(z.record(z.string(), ohlcQuote));
+export type OhlcQuote = z.infer<typeof ohlcQuote>;
+
+/** GET /v3/market-quote/option-greek — up to 50 instruments per call. */
+export const optionGreekQuote = z.object({
+  instrument_token: z.string(),
+  last_price: z.number(),
+  cp: z.number().nullable().optional(),
+  iv: z.number().nullable().optional(),
+  oi: z.number().nullable().optional(),
+  delta: z.number().nullable().optional(),
+  gamma: z.number().nullable().optional(),
+  theta: z.number().nullable().optional(),
+  vega: z.number().nullable().optional(),
+  volume: z.number().nullable().optional(),
+}).passthrough();
+export const optionGreekResponse = envelope(z.record(z.string(), optionGreekQuote));
+export type OptionGreekQuote = z.infer<typeof optionGreekQuote>;
+
+/** GET /v2/market/status/{exchange} */
+export const marketStatusResponse = envelope(z.object({
+  exchange: z.string(),
+  status: z.string(),
+  last_updated: z.number().optional(),
+}).passthrough());
+export type MarketStatusInfo = z.infer<typeof marketStatusResponse>['data'];
+
+/** GET /v2/market/timings/{date} */
+export const marketTimingEntry = z.object({
+  exchange: z.string(),
+  start_time: z.number(),
+  end_time: z.number(),
+}).passthrough();
+export const marketTimingsResponse = envelope(z.array(marketTimingEntry));
+export type MarketTimingEntry = z.infer<typeof marketTimingEntry>;
+
+/** GET /v2/market/holidays */
+export const marketHolidayEntry = z.object({
+  date: z.string(),
+  description: z.string().optional(),
+  holiday_type: z.string().optional(),
+  closed_exchanges: z.array(z.string()).optional(),
+  open_exchanges: z.array(z.object({
+    exchange: z.string(),
+    start_time: z.number(),
+    end_time: z.number(),
+  }).passthrough()).optional(),
+}).passthrough();
+export const marketHolidaysResponse = envelope(z.array(marketHolidayEntry));
+export type MarketHolidayEntry = z.infer<typeof marketHolidayEntry>;
+
+/** GET /v2/user/get-funds-and-margin?segment=COM */
+export const commodityFundsResponse = envelope(z.object({
+  commodity: z.object({
+    used_margin: z.number().optional(),
+    payin_amount: z.number().optional(),
+    span_margin: z.number().optional(),
+    adhoc_margin: z.number().optional(),
+    notional_cash: z.number().optional(),
+    available_margin: z.number().optional(),
+    exposure_margin: z.number().optional(),
+  }).passthrough().optional(),
+}).passthrough());
+export type CommodityFundsData = NonNullable<z.infer<typeof commodityFundsResponse>['data']['commodity']>;

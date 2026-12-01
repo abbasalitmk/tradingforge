@@ -5,7 +5,9 @@
   "type": "module",
   "workspaces": [
     "apps/*",
-    "packages/*"
+    "packages/*",
+    "core",
+    "engines/*"
   ],
   "engines": {
     "node": ">=22"

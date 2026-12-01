@@ -18,6 +18,147 @@
  *  - GST: 18% on (Brokerage + Exchange Txn + SEBI Fee)
  */
 
+export type ChargeSegment =
+  | 'EQ_INTRADAY'
+  | 'EQ_DELIVERY'
+  | 'NFO_FUTURES'
+  | 'NFO_OPTIONS'
+  | 'MCX_FUTURES'
+  | 'MCX_OPTIONS';
+
+export interface SegmentChargesInput {
+  readonly segment: ChargeSegment;
+  readonly entryPrice: number;
+  readonly exitPrice: number;
+  /** Quantity in shares/units (for NSE/NFO) or number of lots (for MCX when qtyMultiplier > 1). */
+  readonly quantity: number;
+  /** Contract multiplier per unit/lot (default 1; e.g. GOLDM=10, SILVERM=5, CRUDEOILM=10, NATGASMINI=250). */
+  readonly qtyMultiplier?: number;
+  readonly side?: 'BUY' | 'SELL';
+  /** Flat brokerage per executed order in rupees (overrides segment default when provided). */
+  readonly flatBrokerage?: number;
+  /** MCX agricultural commodities are exempt from CTT (0%). Default false (non-agri). */
+  readonly isAgri?: boolean;
+}
+
+export interface SegmentChargesBreakdown {
+  readonly segment: ChargeSegment;
+  readonly side: 'BUY' | 'SELL';
+  readonly buyValue: number;
+  readonly sellValue: number;
+  readonly turnover: number;
+  readonly grossPnl: number;
+  readonly brokerage: number;
+  /** STT (NSE/NFO) or CTT (MCX). */
+  readonly sttOrCtt: number;
+  readonly exchangeTxn: number;
+  readonly sebiFee: number;
+  readonly stampDuty: number;
+  readonly gst: number;
+  readonly totalCharges: number;
+  readonly netPnl: number;
+  readonly chargesPctOfTurnover: number;
+}
+
+/**
+ * Unified Indian Exchange Statutory Charges & Taxes Calculator.
+ * Covers NSE Equity (MIS/CNC), NFO (Futures/Options per Finance Act 2026),
+ * and MCX Commodities (Non-Agri/Agri Futures & Options with CTT and exact qtyMultiplier).
+ */
+export function computeSegmentCharges(input: SegmentChargesInput): SegmentChargesBreakdown {
+  const side = input.side ?? 'BUY';
+  const mult = input.qtyMultiplier ?? 1;
+  const units = Math.max(0, input.quantity) * Math.max(0, mult);
+  const buyPrice = side === 'BUY' ? input.entryPrice : input.exitPrice;
+  const sellPrice = side === 'BUY' ? input.exitPrice : input.entryPrice;
+
+  const buyValue = round2(buyPrice * units);
+  const sellValue = round2(sellPrice * units);
+  const turnover = round2(buyValue + sellValue);
+  const direction = side === 'BUY' ? 1 : -1;
+  const grossPnl = round2((input.exitPrice - input.entryPrice) * direction * units);
+
+  const legBrok = (val: number, pctCap: number | null, flat: number): number => {
+    if (val <= 0) return 0;
+    if (input.flatBrokerage !== undefined) return input.flatBrokerage;
+    return pctCap === null ? flat : Math.min(flat, round2(val * pctCap));
+  };
+
+  let brokerage = 0;
+  let sttOrCtt = 0;
+  let exchangeTxn = 0;
+  let sebiFee = 0;
+  let stampDuty = 0;
+
+  switch (input.segment) {
+    case 'EQ_INTRADAY':
+      brokerage = round2(legBrok(buyValue, 0.0006, 20) + legBrok(sellValue, 0.0006, 20));
+      sttOrCtt = round2(sellValue * 0.00025);
+      exchangeTxn = round2(turnover * 0.0000307);
+      sebiFee = round2(turnover * 0.000001);
+      stampDuty = round2(buyValue * 0.00003);
+      break;
+    case 'EQ_DELIVERY':
+      brokerage = round2(legBrok(buyValue, 0.0006, 20) + legBrok(sellValue, 0.0006, 20));
+      sttOrCtt = round2(buyValue * 0.001 + sellValue * 0.001);
+      exchangeTxn = round2(turnover * 0.0000307);
+      sebiFee = round2(turnover * 0.000001);
+      stampDuty = round2(buyValue * 0.00015);
+      break;
+    case 'NFO_FUTURES':
+      brokerage = round2(legBrok(buyValue, null, 20) + legBrok(sellValue, null, 20));
+      sttOrCtt = round2(sellValue * 0.0005);
+      exchangeTxn = round2(turnover * 0.0000173);
+      sebiFee = round2(turnover * 0.000001);
+      stampDuty = round2(buyValue * 0.00002);
+      break;
+    case 'NFO_OPTIONS':
+      brokerage = round2(legBrok(buyValue, null, 20) + legBrok(sellValue, null, 20));
+      sttOrCtt = round2(sellValue * 0.0015);
+      exchangeTxn = round2(turnover * 0.0003503);
+      sebiFee = round2(turnover * 0.000001);
+      stampDuty = round2(buyValue * 0.00003);
+      break;
+    case 'MCX_FUTURES':
+      brokerage = round2(legBrok(buyValue, 0.0005, 20) + legBrok(sellValue, 0.0005, 20));
+      sttOrCtt = input.isAgri ? 0 : round2(sellValue * 0.0001); // 0.01% CTT on non-agri futures sell
+      exchangeTxn = round2(turnover * 0.000021);
+      sebiFee = round2(turnover * (input.isAgri ? 0.00000005 : 0.000001));
+      stampDuty = round2(buyValue * 0.00002);
+      break;
+    case 'MCX_OPTIONS':
+      brokerage = round2(legBrok(buyValue, null, 20) + legBrok(sellValue, null, 20));
+      sttOrCtt = round2(sellValue * 0.0005); // 0.05% CTT on options sell premium
+      exchangeTxn = round2(turnover * 0.000418);
+      sebiFee = round2(turnover * 0.000001);
+      stampDuty = round2(buyValue * 0.00003);
+      break;
+  }
+
+  const gst = round2(0.18 * (brokerage + exchangeTxn + sebiFee));
+  const totalCharges = round2(brokerage + sttOrCtt + exchangeTxn + sebiFee + stampDuty + gst);
+  const netPnl = round2(grossPnl - totalCharges);
+  const chargesPctOfTurnover = turnover > 0 ? round2((totalCharges / turnover) * 100) : 0;
+
+  return {
+    segment: input.segment,
+    side,
+    buyValue,
+    sellValue,
+    turnover,
+    grossPnl,
+    brokerage,
+    sttOrCtt,
+    exchangeTxn,
+    sebiFee,
+    stampDuty,
+    gst,
+    totalCharges,
+    netPnl,
+    chargesPctOfTurnover,
+  };
+}
+
 export interface TradeChargesBreakdown {
   readonly segment: 'INTRADAY' | 'SWING';
   readonly buyPrice: number;

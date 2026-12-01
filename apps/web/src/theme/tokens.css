@@ -1,0 +1,52 @@
+/* TradeForger Minimal Institutional Design System Tokens
+ * Dark-first calm palette (Linear + TradingView + Zerodha Kite style).
+ * Zero heavy shadows, zero gradients, zero neon clutter.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Core Surfaces */
+  --bg-canvas: #0B0F14;
+  --bg-surface: #11161D;
+  --bg-elevated: #161C24;
+  --bg-hover: #1A222D;
+
+  /* Hairline Borders */
+  --border-hairline: #1F2937;
+  --border-strong: #374151;
+
+  /* Text Hierarchy */
+  --text-primary: #F3F4F6;
+  --text-secondary: #9CA3AF;
+  --text-muted: #6B7280;
+
+  /* Unambiguous Semantic Signals */
+  --signal-buy: #10B981;
+  --signal-buy-bg: rgba(16, 185, 129, 0.12);
+  --signal-buy-border: rgba(16, 185, 129, 0.32);
+
+  --signal-sell: #EF4444;
+  --signal-sell-bg: rgba(239, 68, 68, 0.12);
+  --signal-sell-border: rgba(239, 68, 68, 0.35);
+
+  --mode-paper: #F59E0B;
+  --mode-paper-bg: rgba(245, 158, 11, 0.12);
+  --mode-paper-border: rgba(245, 158, 11, 0.32);
+
+  --mode-live: #10B981;
+  --mode-live-ring: #EF4444;
+  --mode-live-bg: rgba(16, 185, 129, 0.14);
+
+  --accent-neutral: #60A5FA;
+
+  /* Typography */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+
+  /* Radii & Spacing */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --topbar-height: 56px;
+}

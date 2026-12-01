@@ -2,8 +2,15 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
-    include: ['packages/**/*.test.ts', 'apps/**/*.test.ts'],
+    include: [
+      'packages/**/*.test.ts',
+      'core/**/*.test.ts',
+      'engines/**/*.test.ts',
+      'apps/**/*.test.ts',
+      'tests/**/*.test.ts',
+    ],
     environment: 'node',
+    testTimeout: 15_000,
   },
   resolve: {
     alias: {
@@ -21,6 +28,10 @@ export default defineConfig({
       '@tradeforger/safety': new URL('./packages/safety/src/index.ts', import.meta.url).pathname,
       '@tradeforger/backtest': new URL('./packages/backtest/src/index.ts', import.meta.url).pathname,
       '@tradeforger/fno': new URL('./packages/fno/src/index.ts', import.meta.url).pathname,
+      '@tradeforger/platform': new URL('./core/src/index.ts', import.meta.url).pathname,
+      '@tradeforger/engine-equity': new URL('./engines/equity/src/index.ts', import.meta.url).pathname,
+      '@tradeforger/engine-fno': new URL('./engines/fno/src/index.ts', import.meta.url).pathname,
+      '@tradeforger/engine-commodities': new URL('./engines/commodities/src/index.ts', import.meta.url).pathname,
     },
   },
 });

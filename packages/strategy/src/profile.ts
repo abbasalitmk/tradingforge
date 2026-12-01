@@ -1,5 +1,7 @@
 import type { Candle, Signal, TradingStyle, Clock } from '@tradeforger/core';
 
+export type AutoTradingStrategyMode = 'INTRADAY' | 'SWING' | 'BOTH';
+
 export interface StrategyContext {
   readonly instrumentKey: string;
   readonly symbol: string;

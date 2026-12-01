@@ -4,17 +4,6 @@ const config: NextConfig = {
   output: 'standalone',
   reactStrictMode: true,
   poweredByHeader: false,
-  // Workspace packages ship TypeScript source; the market routes import them.
-  transpilePackages: [
-    '@tradeforger/core',
-    '@tradeforger/indicators',
-    '@tradeforger/strategy',
-    '@tradeforger/fno',
-    '@tradeforger/upstox',
-    '@tradeforger/ai',
-    '@tradeforger/backtest',
-    '@tradeforger/data',
-  ],
   async headers() {
     return [
       {

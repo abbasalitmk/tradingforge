@@ -20,16 +20,13 @@ HOSTINGER_VPS_HOST="${HOSTINGER_VPS_HOST:-${1:-}}"
 HOSTINGER_VPS_USER="${HOSTINGER_VPS_USER:-root}"
 HOSTINGER_DOMAIN="${HOSTINGER_DOMAIN:-${HOSTINGER_VPS_HOST:-localhost}}"
 
-# 1b. Never restart the engine mid-session. A deploy recreates the engine:
-# LIVE comes back disarmed, open positions are re-adopted, and on 26 Nov five
-# market-hours deploys left the engine re-arming instead of trading.
+# 1b. Never restart the engine during active NSE or MCX trading hours unless forced.
 IST_DOW=$(TZ=Asia/Kolkata date +%u)
 IST_HHMM=$(TZ=Asia/Kolkata date +%H%M)
-# 10# forces base 10: bash reads "0930" as an (invalid) octal number.
-if (( IST_DOW <= 5 && 10#$IST_HHMM >= 900 && 10#$IST_HHMM <= 1535 )) && [[ "${FORCE_DEPLOY:-}" != "1" ]]; then
+if (( IST_DOW <= 5 && ((10#$IST_HHMM >= 900 && 10#$IST_HHMM <= 1535) || (10#$IST_HHMM >= 1715 && 10#$IST_HHMM <= 2340)) )) && [[ "${FORCE_DEPLOY:-}" != "1" ]]; then
   echo ""
-  echo "✗ NSE market hours (IST $(TZ=Asia/Kolkata date +%H:%M)) — a deploy would restart the trading engine mid-session."
-  echo "  Deploy after 15:35 IST, or set FORCE_DEPLOY=1 if it cannot wait."
+  echo "✗ Active NSE/MCX trading window (IST $(TZ=Asia/Kolkata date +%H:%M)) — a deploy would restart running engines mid-session."
+  echo "  Deploy outside market windows (15:35–17:15 IST or after 23:40 IST), or set FORCE_DEPLOY=1 if intentional."
   exit 1
 fi
 

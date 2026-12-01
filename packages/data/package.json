@@ -7,7 +7,6 @@
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
     "@tradeforger/core": "*",
-    "@tradeforger/db": "*",
     "@tradeforger/upstox": "*"
   }
 }
