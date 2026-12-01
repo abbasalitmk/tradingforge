@@ -4,7 +4,7 @@ import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
-import { visibleCandles, clampStop, riskGeometry, buildSignal, closeLocation, fmt } from './common.ts';
+import { dailyVisibleCandles, clampStop, riskGeometry, buildSignal, closeLocation, fmt } from './common.ts';
 
 export interface DonchianBreakoutParams {
   readonly channelPeriod: number;
@@ -31,7 +31,7 @@ export const DEFAULT_DONCHIAN_BREAKOUT: DonchianBreakoutParams = {
   adxRisingBars: 3,
   trendPeriod: 50,
   atrPeriod: 14,
-  minStopAtr: 0.5,
+  minStopAtr: 1.25,
   stopAtrMultiple: 2,
   targetRR: 2.5,
   allowShort: 0,
@@ -64,7 +64,7 @@ export class DonchianBreakoutProfile implements StrategyProfile {
 
   evaluate(ctx: StrategyContext): Signal | null {
     const p = this.p;
-    const candles = visibleCandles(ctx.candles, ctx.clock.ms());
+    const candles = dailyVisibleCandles(ctx.candles, ctx.clock.ms());
     const n = candles.length;
     if (n < this.warmupBars) return null;
 
@@ -103,37 +103,33 @@ export class DonchianBreakoutProfile implements StrategyProfile {
     const tNow = trend[n - 1] ?? null;
     const tThen = trend[n - 6] ?? null;
     const level = long ? ch.high : ch.low;
+    // Hard extension cap: refuse chasing +1.5 ATR earnings gaps past the breakout level.
+    if ((price - level) * dir > 1.5 * atrNow) return null;
 
     const checks: Confluence[] = [
-      {
-        name: 'breakout', passed: true, weight: 3,
-        detail: `Close beyond ${p.channelPeriod}-day ${long ? 'high' : 'low'} ₹${level.toFixed(2)}`,
-      },
-      {
-        name: 'volume', passed: true, weight: 3,
-        detail: `Volume ${volRatio.toFixed(2)}x the ${p.volumePeriod}-day average`,
-      },
       {
         name: 'adx', passed: adxNow !== null && adxNow >= p.minAdx, weight: 2,
         detail: `ADX ${fmt(adxNow, 1)} ≥ ${p.minAdx}`,
       },
       {
-        name: 'adxRising', passed: adxNow !== null && adxThen !== null && adxNow > adxThen, weight: 1,
+        name: 'adxRising', passed: adxNow !== null && adxThen !== null && adxNow > adxThen, weight: 2,
         detail: 'ADX rising',
       },
       {
         name: 'trend', passed: tNow !== null && tThen !== null && (price - tNow) * dir > 0 && (tNow - tThen) * dir > 0,
-        weight: 2,
+        weight: 3,
         detail: `With the EMA${p.trendPeriod} trend`,
       },
       {
-        name: 'strongClose', passed: closeLocation(last, side) >= 0.75, weight: 1,
+        name: 'volumeSurge', passed: volRatio >= Math.max(p.minVolumeRatio * 1.15, 1.5), weight: 2,
+        detail: `Volume ${volRatio.toFixed(2)}x the ${p.volumePeriod}-day average`,
+      },
+      {
+        name: 'strongClose', passed: closeLocation(last, side) >= 0.7, weight: 2,
         detail: `Closed near the day's ${long ? 'high' : 'low'}`,
       },
       {
-        // More than an ATR past the level and the "breakout" is already a
-        // trend day you are late to; the stop is far, the R:R thin.
-        name: 'notExtended', passed: (price - level) * dir <= atrNow, weight: 1,
+        name: 'notExtended', passed: (price - level) * dir <= atrNow, weight: 2,
         detail: 'Within 1 ATR of the breakout level',
       },
     ];

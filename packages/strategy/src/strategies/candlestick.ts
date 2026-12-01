@@ -4,7 +4,7 @@ import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
-import { visibleCandles, clampStop, riskGeometry, buildSignal, fmt } from './common.ts';
+import { dailyVisibleCandles, clampStop, riskGeometry, buildSignal, fmt } from './common.ts';
 
 export interface CandlestickParams {
   /** Body ≤ this share of the range reads as a doji / indecision. */
@@ -32,7 +32,7 @@ export const DEFAULT_CANDLESTICK: CandlestickParams = {
   pullbackPeriod: 20,
   volumePeriod: 20,
   atrPeriod: 14,
-  minStopAtr: 0.5,
+  minStopAtr: 1.0,
   stopAtrMultiple: 2,
   targetRR: 2,
   allowShort: 0,
@@ -73,17 +73,17 @@ export function detectPatterns(
     if (rising && upper(x) >= p.shadowRatio * body(x) && lower(x) <= body(x)) bearish.push('Shooting star');
   }
 
-  // Two candles
-  if (bear(b) && bull(x) && real(x) && x.close >= b.open && x.open <= b.close && body(x) > body(b)) bullish.push('Bullish engulfing');
-  if (bull(b) && bear(x) && real(x) && x.close <= b.open && x.open >= b.close && body(x) > body(b)) bearish.push('Bearish engulfing');
-  if (bear(b) && bull(x) && x.open >= b.close && x.close <= b.open && body(x) < body(b) * 0.6) bullish.push('Bullish harami');
-  if (bull(b) && bear(x) && x.open <= b.close && x.close >= b.open && body(x) < body(b) * 0.6) bearish.push('Bearish harami');
-  if (bear(b) && real(b) && bull(x) && x.open <= b.close && x.close > mid(b) && x.close < b.open) bullish.push('Piercing line');
-  if (bull(b) && real(b) && bear(x) && x.open >= b.close && x.close < mid(b) && x.close > b.open) bearish.push('Dark cloud cover');
+  // Two candles — require directional swing context (`falling` / `rising`) and real body sizes.
+  if (falling && bear(b) && bull(x) && real(x) && real(b) && x.close >= b.open && x.open <= b.close && body(x) > body(b)) bullish.push('Bullish engulfing');
+  if (rising && bull(b) && bear(x) && real(x) && real(b) && x.close <= b.open && x.open >= b.close && body(x) > body(b)) bearish.push('Bearish engulfing');
+  if (falling && bear(b) && real(b) && bull(x) && x.open >= b.close && x.close <= b.open && body(x) < body(b) * 0.6) bullish.push('Bullish harami');
+  if (rising && bull(b) && real(b) && bear(x) && x.open <= b.close && x.close >= b.open && body(x) < body(b) * 0.6) bearish.push('Bearish harami');
+  if (falling && bear(b) && real(b) && bull(x) && real(x) && x.open <= b.close && x.close > mid(b) && x.close < b.open) bullish.push('Piercing line');
+  if (rising && bull(b) && real(b) && bear(x) && real(x) && x.open >= b.close && x.close < mid(b) && x.close > b.open) bearish.push('Dark cloud cover');
 
   // Three candles
-  if (bear(a) && small(b) && bull(x) && x.close > mid(a)) bullish.push('Morning star');
-  if (bull(a) && small(b) && bear(x) && x.close < mid(a)) bearish.push('Evening star');
+  if (falling && bear(a) && real(a) && small(b) && bull(x) && real(x) && x.close > mid(a)) bullish.push('Morning star');
+  if (rising && bull(a) && real(a) && small(b) && bear(x) && real(x) && x.close < mid(a)) bearish.push('Evening star');
   if (bull(a) && bull(b) && bull(x) && real(a) && real(b) && real(x) && b.close > a.close && x.close > b.close && b.open >= a.open && x.open >= b.open) {
     bullish.push('Three white soldiers');
   }
@@ -115,7 +115,7 @@ export class CandlestickProfile implements StrategyProfile {
 
   evaluate(ctx: StrategyContext): Signal | null {
     const p = this.p;
-    const candles = visibleCandles(ctx.candles, ctx.clock.ms());
+    const candles = dailyVisibleCandles(ctx.candles, ctx.clock.ms());
     const n = candles.length;
     if (n < this.warmupBars) return null;
 

@@ -45,6 +45,9 @@ interface Swing {
  * Swing highs and lows that were already confirmed before the last bar: a
  * swing needs `len` bars after it, and the bar that breaks it must not be one
  * of them, or the break would be confirming its own level.
+ *
+ * Uses strict `>` on the left and `>=` on the right so equal-high double tops
+ * (or double bottoms) still register cleanly instead of erasing each other.
  */
 function confirmedSwings(c: readonly Candle[], len: number): { highs: Swing[]; lows: Swing[] } {
   const highs: Swing[] = [], lows: Swing[] = [];
@@ -52,8 +55,8 @@ function confirmedSwings(c: readonly Candle[], len: number): { highs: Swing[]; l
     let isHigh = true, isLow = true;
     for (let k = j - len; k <= j + len && (isHigh || isLow); k++) {
       if (k === j) continue;
-      if (c[k]!.high >= c[j]!.high) isHigh = false;
-      if (c[k]!.low <= c[j]!.low) isLow = false;
+      if (k < j ? c[k]!.high > c[j]!.high : c[k]!.high >= c[j]!.high) isHigh = false;
+      if (k < j ? c[k]!.low < c[j]!.low : c[k]!.low <= c[j]!.low) isLow = false;
     }
     if (isHigh) highs.push({ index: j, price: c[j]!.high });
     if (isLow) lows.push({ index: j, price: c[j]!.low });
@@ -61,12 +64,15 @@ function confirmedSwings(c: readonly Candle[], len: number): { highs: Swing[]; l
   return { highs, lows };
 }
 
-/** Most recent three-bar imbalance in the last `lookback` bars, if any. */
-function recentFvg(c: readonly Candle[], lookback: number, side: Side): { low: number; high: number } | null {
-  for (let k = c.length - 1; k >= Math.max(2, c.length - lookback); k--) {
+/** Most recent meaningful intraday three-bar imbalance (>= minGap) in the last `lookback` bars. */
+function recentFvg(
+  c: readonly Candle[], sessionStart: number, lookback: number, side: Side, minGap: number,
+): { low: number; high: number } | null {
+  const floor = Math.max(sessionStart + 2, c.length - lookback);
+  for (let k = c.length - 1; k >= floor; k--) {
     const a = c[k - 2]!, b = c[k]!;
-    if (side === 'BUY' && b.low > a.high) return { low: a.high, high: b.low };
-    if (side === 'SELL' && b.high < a.low) return { low: b.high, high: a.low };
+    if (side === 'BUY' && b.low - a.high >= minGap) return { low: a.high, high: b.low };
+    if (side === 'SELL' && a.low - b.high >= minGap) return { low: b.high, high: a.low };
   }
   return null;
 }
@@ -111,13 +117,24 @@ export class SmcProfile implements StrategyProfile {
     else return null;
     const long = side === 'BUY';
     const dir = long ? 1 : -1;
+    const brokenSwing = long ? sh : sl;
+
+    // Single-use swing: if an earlier bar after the swing already closed beyond it,
+    // this level was already broken — do not re-fire on stale structure.
+    for (let i = brokenSwing.index + 1; i < n - 1; i++) {
+      if ((c[i]!.close - brokenSwing.price) * dir > 0) return null;
+    }
 
     const higherHigh = sh.price > highs[highs.length - 2]!.price;
     const higherLow = sl.price > lows[lows.length - 2]!.price;
-    const withStructure = long ? higherHigh && higherLow : !higherHigh && !higherLow;
+    const lowerHigh = sh.price < highs[highs.length - 2]!.price;
+    const lowerLow = sl.price < lows[lows.length - 2]!.price;
+    const withStructure = long ? higherHigh && higherLow : lowerHigh && lowerLow;
     const kind = withStructure ? 'BOS' : 'ChoCH';
 
-    const fvg = recentFvg(c, p.fvgLookback, side);
+    const atrNow = latest(atr(c, p.atrPeriod));
+    if (atrNow === null || atrNow <= 0) return null;
+    const fvg = recentFvg(c, f.sessionStart, p.fvgLookback, side, 0.25 * atrNow);
     const vwapNow = sessionVwap(f.session).at(-1) ?? last.close;
     const vols = c.slice(n - 1 - p.volumePeriod, n - 1).map((b) => b.volume);
     const avgVol = vols.reduce((a, b) => a + b, 0) / Math.max(1, vols.length);
@@ -125,49 +142,46 @@ export class SmcProfile implements StrategyProfile {
     const range = last.high - last.low;
     const bodyShare = range > 0 ? Math.abs(last.close - last.open) / range : 0;
 
-    const atrNow = latest(atr(c, p.atrPeriod));
-    if (atrNow === null || atrNow <= 0) return null;
     if (p.minRelativeVolume > 0 && volRatio < p.minRelativeVolume) return null;
     const rsiNow = latest(rsi(closes(c), 14));
     if (rsiNow === null || (long ? rsiNow >= 72 : rsiNow <= 28)) return null;
     const level = long ? sh.price : sl.price;
     const price = last.close;
 
+    // Hard displacement + VWAP alignment: avoid counter-VWAP pokes and weak doji breaks.
+    if ((price - vwapNow) * dir <= 0) return null;
+    if ((last.close - last.open) * dir <= 0) return null;
+
     const checks: Confluence[] = [
-      {
-        name: 'structureBreak', passed: true, weight: 3,
-        detail: `${kind}: close ${long ? 'above' : 'below'} swing ${long ? 'high' : 'low'} ₹${level.toFixed(2)}`,
-      },
       {
         name: 'fvg', passed: fvg !== null, weight: 3,
         detail: fvg ? `${long ? 'Bullish' : 'Bearish'} fair-value gap ₹${fvg.low.toFixed(2)}–${fvg.high.toFixed(2)}` : 'Fair-value gap',
       },
       {
-        name: 'withStructure', passed: withStructure, weight: 2,
-        detail: `Continues ${long ? 'higher highs and higher lows' : 'lower highs and lower lows'}`,
+        name: 'withStructure', passed: withStructure, weight: 3,
+        detail: `${kind}: ${withStructure ? 'continues' : 'reverses'} ${long ? 'bullish' : 'bearish'} structure past ₹${level.toFixed(2)}`,
       },
       {
-        name: 'vwapSide', passed: (price - vwapNow) * dir > 0, weight: 1,
-        detail: `${long ? 'Above' : 'Below'} session VWAP ${fmt(vwapNow)}`,
-      },
-      {
-        name: 'volume', passed: true, weight: 1,
+        name: 'volumeSurge', passed: volRatio >= Math.max(p.minRelativeVolume * 1.15, 1.3), weight: 2,
         detail: `Break on ${volRatio.toFixed(2)}x average volume`,
       },
       {
-        name: 'displacement', passed: bodyShare >= 0.5 && closeLocation(last, side) >= 0.7, weight: 1,
+        name: 'displacement', passed: bodyShare >= 0.45 && closeLocation(last, side) >= 0.65, weight: 3,
         detail: 'Decisive breaking candle',
+      },
+      {
+        name: 'rsiRoom', passed: long ? rsiNow >= 50 && rsiNow < 68 : rsiNow <= 50 && rsiNow > 32, weight: 2,
+        detail: `RSI ${rsiNow.toFixed(1)} with room`,
       },
     ];
 
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
-    // Beyond the most extreme price since the opposite swing, not the swing
-    // itself: a low printed after it (too recent to be a confirmed swing) has
-    // already broken that level, and a stop left above it sits in the noise.
+    // Beyond the most extreme price since the opposite swing (clamped to current session when swing is old).
     const swing = long ? sl : sh;
-    const since = c.slice(swing.index);
+    const sinceIdx = Math.max(swing.index, f.sessionStart);
+    const since = c.slice(sinceIdx);
     const extreme = long ? Math.min(...since.map((b) => b.low)) : Math.max(...since.map((b) => b.high));
     const structural = (price - extreme) * dir + p.stopBufferAtr * atrNow;
     // Tightening a stop that structure puts further away moves it inside the
@@ -183,6 +197,7 @@ export class SmcProfile implements StrategyProfile {
         atr: atrNow,
         swingHigh: sh.price,
         swingLow: sl.price,
+        triggerPrice: level,
         stopExtreme: extreme,
         vwap: vwapNow,
         volumeRatio: volRatio,
@@ -208,8 +223,8 @@ export const SMC_STRUCTURE: StrategyDefinition = {
     volumePeriod: { min: 10, max: 40, step: 5 },
     minRelativeVolume: { min: 0.8, max: 2.5, step: 0.1 },
     atrPeriod: { min: 7, max: 28, step: 1 },
-    minStopAtr: { min: 0.25, max: 1.5, step: 0.25 },
-    stopAtrMultiple: { min: 1, max: 4, step: 0.25 },
+    minStopAtr: { min: 0.25, max: 1.0, step: 0.25 },
+    stopAtrMultiple: { min: 1.25, max: 4, step: 0.25 },
     stopBufferAtr: { min: 0, max: 1, step: 0.05 },
     targetRR: { min: 1.2, max: 4, step: 0.25 },
     minConfidence: { min: 40, max: 90, step: 5 },

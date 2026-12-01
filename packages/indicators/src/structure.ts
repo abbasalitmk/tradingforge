@@ -32,12 +32,15 @@ export function openingRange(candles: readonly Candle[], minutes = 15): OpeningR
 
   const lastBar = candles[candles.length - 1];
   const nowMin = lastBar ? istMinutes(new Date(lastBar.ts)) : 0;
+  const firstMin = istMinutes(new Date(inRange[0]!.ts));
+  // Require the opening bar itself (09:15) to be present before declaring the range complete.
+  const startsAtOpen = firstMin <= SESSION.OPEN + 5;
 
   return {
     high: Math.max(...inRange.map((c) => c.high)),
     low: Math.min(...inRange.map((c) => c.low)),
     bars: inRange.length,
-    complete: nowMin >= rangeEnd,
+    complete: startsAtOpen && nowMin >= rangeEnd,
   };
 }
 

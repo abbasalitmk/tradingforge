@@ -26,6 +26,27 @@ export function visibleCandles(candles: readonly Candle[], nowMs: number): reado
   return end === candles.length ? candles : candles.slice(0, end);
 }
 
+/**
+ * Daily bars strictly closed at `nowMs`.
+ *
+ * Upstox stamps daily candles at 00:00 IST, so during live market hours
+ * (09:15–15:30 IST) today's partial daily bar has `ts < nowMs` and would leak
+ * an unfinished close into swing strategies. Strip today's bar whenever the
+ * cash session has not yet closed (`istMinutes < SESSION.CLOSE`).
+ */
+export function dailyVisibleCandles(candles: readonly Candle[], nowMs: number): readonly Candle[] {
+  const vis = visibleCandles(candles, nowMs);
+  if (vis.length === 0) return vis;
+  const now = new Date(nowMs);
+  if (istMinutes(now) < SESSION.CLOSE) {
+    const today = istDateKey(now);
+    let end = vis.length;
+    while (end > 0 && istDateKey(new Date(vis[end - 1]!.ts)) === today) end--;
+    return end === vis.length ? vis : vis.slice(0, end);
+  }
+  return vis;
+}
+
 /** Inside the window in which new intraday entries are allowed (full 09:15–15:05 when `marketHours` is true). */
 export function inEntryWindow(now: Date, marketHours = false): boolean {
   const m = istMinutes(now);
@@ -69,9 +90,41 @@ export function sessionVwap(session: readonly Candle[]): number[] {
   return out;
 }
 
-/** Share of `values` strictly below `x`, as 0-100. */
+/**
+ * Session VWAP with volume-weighted standard deviation bands (±1σ / ±2σ).
+ */
+export function sessionVwapBands(session: readonly Candle[]): {
+  readonly vwap: number[];
+  readonly stdev: number[];
+  readonly upper2: number[];
+  readonly lower2: number[];
+} {
+  const vwapArr: number[] = [];
+  const stdevArr: number[] = [];
+  const upper2: number[] = [];
+  const lower2: number[] = [];
+  let pv = 0, p2v = 0, vol = 0;
+  for (const c of session) {
+    const typical = (c.high + c.low + c.close) / 3;
+    const w = c.volume > 0 ? c.volume : 1;
+    pv += typical * w;
+    p2v += typical * typical * w;
+    vol += w;
+    const mean = pv / vol;
+    const variance = Math.max(0, p2v / vol - mean * mean);
+    const sd = Math.sqrt(variance);
+    vwapArr.push(mean);
+    stdevArr.push(sd);
+    upper2.push(mean + 2 * sd);
+    lower2.push(mean - 2 * sd);
+  }
+  return { vwap: vwapArr, stdev: stdevArr, upper2, lower2 };
+}
+
+/** Share of `values` strictly below `x`, as 0-100 (50 on a completely flat series). */
 export function percentileRank(values: readonly number[], x: number): number {
   if (values.length === 0) return 50;
+  if (values.every((v) => Math.abs(v - x) <= 1e-12)) return 50;
   const below = values.filter((v) => v < x).length;
   return (below / values.length) * 100;
 }
@@ -125,6 +178,31 @@ export function avgVolume(candles: readonly Candle[], end: number, period: numbe
   const vols = candles.slice(from, end).map((b) => b.volume);
   const avg = vols.reduce((a, b) => a + b, 0) / vols.length;
   return avg > 0 ? avg : null;
+}
+
+/**
+ * Time-of-day normalized RVOL for the final bar.
+ *
+ * NSE volume is strongly U-shaped (09:15–09:45 is 3–4× louder than 11:30–13:30),
+ * so a trailing-20 bar average falsely inflates opening pokes and suppresses
+ * mid-morning breakouts. When ≥2 prior sessions contain the exact same IST
+ * minute slot, compare against those slots; otherwise fall back to `avgVolume`.
+ */
+export function timeOfDayRvol(candles: readonly Candle[], sessionStart: number, fallbackPeriod = 20): number | null {
+  const last = candles[candles.length - 1];
+  if (!last) return null;
+  const slot = istMinutes(new Date(last.ts));
+  const sameSlot: number[] = [];
+  for (let i = 0; i < sessionStart; i++) {
+    const c = candles[i]!;
+    if (istMinutes(new Date(c.ts)) === slot && c.volume > 0) sameSlot.push(c.volume);
+  }
+  if (sameSlot.length >= 2) {
+    const mean = sameSlot.reduce((a, b) => a + b, 0) / sameSlot.length;
+    if (mean > 0) return last.volume / mean;
+  }
+  const avg = avgVolume(candles, candles.length - 1, fallbackPeriod);
+  return avg && avg > 0 ? last.volume / avg : null;
 }
 
 export interface IntradayFrame {

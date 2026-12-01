@@ -1,5 +1,5 @@
 import { type Candle, type Clock, type Side, type Signal, paiseToRupees, rupeesToPaise } from '@tradeforger/core';
-import { STRATEGY_CATALOG, type Params, type StrategyDefinition } from './catalog.ts';
+import { STRATEGY_CATALOG, getStrategy, type Params, type StrategyDefinition } from './catalog.ts';
 import type { OptionWalls } from './profile.ts';
 import { completeBars15 } from './bias.ts';
 
@@ -107,6 +107,9 @@ const rr = (s: Signal): number => {
   return risk > 0 ? Math.abs(s.target - s.entry) / risk : 0;
 };
 
+/** Strategy family key: collapse correlated 5m/15m pairs (e.g. ORB_SUPERTREND & ORB_SUPERTREND_15M) into one independent family. */
+const strategyFamily = (id: string): string => id.replace(/_15M$/i, '');
+
 /**
  * Setup quality for one style.
  *
@@ -185,15 +188,32 @@ export function analyzeHybrid(
     const leaders = opts.canLead ? firing.filter((v) => opts.canLead!(v, peerPool)) : firing;
     const lead = (leaders.length > 0 ? leaders : firing).reduce((a, b) => (b.confidence > a.confidence ? b : a));
     const ls = lead.signal!;
+    const leadDef = getStrategy(lead.strategyId);
+    const leadFamily = strategyFamily(lead.strategyId);
     const voters = opts.canVote ? firing.filter((v) => v === lead || opts.canVote!(v)) : firing;
     const agreeing = voters.filter((v) => v !== lead && v.side === lead.side);
     const opposing = voters.filter((v) => v.side !== lead.side);
+    // Deduplicate agreeing votes by strategy family so 5m/15m twins never double-count +8 agreement.
+    const seenFamilies = new Set<string>([leadFamily]);
+    const uniqueAgreeingSignals: Signal[] = [];
+    for (const v of agreeing) {
+      const fam = strategyFamily(v.strategyId);
+      if (!seenFamilies.has(fam) && v.signal) {
+        seenFamilies.add(fam);
+        uniqueAgreeingSignals.push(v.signal);
+      }
+    }
+    // Counter-trend overbought fades (BB_RSI_REVERSION, FAILED_BREAKOUT_TRAP, OI_WALL_REVERSAL)
+    // should not trigger COIN_FLIP_CAP = 40 against a genuine trend breakout.
+    const effectiveOpposingSignals = !leadDef?.counterTrend
+      ? opposing.filter((v) => !getStrategy(v.strategyId)?.counterTrend).map((v) => v.signal!)
+      : opposing.map((v) => v.signal!);
     const riskPct = (Math.abs(ls.entry - ls.stopLoss) / ls.entry) * 100;
     const minRisk = style === 'INTRADAY' && (input.instrumentKey.startsWith('NSE_FO|') || input.options != null)
       ? 0.05
       : MIN_RISK_PCT[style];
     const tooTight = riskPct < minRisk;
-    let quality = setupQuality(ls, agreeing.map((v) => v.signal!), opposing.map((v) => v.signal!));
+    let quality = setupQuality(ls, uniqueAgreeingSignals, effectiveOpposingSignals);
     if (tooTight) quality = Math.min(quality, UNTRADEABLE_CAP);
     const origEntry = paiseToRupees(ls.entry);
     const triggerPrice = ls.indicators?.['triggerPrice']

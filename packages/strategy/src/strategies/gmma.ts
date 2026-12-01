@@ -1,10 +1,10 @@
-import { istDateKey, istMinutes, type Candle, type Side, type Signal, type TradingStyle } from '@tradeforger/core';
+import { istDateKey, istMinutes, SESSION, type Candle, type Side, type Signal, type TradingStyle } from '@tradeforger/core';
 import { atr, closes, ema, latest, relativeVolume, rsi } from '@tradeforger/indicators';
 import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
-import { intradayFrame, clampStop, riskGeometry, buildSignal, closeLocation, fmt } from './common.ts';
+import { intradayFrame, sessionVwap, clampStop, riskGeometry, buildSignal, closeLocation, fmt } from './common.ts';
 
 const SHORT = [3, 5, 8, 10, 12, 15];
 const LONG = [30, 35, 40, 45, 50, 60];
@@ -42,7 +42,9 @@ export function resample15(candles: readonly Candle[]): Candle[] {
   let curKey = '';
   for (const c of candles) {
     const d = new Date(c.ts);
-    const slot = Math.floor((istMinutes(d) - (9 * 60 + 15)) / 15);
+    const mins = istMinutes(d);
+    if (mins < SESSION.OPEN) continue;
+    const slot = Math.floor((mins - SESSION.OPEN) / 15);
     const key = `${istDateKey(d)}:${slot}`;
     if (key !== curKey || cur === null) {
       if (cur) out.push(cur);
@@ -118,7 +120,7 @@ export class GmmaProfile implements StrategyProfile {
   evaluate(ctx: StrategyContext): Signal | null {
     const frame = intradayFrame(ctx, this.warmupBars);
     if (!frame) return null;
-    const { candles, last } = frame;
+    const { candles, session, last } = frame;
     const p = this.p;
     const c = closes(candles);
     const n = c.length;
@@ -156,25 +158,32 @@ export class GmmaProfile implements StrategyProfile {
     const rvol = latest(relativeVolume(candles, 20));
     const rsiNow = latest(rsi(c, 14));
     const price = last.close;
+    const vw = sessionVwap(session);
+    const vwNow = vw[vw.length - 1]!;
+    const longSlopeOk = (longNow - longThen) * dir > 0;
+    const mtf15Ok = e15f !== null && e15s !== null && (e15f - e15s) * dir > 0;
+    const vwapOk = (price - vwNow) * dir > 0;
 
-    // Without a fresh separation, strong RVOL or RSI room, this is a late/thin chase.
+    // Hard gates: fresh separation, RVOL, RSI room, VWAP side, investor slope, and 15m agreement.
     if (!fresh) return null;
+    if (!vwapOk || !longSlopeOk || !mtf15Ok) return null;
     if (p.minRelativeVolume > 0 && (rvol === null || rvol < p.minRelativeVolume)) return null;
     if (rsiNow === null || (side === 'BUY' ? rsiNow >= 72 : rsiNow <= 28)) return null;
 
+    // Fixed expanding sign check: (sepNow - sepThen) * dir > 0 handles fresh sign-flip crossovers.
+    const expanding = (sepNow - sepThen) * dir > 0;
+    const triggerPrice = side === 'BUY' ? Math.max(...now.long) : Math.min(...now.long);
+
     const checks: Confluence[] = [
-      { name: 'separated', passed: true, weight: 3, detail: `GMMA ribbons separated ${side === 'BUY' ? 'bullish' : 'bearish'} (${fmt(Math.abs(sepNow) / atrNow, 1)} ATR gap)` },
-      { name: 'fresh', passed: fresh, weight: 3, detail: `Separation began within ${p.freshBars} bars` },
-      { name: 'longSlope', passed: (longNow - longThen) * dir > 0, weight: 2, detail: `Investor ribbon sloping ${side === 'BUY' ? 'up' : 'down'}` },
-      { name: 'expanding', passed: Math.abs(sepNow) > Math.abs(sepThen) && sepThen * dir >= 0, weight: 2, detail: 'Ribbon gap widening' },
-      { name: 'mtf15', passed: e15f !== null && e15s !== null && (e15f - e15s) * dir > 0, weight: 3, detail: '15-min trend agrees' },
+      { name: 'expanding', passed: expanding, weight: 3, detail: `Ribbon gap widening (${fmt(Math.abs(sepNow) / atrNow, 1)} ATR)` },
       {
-        name: 'priceSide', weight: 1,
+        name: 'priceSide', weight: 2,
         passed: side === 'BUY' ? price >= Math.max(...now.short) : price <= Math.min(...now.short),
         detail: `Price ${side === 'BUY' ? 'above' : 'below'} the trader ribbon`,
       },
-      { name: 'volume', passed: true, weight: 1, detail: `RVOL ${fmt(rvol)}x` },
-      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 1, detail: 'Trigger bar closed near its extreme' },
+      { name: 'volumeSurge', passed: (rvol ?? 0) >= Math.max(p.minRelativeVolume * 1.15, 1.5), weight: 2, detail: `RVOL ${fmt(rvol)}x` },
+      { name: 'rsiRoom', passed: side === 'BUY' ? rsiNow >= 50 && rsiNow < 68 : rsiNow <= 50 && rsiNow > 32, weight: 2, detail: `RSI ${fmt(rsiNow, 1)}` },
+      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 2, detail: 'Trigger bar closed near its extreme' },
     ];
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
@@ -187,7 +196,7 @@ export class GmmaProfile implements StrategyProfile {
 
     return buildSignal({
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
-      indicators: { atr: atrNow, separation: sepNow, longRibbon: longNow, ema15Fast: e15f ?? 0, ema15Slow: e15s ?? 0, rvol: rvol ?? 0, rsi: rsiNow },
+      indicators: { atr: atrNow, separation: sepNow, longRibbon: longNow, ema15Fast: e15f ?? 0, ema15Slow: e15s ?? 0, rvol: rvol ?? 0, rsi: rsiNow, vwap: vwNow, triggerPrice },
     });
   }
 }

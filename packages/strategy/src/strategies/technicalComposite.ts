@@ -4,7 +4,7 @@ import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
-import { intradayFrame, sessionVwap, clampStop, riskGeometry, buildSignal, fmt } from './common.ts';
+import { intradayFrame, sessionVwap, clampStop, riskGeometry, buildSignal, closeLocation, fmt } from './common.ts';
 
 export interface TechnicalCompositeParams {
   readonly emaFast: number;
@@ -92,40 +92,46 @@ export class TechnicalCompositeProfile implements StrategyProfile {
 
     const atrNow = atr(candles, p.atrPeriod)[n - 1] ?? null;
     if (atrNow === null || atrNow <= 0) return null;
-    if (rsiNow === null || (long ? rsiNow >= p.rsiOverbought : rsiNow <= p.rsiOversold)) return null;
+    // Hard quality gates: trend strength, VWAP side, directional RSI, and directional candle.
+    if (adxNow === null || adxNow < p.adxThreshold) return null;
+    if ((price - vwapNow) * dir <= 0) return null;
+    if ((f.last.close - f.last.open) * dir <= 0) return null;
+    if (rsiNow === null || (long ? rsiNow < 48 || rsiNow >= p.rsiOverbought : rsiNow > 52 || rsiNow <= p.rsiOversold)) return null;
     if (p.minRelativeVolume > 0 && (rvol === null || rvol < p.minRelativeVolume)) return null;
 
+    const emaFastNow = fast[n - 1] ?? price;
+    const emaSlowNow = slow[n - 1] ?? price;
     const checks: Confluence[] = [
       {
-        name: 'trend', passed: true, weight: 3,
-        detail: `EMA${p.emaFast} ${long ? 'above' : 'below'} EMA${p.emaSlow}`,
+        name: 'adxStrength', passed: adxNow >= p.adxThreshold + 3, weight: 2,
+        detail: `ADX ${fmt(adxNow, 1)} strong trend`,
       },
       {
-        name: 'obv', passed: true, weight: 2,
-        detail: `OBV ${long ? 'above' : 'below'} its ${p.obvMaPeriod}-bar average`,
+        name: 'rsiSweetSpot', passed: long ? rsiNow >= 52 && rsiNow < p.rsiOverbought - 4 : rsiNow <= 48 && rsiNow > p.rsiOversold + 4, weight: 2,
+        detail: `RSI ${fmt(rsiNow, 1)} in directional momentum zone`,
       },
       {
-        name: 'adx', passed: adxNow !== null && adxNow >= p.adxThreshold, weight: 2,
-        detail: `ADX ${fmt(adxNow, 1)} ≥ ${p.adxThreshold}`,
-      },
-      {
-        name: 'rsiRoom', passed: true, weight: 2,
-        detail: `RSI ${fmt(rsiNow, 1)} not ${long ? 'overbought' : 'oversold'}`,
-      },
-      {
-        name: 'bandRoom', passed: long ? bandUp !== null && price < bandUp : bandLo !== null && price > bandLo, weight: 1,
+        name: 'bandRoom', passed: long ? bandUp !== null && price < bandUp : bandLo !== null && price > bandLo, weight: 2,
         detail: `Inside the Bollinger ${long ? 'upper' : 'lower'} band`,
       },
       {
-        name: 'vwapSide', passed: (price - vwapNow) * dir > 0, weight: 1,
-        detail: `${long ? 'Above' : 'Below'} session VWAP ${fmt(vwapNow)}`,
+        name: 'volumeSurge', passed: (rvol ?? 0) >= Math.max(p.minRelativeVolume * 1.15, 1.3), weight: 2,
+        detail: `RVOL ${fmt(rvol, 2)}x confirming OBV alignment`,
+      },
+      {
+        name: 'closeStrong', passed: closeLocation(f.last, side) >= 0.6, weight: 2,
+        detail: 'Trigger candle closed near its extreme',
+      },
+      {
+        name: 'priceAboveFast', passed: (price - emaFastNow) * dir > 0, weight: 2,
+        detail: `Price ${long ? 'above' : 'below'} EMA${p.emaFast}`,
       },
     ];
 
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
-    const swing = candles.slice(n - 6, n);
+    const swing = f.session.slice(-6);
     const extreme = long ? Math.min(...swing.map((k) => k.low)) : Math.max(...swing.map((k) => k.high));
     const structural = (price - extreme) * dir;
     const stopDistance = clampStop(structural > 0 ? structural : p.stopAtrMultiple * atrNow, atrNow, p.minStopAtr, p.stopAtrMultiple);
@@ -136,13 +142,14 @@ export class TechnicalCompositeProfile implements StrategyProfile {
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
       indicators: {
         atr: atrNow,
-        emaFast: fast[n - 1] ?? 0,
-        emaSlow: slow[n - 1] ?? 0,
-        adx: adxNow ?? 0,
+        emaFast: emaFastNow,
+        emaSlow: emaSlowNow,
+        adx: adxNow,
         rsi: rsiNow,
         rvol: rvol ?? 0,
         obv: ob[n - 1] ?? 0,
         vwap: vwapNow,
+        triggerPrice: emaFastNow,
       },
     });
   }
@@ -156,8 +163,8 @@ export const TECHNICAL_COMPOSITE: StrategyDefinition = {
   description: 'Fires when EMA12/26 trend and OBV first align, weighted by ADX strength, RSI and Bollinger room and VWAP side.',
   defaults: DEFAULT_TECHNICAL_COMPOSITE as unknown as StrategyDefinition['defaults'],
   bounds: {
-    emaFast: { min: 5, max: 20, step: 1 },
-    emaSlow: { min: 15, max: 50, step: 1 },
+    emaFast: { min: 5, max: 14, step: 1 },
+    emaSlow: { min: 18, max: 50, step: 1 },
     adxThreshold: { min: 15, max: 35, step: 1 },
     rsiOverbought: { min: 60, max: 85, step: 5 },
     rsiOversold: { min: 15, max: 40, step: 5 },
@@ -165,8 +172,8 @@ export const TECHNICAL_COMPOSITE: StrategyDefinition = {
     obvMaPeriod: { min: 10, max: 40, step: 5 },
     atrPeriod: { min: 7, max: 28, step: 1 },
     minRelativeVolume: { min: 0.8, max: 2.5, step: 0.1 },
-    minStopAtr: { min: 0.5, max: 2, step: 0.25 },
-    stopAtrMultiple: { min: 1, max: 3, step: 0.25 },
+    minStopAtr: { min: 0.5, max: 1.0, step: 0.25 },
+    stopAtrMultiple: { min: 1.25, max: 3, step: 0.25 },
     targetRR: { min: 1.2, max: 4, step: 0.2 },
     minConfidence: { min: 40, max: 90, step: 5 },
   },

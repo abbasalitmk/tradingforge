@@ -1,6 +1,6 @@
 import type { Signal, Side, TradingStyle } from '@tradeforger/core';
 import {
-  closes, latest, ema, atr, supertrend, adx, relativeVolume,
+  closes, latest, ema, atr, supertrend, adx, rsi, relativeVolume,
 } from '@tradeforger/indicators';
 import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
@@ -115,26 +115,25 @@ export class SupertrendMomentumProfile implements StrategyProfile {
     const vw = sessionVwap(session);
     const vwNow = vw[vw.length - 1]!;
     const stLine = st.value[n - 1] ?? null;
+    const rsiNow = latest(rsi(c, 14));
 
+    // Hard quality gates: never chase exhausted RSI, wrong VWAP side, or counter-color candle.
+    if (rsiNow === null || (long ? rsiNow >= 72 : rsiNow <= 28)) return null;
+    if ((price - vwNow) * dir <= 0) return null;
+    if ((last.close - last.open) * dir <= 0) return null;
+
+    const triggerPrice = stLine ?? price;
     const checks: Confluence[] = [
       {
-        name: 'flip', passed: true, weight: 3,
+        name: 'freshFlip', passed: n - 1 - flipIdx <= 1, weight: 2,
         detail: `Supertrend flipped ${long ? 'up' : 'down'} ${n - 1 - flipIdx} bar(s) ago`,
-      },
-      {
-        name: 'emaSlope', passed: true, weight: 3,
-        detail: `EMA${p.emaPeriod} sloping ${long ? 'up' : 'down'}`,
-      },
-      {
-        name: 'volume', passed: true, weight: 3,
-        detail: `RVOL ${maxRvol.toFixed(2)}x since the flip`,
       },
       {
         name: 'adxRising', passed: adxRising, weight: 2,
         detail: `ADX rising (${fmt(adxThen, 1)} → ${fmt(adxNow, 1)})`,
       },
       {
-        name: 'adx', passed: adxNow !== null && adxNow >= p.minAdx, weight: 1,
+        name: 'adx', passed: adxNow !== null && adxNow >= p.minAdx, weight: 2,
         detail: `ADX ${fmt(adxNow, 1)} ≥ ${p.minAdx}`,
       },
       {
@@ -142,11 +141,15 @@ export class SupertrendMomentumProfile implements StrategyProfile {
         detail: `Price ${long ? 'above' : 'below'} EMA${p.emaPeriod}`,
       },
       {
-        name: 'vwap', passed: (price - vwNow) * dir > 0, weight: 2,
-        detail: `Price ${long ? 'above' : 'below'} session VWAP`,
+        name: 'volumeSurge', passed: maxRvol >= p.minRelativeVolume * 1.2, weight: 2,
+        detail: `RVOL ${maxRvol.toFixed(2)}x since the flip`,
       },
       {
-        name: 'strongClose', passed: closeLocation(last, side) >= 0.6, weight: 1,
+        name: 'rsiRoom', passed: long ? rsiNow >= 50 && rsiNow < 68 : rsiNow <= 50 && rsiNow > 32, weight: 2,
+        detail: `RSI ${rsiNow.toFixed(1)} with room to run`,
+      },
+      {
+        name: 'strongClose', passed: closeLocation(last, side) >= 0.6, weight: 2,
         detail: `Closed in the ${long ? 'upper' : 'lower'} part of the bar`,
       },
     ];
@@ -171,7 +174,9 @@ export class SupertrendMomentumProfile implements StrategyProfile {
         emaSlope: slope,
         rvol: maxRvol,
         adx: adxNow ?? 0,
+        rsi: rsiNow,
         vwap: vwNow,
+        triggerPrice,
       },
     });
   }
@@ -193,8 +198,8 @@ export const SUPERTREND_MOMENTUM: StrategyDefinition = {
     minRelativeVolume: { min: 1, max: 3, step: 0.25 },
     adxRisingBars: { min: 1, max: 6, step: 1 },
     minAdx: { min: 10, max: 30, step: 1 },
-    minStopAtr: { min: 0.25, max: 1.5, step: 0.25 },
-    stopAtrMultiple: { min: 1, max: 3, step: 0.25 },
+    minStopAtr: { min: 0.25, max: 1.0, step: 0.25 },
+    stopAtrMultiple: { min: 1.25, max: 3, step: 0.25 },
     targetRR: { min: 1.2, max: 4, step: 0.25 },
     minConfidence: { min: 40, max: 90, step: 5 },
   },

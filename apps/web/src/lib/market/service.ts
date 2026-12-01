@@ -20,7 +20,7 @@ export { MarketError, type Session } from './data.ts';
  * the engine, so a scan stays well inside that and a repeat scan is mostly
  * served from the 30-minute history/daily cache.
  */
-const MAX_CANDIDATES = 40;
+const MAX_CANDIDATES = 60;
 const CANDLE_CONCURRENCY = 5;
 const DAY = 86_400_000;
 
@@ -250,6 +250,10 @@ export class MarketService {
         // The quote's ohlc.close is the LTP intraday; net_change is vs the previous close.
         prevClose: q.last_price - (q.net_change ?? 0),
         volume: q.volume ?? 0,
+        bid: q.depth?.buy?.[0]?.price ?? 0,
+        ask: q.depth?.sell?.[0]?.price ?? 0,
+        ...(q.upper_circuit_limit ? { upperCircuit: q.upper_circuit_limit } : {}),
+        ...(q.lower_circuit_limit ? { lowerCircuit: q.lower_circuit_limit } : {}),
       }];
     });
 

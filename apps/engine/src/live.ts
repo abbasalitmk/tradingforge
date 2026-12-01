@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { FixedClock, istDateKey, istMinutes, paiseToRupees, SESSION, type Candle, type Clock, type EntrySession, type Mode, type Side } from '@tradeforger/core';
 import { atr, latest, vwap } from '@tradeforger/indicators';
 import {
-  analyzeHybrid, completeBars15, dayChangePct, getStrategy, guardSignalStop, marketAllows, marketDirection, setupQuality, trendBias15,
+  analyzeHybrid, completeBars15, dayChangePct, getStrategy, guardSignalStop, marketAllows, marketDirection,
+  remainingMoveAtr, repriceToMarket, setupQuality, structureTarget, trendBias15,
   type HybridSetup, type StrategyVote, type Params, type TrendBias, type OptionWalls,
 } from '@tradeforger/strategy';
 
@@ -300,6 +301,8 @@ export const AutoConfigSchema = z.object({
   offWindowQuality: z.boolean().default(true),
   offWindowMinQuality: z.number().int().min(0).max(100).default(90),
   offWindowMinAgreeing: z.number().int().min(0).max(10).default(1),
+  /** Snap intraday targets just inside overhead structural resistance (PDH/ORH/EQH/day-high) when >= 1.1R away. */
+  structureTargetCap: z.boolean().default(true),
 });
 export type AutoConfig = z.infer<typeof AutoConfigSchema>;
 
@@ -372,6 +375,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   offWindowQuality: true,
   offWindowMinQuality: 90,
   offWindowMinAgreeing: 1,
+  structureTargetCap: true,
 };
 
 export interface PaperRank {
@@ -1107,11 +1111,18 @@ export interface TargetRestateOptions {
   readonly minRoomDailyAtr?: number;
   /** Minutes left until intraday square-off; shrinks max ADR cap smoothly in the afternoon. */
   readonly sessionMinutesLeft?: number | null;
+  /** Closed intraday candles for structural resistance/support target snapping (`structureTarget`). */
+  readonly closed?: readonly Candle[];
+  /** Snap target just inside overhead structure (PDH/ORH/EQH/day-high) when >= 1.1R away. */
+  readonly useStructureTarget?: boolean;
+  /** Current IST minute of day for empirical `remainingMoveAtr` envelope capping. */
+  readonly minutesIst?: number | null;
 }
 
 /**
  * The setup with its lead's target restated at `r` times the risk, for a
- * trend strategy, optionally capped at `dayOpen ± effectiveMaxAdr × DailyATR`.
+ * trend strategy, optionally capped at `dayOpen ± effectiveMaxAdr × DailyATR`,
+ * empirical remaining intraday move, and overhead structural resistance.
  * Counter-trend targets (VWAP, the far OI wall) are levels, not multiples, and
  * stay as the strategy set them.
  */
@@ -1123,6 +1134,7 @@ export function restateTarget(s: HybridSetup, r: number, opts?: TargetRestateOpt
   const dir = lead.signal.side === 'BUY' ? 1 : -1;
   let target = r > 0 ? Math.round(lead.signal.entry + dir * risk * r) : lead.signal.target;
 
+  const extraReasons: string[] = [];
   let adrCapped = false;
   let adrExhausted = false;
   if (opts?.maxDailyAtrMultiple && opts.maxDailyAtrMultiple > 0 && opts.dailyAtr && opts.dailyAtr > 0 && opts.dayOpen && opts.dayOpen > 0) {
@@ -1137,6 +1149,7 @@ export function restateTarget(s: HybridSetup, r: number, opts?: TargetRestateOpt
       } else {
         target = capPaise;
         adrCapped = true;
+        extraReasons.push(`target capped within ${opts.maxDailyAtrMultiple}× Daily ATR`);
       }
     }
     const room = ((capPaise - lead.signal.entry) * dir) / (opts.dailyAtr * 100);
@@ -1157,6 +1170,40 @@ export function restateTarget(s: HybridSetup, r: number, opts?: TargetRestateOpt
     };
   }
 
+  // Empirical remaining-move cap (30th-percentile reachable move before 15:05 IST).
+  if (opts?.minutesIst != null && opts.dailyAtr && opts.dailyAtr > 0 && opts.dayOpen && opts.dayOpen > 0 && risk > 0) {
+    const entryRs = paiseToRupees(lead.signal.entry);
+    const remAtr = remainingMoveAtr(lead.signal.side, entryRs, opts.dayOpen, opts.dailyAtr, opts.minutesIst, 30);
+    if (remAtr !== null && remAtr > 0) {
+      const remCap = Math.round((entryRs + dir * remAtr * opts.dailyAtr * 1.15) * 100);
+      const minSensibleTarget = Math.round(lead.signal.entry + dir * risk * 1.25);
+      const boundedCap = dir === 1 ? Math.max(remCap, minSensibleTarget) : Math.min(remCap, minSensibleTarget);
+      if (dir === 1 ? target > boundedCap : target < boundedCap) {
+        target = boundedCap;
+        adrCapped = true;
+        extraReasons.push(`target capped to empirical remaining move (${remAtr.toFixed(2)}× ADR)`);
+      }
+    }
+  }
+
+  // Structural target snapping: pull target just inside overhead resistance/support
+  // (PDH/PDL, ORH/ORL, EQH/EQL, session high/low) when it still preserves >= 1.1R.
+  if (opts?.useStructureTarget && opts.closed && opts.closed.length >= 16 && risk > 0) {
+    const entryRs = paiseToRupees(lead.signal.entry);
+    const stopRs = paiseToRupees(lead.signal.stopLoss);
+    const targetRs = paiseToRupees(target as typeof lead.signal.target);
+    const snapped = structureTarget(lead.signal.side, entryRs, stopRs, targetRs, opts.closed, { minR: 1.1, bufferR: 0.1 });
+    if (snapped) {
+      const snappedPaise = Math.round(snapped.target * 100);
+      const snappedRR = ((snappedPaise - lead.signal.entry) * dir) / risk;
+      if (snappedRR >= 1.1 && (dir === 1 ? snappedPaise < target : snappedPaise > target)) {
+        target = snappedPaise;
+        adrCapped = true;
+        extraReasons.push(`target snapped inside ${snapped.level.kind} ₹${snapped.level.price.toFixed(2)}`);
+      }
+    }
+  }
+
   if (target <= 0) return s;
   const signedDist = (target - lead.signal.entry) * dir;
   const actualRR = risk > 0 && signedDist > 0 ? Math.round((signedDist / risk) * 100) / 100 : 0;
@@ -1167,7 +1214,7 @@ export function restateTarget(s: HybridSetup, r: number, opts?: TargetRestateOpt
     target: paiseToRupees(signal.target),
     rewardRisk: actualRR,
     votes: s.votes.map((v) => (v === lead ? { ...v, signal } : v)),
-    ...(adrCapped ? { reasons: [...s.reasons, `target capped within ${opts!.maxDailyAtrMultiple}× Daily ATR`] } : {}),
+    ...(extraReasons.length > 0 ? { reasons: [...s.reasons, ...extraReasons] } : {}),
   };
 }
 
@@ -1289,10 +1336,11 @@ export class LiveAnalyzer {
       const bias = closed.length > 0 ? trendBias15(closed) : null;
       const ltp = this.src.ltp(t.instrumentKey);
       const stretch = vwapStretchAtr(closed, ltp);
-      // Every setup is priced at the live LTP: swing strategies read yesterday's close.
+      // Evaluate on closed bars first (B13 fix): guard stop and compute target BEFORE
+      // repricing entry to live LTP, so chasing live price degrades R:R instead of pushing targets higher.
       const r = analyzeHybrid(
         {
-          instrumentKey: t.instrumentKey, symbol: t.symbol, intraday, daily: this.src.daily(t.instrumentKey), clock: this.clock, ltp,
+          instrumentKey: t.instrumentKey, symbol: t.symbol, intraday, daily: this.src.daily(t.instrumentKey), clock: this.clock, ltp: null,
           options: this.src.options?.(t.instrumentKey) ?? null,
         },
         {
@@ -1308,10 +1356,11 @@ export class LiveAnalyzer {
       const todayKey = istDateKey(this.clock.now());
       const todayOpen = closed.find((c) => istDateKey(new Date(c.ts)) === todayKey)?.open ?? null;
       const dAtr = priorDailyAtr(daily, todayKey);
-      const sessionMinutesLeft = Math.max(0, SESSION.SQUARE_OFF - istMinutes(this.clock.now()));
+      const nowMins = istMinutes(this.clock.now());
+      const sessionMinutesLeft = Math.max(0, SESSION.SQUARE_OFF - nowMins);
       for (const found of [r.best.INTRADAY, r.best.SWING]) {
         if (!found) continue;
-        // Guard stop cluster FIRST, then compute targetR & ADR cap from final stop distance.
+        // 1. Guard stop cluster on the closed-bar setup.
         const guarded = cfg.stopClusterGuard && found.style === 'INTRADAY' ? guardSetupStop(found, closed) : found;
         const route = routeFor(guarded.style, t, cfg, ctx.mode !== 'LIVE' && cfg.paperAggressive).route;
         const rankKey: RankCategory = route === 'FNO' ? 'FNO' : guarded.style;
@@ -1320,12 +1369,19 @@ export class LiveAnalyzer {
         const targetR = ctx.mode === 'LIVE'
           ? ctx.learnedTargetR?.(guarded.primaryStrategyId, rankKey) ?? cfg.targetR
           : cfg.targetR;
-        const s = guarded.style === 'INTRADAY'
+        // 2. Restate & structurally cap target on closed-bar entry BEFORE live LTP repricing.
+        const restated = guarded.style === 'INTRADAY'
           ? restateTarget(guarded, targetR, {
             dailyAtr: dAtr, dayOpen: todayOpen, maxDailyAtrMultiple: cfg.maxTargetDailyAtr, minRoomDailyAtr: cfg.minRoomDailyAtr,
-            sessionMinutesLeft,
+            sessionMinutesLeft, closed, useStructureTarget: cfg.structureTargetCap, minutesIst: nowMins,
           })
           : guarded;
+        // 3. Reprice entry to live LTP while keeping structural stop & target fixed.
+        let s = restated;
+        if (ltp !== null && ltp > 0 && !restated.invalidReason) {
+          const repriced = repriceToMarket(restated, ltp);
+          s = { ...repriced.setup, invalidReason: repriced.invalid };
+        }
         const def = getStrategy(s.primaryStrategyId);
         const tfStep = def?.timeframe === '15m' ? 3 : 1;
         const key = `${t.instrumentKey}|${s.style}`;

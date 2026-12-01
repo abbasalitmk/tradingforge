@@ -60,10 +60,11 @@ export class BbRsiReversionProfile implements StrategyProfile {
     const frame = intradayFrame(ctx, this.warmupBars);
     if (!frame) return null;
     const { candles, session, last } = frame;
+    if (session.length < 2) return null;
     const p = this.p;
     const c = closes(candles);
     const n = c.length;
-    const prevBar = candles[n - 2]!;
+    const prevBar = session[session.length - 2]!;
 
     // The regime going INTO the stretch: the stretch's own bars lift ADX, so
     // read it before the pierce-and-reclaim pair.
@@ -97,12 +98,11 @@ export class BbRsiReversionProfile implements StrategyProfile {
 
     const rsiExtreme = long ? Math.min(r1, r0) : Math.max(r1, r0);
     const checks: Confluence[] = [
-      { name: 'range', passed: true, weight: 3, detail: `ADX ${fmt(adxNow, 1)} < ${p.maxAdx}: ranging` },
-      { name: 'pierce', passed: true, weight: 3, detail: `Pierced the ${p.bbStdDev}-SD ${long ? 'lower' : 'upper'} band` },
-      { name: 'rsiExtreme', passed: true, weight: 3, detail: `RSI ${fmt(rsiExtreme, 1)} ${long ? 'oversold' : 'overbought'}` },
-      { name: 'backInside', passed: true, weight: 2, detail: 'Closed back inside the band' },
-      { name: 'rejectionWick', passed: rejectionWick(last, side) >= 0.3 || rejectionWick(prevBar, side) >= 0.3, weight: 1, detail: 'Rejection wick at the band' },
-      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 1, detail: 'Reversal bar closed near its extreme' },
+      { name: 'quietRange', passed: adxNow <= p.maxAdx * 0.85, weight: 2, detail: `ADX ${fmt(adxNow, 1)} < ${p.maxAdx}: ranging` },
+      { name: 'deepRsi', passed: long ? rsiExtreme <= p.rsiOversold - 3 : rsiExtreme >= p.rsiOverbought + 3, weight: 2, detail: `RSI ${fmt(rsiExtreme, 1)} deeply ${long ? 'oversold' : 'overbought'}` },
+      { name: 'vwapReward', passed: reward / stopDistance >= Math.max(1.5, p.minRewardRisk), weight: 2, detail: `R:R to VWAP ${(reward / stopDistance).toFixed(2)}` },
+      { name: 'rejectionWick', passed: rejectionWick(last, side) >= 0.25 || rejectionWick(prevBar, side) >= 0.25, weight: 2, detail: 'Rejection wick at the band' },
+      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 2, detail: 'Reversal bar closed near its extreme' },
     ];
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
@@ -112,7 +112,7 @@ export class BbRsiReversionProfile implements StrategyProfile {
 
     return buildSignal({
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
-      indicators: { atr: atrNow, adx: adxNow, rsi: rsiExtreme, bbLower: lo1, bbUpper: up1, vwap: vwNow },
+      indicators: { atr: atrNow, adx: adxNow, rsi: rsiExtreme, bbLower: lo1, bbUpper: up1, vwap: vwNow, triggerPrice: long ? lo1 : up1 },
     });
   }
 }

@@ -1,5 +1,5 @@
-import type { Candle, Signal, Side, TradingStyle } from '@tradeforger/core';
-import { latest, atr } from '@tradeforger/indicators';
+import { istMinutes, SESSION, type Candle, type Signal, type Side, type TradingStyle } from '@tradeforger/core';
+import { latest, atr, adx } from '@tradeforger/indicators';
 import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
@@ -66,11 +66,14 @@ export class FailedBreakoutProfile implements StrategyProfile {
     const n = session.length;
     if (n < p.openingBars + 2) return null;
 
-    const opening = session.slice(0, p.openingBars);
-    const levels: Level[] = [
-      { name: 'opening-range high', price: Math.max(...opening.map((b) => b.high)), fade: 'SELL' },
-      { name: 'opening-range low', price: Math.min(...opening.map((b) => b.low)), fade: 'BUY' },
-    ];
+    const levels: Level[] = [];
+    if (istMinutes(new Date(session[0]!.ts)) <= SESSION.OPEN + 5) {
+      const opening = session.slice(0, p.openingBars);
+      levels.push(
+        { name: 'opening-range high', price: Math.max(...opening.map((b) => b.high)), fade: 'SELL' },
+        { name: 'opening-range low', price: Math.min(...opening.map((b) => b.low)), fade: 'BUY' },
+      );
+    }
     const prev = dayLevels(priorSession(candles, sessionStart));
     if (prev) {
       levels.push({ name: 'previous-day high', price: prev.high, fade: 'SELL' });
@@ -92,7 +95,8 @@ export class FailedBreakoutProfile implements StrategyProfile {
         const avg = avgVolume(candles, idx, p.volumePeriod);
         const volRatio = avg ? candles[idx]!.volume / avg : Infinity;
         if (volRatio >= p.maxBreakoutVolumeRatio) continue;
-        return this.signal(ctx, candles, session, last, lv, outside, volRatio, k);
+        const sig = this.signal(ctx, candles, session, last, lv, outside, volRatio, k);
+        if (sig) return sig;
       }
     }
     return null;
@@ -108,17 +112,21 @@ export class FailedBreakoutProfile implements StrategyProfile {
     const dir = long ? 1 : -1;
     const atrNow = latest(atr(candles, p.atrPeriod));
     if (atrNow === null || atrNow <= 0) return null;
+    // Require an actual reversal reclaim bar; read pre-break ADX to down-weight trend-day fades.
+    const adxSeries = adx(candles, 14).adx;
+    const adxPre = adxSeries[Math.max(0, candles.length - 1 - barsOutside - 1)] ?? null;
+    if ((last.close - last.open) * dir <= 0) return null;
+
     const price = last.close;
     const extreme = long ? Math.min(...outside.map((b) => b.low), last.low) : Math.max(...outside.map((b) => b.high), last.high);
     const vwNow = sessionVwap(session)[session.length - 1]!;
 
     const checks: Confluence[] = [
-      { name: 'trap', passed: true, weight: 3, detail: `Broke the ${lv.name} ₹${lv.price.toFixed(2)} and closed back inside within ${barsOutside} bar${barsOutside > 1 ? 's' : ''}` },
-      { name: 'thinBreakout', passed: true, weight: 3, detail: `Breakout volume only ${fmt(volRatio, 2)}x average` },
-      { name: 'reversalBar', passed: (last.close - last.open) * dir > 0, weight: 2, detail: `Reclaim bar closed ${long ? 'up' : 'down'}` },
-      { name: 'rejectionWick', passed: rejectionWick(last, side) >= 0.3, weight: 1, detail: 'Rejection wick through the level' },
-      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 1, detail: 'Reclaim bar closed near its extreme' },
-      { name: 'vwapRoom', passed: (vwNow - price) * dir > 0, weight: 1, detail: `Session VWAP ₹${vwNow.toFixed(2)} on the target side` },
+      { name: 'thinBreakout', passed: volRatio <= Math.min(1.0, p.maxBreakoutVolumeRatio), weight: 2, detail: `Breakout volume only ${fmt(volRatio, 2)}x average (trapped ${barsOutside} bar${barsOutside > 1 ? 's' : ''})` },
+      { name: 'rejectionWick', passed: rejectionWick(last, side) >= 0.25, weight: 1, detail: 'Rejection wick through the level' },
+      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 3, detail: 'Reclaim bar closed near its extreme' },
+      { name: 'vwapRoom', passed: (vwNow - price) * dir > 0, weight: 2, detail: `Session VWAP ₹${vwNow.toFixed(2)} on the target side` },
+      { name: 'rangeRegime', passed: adxPre === null || adxPre < 25, weight: 2, detail: `Pre-break ADX ${fmt(adxPre, 1)} non-trending regime` },
     ];
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
@@ -130,7 +138,7 @@ export class FailedBreakoutProfile implements StrategyProfile {
 
     return buildSignal({
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
-      indicators: { atr: atrNow, level: lv.price, breakoutVolumeRatio: volRatio, trapExtreme: extreme, vwap: vwNow },
+      indicators: { atr: atrNow, level: lv.price, triggerPrice: lv.price, breakoutVolumeRatio: volRatio, trapExtreme: extreme, vwap: vwNow, adx: adxPre ?? 0 },
     });
   }
 }

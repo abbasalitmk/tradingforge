@@ -23,6 +23,13 @@ export function latest(s: Series): number | null {
   return null;
 }
 
+/** Exact value at the final bar without falling back to stale earlier bars. */
+export function atLast(s: Series): number | null {
+  if (s.length === 0) return null;
+  const v = s[s.length - 1];
+  return v !== null && v !== undefined ? v : null;
+}
+
 /** Value `n` bars back from the end. */
 export function prior(s: Series, n: number): number | null {
   const v = s[s.length - 1 - n];

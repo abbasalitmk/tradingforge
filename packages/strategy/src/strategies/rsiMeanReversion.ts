@@ -4,7 +4,7 @@ import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
-import { visibleCandles, riskGeometry, buildSignal, fmt } from './common.ts';
+import { dailyVisibleCandles, riskGeometry, buildSignal, fmt } from './common.ts';
 
 export interface RsiMeanReversionParams {
   readonly rsiPeriod: number;
@@ -66,7 +66,7 @@ export class RsiMeanReversionProfile implements StrategyProfile {
 
   evaluate(ctx: StrategyContext): Signal | null {
     const p = this.p;
-    const candles = visibleCandles(ctx.candles, ctx.clock.ms());
+    const candles = dailyVisibleCandles(ctx.candles, ctx.clock.ms());
     const n = candles.length;
     if (n < this.warmupBars) return null;
 
@@ -95,7 +95,10 @@ export class RsiMeanReversionProfile implements StrategyProfile {
     const shortMa = latest(sma(c, p.exitMaPeriod));
     let against = 0;
     for (let i = n - 1; i > 0 && (c[i - 1]! - c[i]!) * dir > 0; i--) against++;
+    const drop1 = (c[Math.max(0, n - 2)]! - price) * dir;
     const drop3 = (c[Math.max(0, n - 4)]! - price) * dir;
+    // Hard crash guard: news/earnings collapses (> 2.8 ATR 1d or > 4.5 ATR 3d) do not mean-revert on schedule.
+    if (drop1 > 2.8 * atrNow || drop3 > 4.5 * atrNow) return null;
 
     const stopDistance = atrNow * p.stopAtrMultiple;
     const lookback = candles.slice(Math.max(0, n - 1 - p.swingLookback), n - 1);
@@ -104,33 +107,26 @@ export class RsiMeanReversionProfile implements StrategyProfile {
       : Math.min(...lookback.map((b) => b.low));
     const swingRoom = (swing - price) * dir;
     const rrDistance = stopDistance * p.targetRR;
-    const useSwing = swingRoom >= stopDistance && swingRoom < rrDistance;
-    const targetDistance = useSwing ? swingRoom : rrDistance;
+    // Fix backwards target paradox: never jump a shallow dip (< 1R swingRoom) to a massive 4-ATR target.
+    const useSwing = swingRoom >= stopDistance * 0.8 && swingRoom < rrDistance;
+    const targetDistance = useSwing ? Math.max(stopDistance, swingRoom) : Math.min(rrDistance, stopDistance * 1.6);
 
     const checks: Confluence[] = [
       {
-        name: 'trend', passed: true, weight: 3,
-        detail: `Close ${long ? 'above' : 'below'} ${trendLabel} ₹${ma.toFixed(2)}`,
-      },
-      {
-        name: 'rsiExtreme', passed: true, weight: 3,
-        detail: `RSI(${p.rsiPeriod}) ${rsiNow.toFixed(1)} ${long ? 'oversold' : 'overbought'}`,
-      },
-      {
         name: 'rsiDeep', passed: long ? rsiNow <= p.oversold / 2 : rsiNow >= 100 - (100 - p.overbought) / 2,
-        weight: 1,
-        detail: 'Extreme reading',
+        weight: 2,
+        detail: `RSI(${p.rsiPeriod}) ${rsiNow.toFixed(1)} extreme ${long ? 'oversold' : 'overbought'}`,
       },
       {
-        name: 'trendSlope', passed: maThen !== null && (ma - maThen) * dir > 0, weight: 2,
+        name: 'trendSlope', passed: maThen !== null && (ma - maThen) * dir > 0, weight: 3,
         detail: `${trendLabel} ${long ? 'rising' : 'falling'}`,
       },
       {
-        name: 'stretched', passed: shortMa !== null && (shortMa - price) * dir > 0, weight: 1,
+        name: 'stretched', passed: shortMa !== null && (shortMa - price) * dir > 0, weight: 2,
         detail: `Close ${long ? 'below' : 'above'} SMA${p.exitMaPeriod}`,
       },
       {
-        name: 'streak', passed: against >= 2, weight: 1,
+        name: 'streak', passed: against >= 2, weight: 2,
         detail: `${against} consecutive ${long ? 'down' : 'up'} closes`,
       },
       {
@@ -138,9 +134,7 @@ export class RsiMeanReversionProfile implements StrategyProfile {
         detail: `Prior swing ${long ? 'high' : 'low'} ₹${swing.toFixed(2)} at least 1R away`,
       },
       {
-        // An orderly dip, not a collapse: a > 4 ATR three-day move is news,
-        // and news-driven gaps do not mean-revert on schedule.
-        name: 'orderly', passed: drop3 <= 4 * atrNow, weight: 1,
+        name: 'orderly', passed: drop3 <= 3.5 * atrNow, weight: 1,
         detail: `Pullback orderly (${fmt(drop3 / atrNow, 1)} ATR over 3 days)`,
       },
     ];
@@ -158,6 +152,8 @@ export class RsiMeanReversionProfile implements StrategyProfile {
         rsi: rsiNow,
         trendMa: ma,
         shortMa: shortMa ?? 0,
+        exitMa: shortMa ?? 0,
+        triggerPrice: price,
         swingLevel: swing,
         targetFromSwing: useSwing ? 1 : 0,
       },

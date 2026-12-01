@@ -195,6 +195,20 @@ describe('screener', () => {
       expect(pickUniverse(midcap, { size: 10, minTurnoverCr: 25, side: 'BUY', sessionMinutes: 565 }).map((x) => x.symbol)).toEqual(['MIDCAP']);
       expect(pickUniverse(midcap, { size: 10, minTurnoverCr: 25, side: 'BUY', sessionMinutes: 800 })).toEqual([]);
     });
+
+    it('multiBucket discovers pre-breakout coils and pullback leaders alongside fresh movers', () => {
+      const pool: QuoteLite[] = [
+        day('MOVER1', 508, 495, 509, 494, 1_000_000),      // +3.7% fresh mover
+        day('COIL1', 491, 490.5, 493, 489, 2_000_000),     // +0.2%, tight 0.8% coil before breakout
+        day('PULLBACK1', 494, 496, 504, 486, 2_000_000),   // +0.8%, mid-range pullback
+        { ...day('ASM5', 508, 495, 509, 494, 1_000_000), upperCircuit: 514.5, lowerCircuit: 465.5 }, // 5% ASM excluded
+      ];
+      const picked = pickUniverse(pool, { size: 6, minTurnoverCr: 1, side: 'BUY', multiBucket: true }).map((x) => x.symbol);
+      expect(picked).toContain('MOVER1');
+      expect(picked).toContain('COIL1');
+      expect(picked).toContain('PULLBACK1');
+      expect(picked).not.toContain('ASM5');
+    });
   });
 
   // A real quote's LTP is the last traded price — the candles' last close here.

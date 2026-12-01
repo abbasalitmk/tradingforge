@@ -71,7 +71,8 @@ export class VwapPullbackProfile implements StrategyProfile {
 
   constructor(params: VwapPullbackParams = DEFAULT_VWAP_PULLBACK) {
     this.p = params;
-    this.warmupBars = Math.max(params.emaSlow, params.atrPeriod) + 5;
+    // ADX(14) needs at least 28 bars to warm up; ensure warmupBars always covers it.
+    this.warmupBars = Math.max(params.emaSlow, params.atrPeriod, 28) + 5;
   }
 
   evaluate(ctx: StrategyContext): Signal | null {
@@ -136,7 +137,8 @@ export class VwapPullbackProfile implements StrategyProfile {
     const wick = rejectionWick(last, side);
     const vwBefore = vw[Math.max(0, windowStart - 1)]!;
     const rsiNow = latest(rsi(c, 14));
-    const prev = candles[n - 2]!;
+    // BUG FIX (B8): index `session` (length `n`), NOT multi-day `candles`!
+    const prev = session[n - 2]!;
     const pullbackVols = session.slice(windowStart, n - 1).map((b) => b.volume);
     const avgPullbackVol = pullbackVols.length
       ? pullbackVols.reduce((a, b) => a + b, 0) / pullbackVols.length
@@ -146,19 +148,14 @@ export class VwapPullbackProfile implements StrategyProfile {
     const strongRejection = wick >= p.minWickRatio && closeLocation(last, side) >= 0.6 && last.volume >= avgPullbackVol;
     if (!brokePullback && !strongRejection) return null;
     if (rsiNow === null || (long ? rsiNow < 45 || rsiNow >= 72 : rsiNow > 55 || rsiNow <= 28)) return null;
+    // Don't enter if the trigger bar has already bolted > 1.5 ATR away from VWAP.
+    if ((price - vwNow) * dir > 1.5 * atrNow) return null;
 
+    const triggerPrice = long ? prev.high : prev.low;
     const checks: Confluence[] = [
       {
-        name: 'trendDay', passed: true, weight: 3,
+        name: 'trendDay', passed: trendShare >= Math.min(0.85, p.minTrendShare + 0.1), weight: 2,
         detail: `Trend day: ${(trendShare * 100).toFixed(0)}% of session closes ${long ? 'above' : 'below'} VWAP`,
-      },
-      {
-        name: 'ema', passed: true, weight: 2,
-        detail: `EMA${p.emaFast} ${long ? '>' : '<'} EMA${p.emaSlow}`,
-      },
-      {
-        name: 'vwapTouch', passed: true, weight: 3,
-        detail: `Pulled back to VWAP ₹${vwNow.toFixed(2)} without closing through it`,
       },
       {
         name: 'rejectionWick', passed: wick >= p.minWickRatio, weight: 2,
@@ -173,21 +170,26 @@ export class VwapPullbackProfile implements StrategyProfile {
         detail: `VWAP sloping ${long ? 'up' : 'down'}`,
       },
       {
-        name: 'triggerVolume', passed: last.volume > avgPullbackVol, weight: 1,
+        name: 'triggerVolume', passed: last.volume > avgPullbackVol, weight: 2,
         detail: 'Trigger bar volume above the pullback average',
       },
       {
+        name: 'closeStrong', passed: closeLocation(last, side) >= 0.65, weight: 2,
+        detail: `Strong close (${(closeLocation(last, side) * 100).toFixed(0)}% of bar)`,
+      },
+      {
         // Room left in the move: not already stretched at the trigger.
-        name: 'rsi', passed: rsiNow !== null && (long ? rsiNow > 40 && rsiNow < 70 : rsiNow < 60 && rsiNow > 30),
-        weight: 1,
-        detail: `RSI ${fmt(rsiNow, 1)} not stretched`,
+        name: 'rsi', passed: long ? rsiNow > 48 && rsiNow < 68 : rsiNow < 52 && rsiNow > 32,
+        weight: 2,
+        detail: `RSI ${fmt(rsiNow, 1)} in trend sweet spot`,
       },
     ];
 
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
-    const structural = (price - extreme) * dir + p.stopBufferAtr * atrNow;
+    // Place stop strictly beyond BOTH the pullback extreme and session VWAP.
+    const structural = Math.max((price - extreme) * dir, (price - vwNow) * dir) + p.stopBufferAtr * atrNow;
     const stopDistance = clampStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
@@ -201,6 +203,7 @@ export class VwapPullbackProfile implements StrategyProfile {
         emaSlow: eSlow,
         trendShare,
         pullbackExtreme: extreme,
+        triggerPrice,
         wick,
         rsi: rsiNow ?? 0,
       },

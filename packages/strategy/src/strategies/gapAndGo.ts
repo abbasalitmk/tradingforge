@@ -83,8 +83,11 @@ export class GapAndGoProfile implements StrategyProfile {
     const firstLow = Math.min(...first.map((b) => b.low));
     const level = long ? firstHigh : firstLow;
     const before = session[n - 2]!;
-    // A fresh break: this bar closed beyond the first candle, the one before did not.
+    // First break of the day only: neither the prior bar nor any earlier post-opening bar broke it.
     if (!((last.close - level) * dir > 0 && (before.close - level) * dir <= 0)) return null;
+    for (let i = p.openingBars; i < n - 1; i++) {
+      if ((session[i]!.close - level) * dir > 0) return null;
+    }
 
     const baseline = openingVolumes(candles, sessionStart, p.openingBars);
     const avgOpening = baseline.length ? baseline.reduce((a, b) => a + b, 0) / baseline.length : 0;
@@ -99,16 +102,18 @@ export class GapAndGoProfile implements StrategyProfile {
     const price = last.close;
     const sessionLow = Math.min(...session.map((b) => b.low));
     const sessionHigh = Math.max(...session.map((b) => b.high));
-    const avgSessionVol = session.slice(0, n - 1).reduce((a, b) => a + b.volume, 0) / (n - 1);
+    // Hard gates: gap must not have been filled and break must hold VWAP side.
+    if (long ? sessionLow <= pdc : sessionHigh >= pdc) return null;
+    if ((price - vwNow) * dir <= 0) return null;
+    const volSample = n > p.openingBars + 1 ? session.slice(1, n - 1) : session.slice(0, n - 1);
+    const avgSessionVol = volSample.reduce((a, b) => a + b.volume, 0) / Math.max(1, volSample.length);
 
     const checks: Confluence[] = [
-      { name: 'gap', passed: true, weight: 3, detail: `Opened ${fmt(gapPct)}% ${long ? 'above' : 'below'} the previous close ₹${pdc.toFixed(2)}` },
-      { name: 'openingRvol', passed: true, weight: 3, detail: `Opening volume ${fmt(rvol, 1)}x earlier sessions' openings` },
-      { name: 'freshBreak', passed: true, weight: 3, detail: `Closed beyond the first 15-min candle's ${long ? 'high' : 'low'} ₹${level.toFixed(2)}` },
-      { name: 'gapHolding', passed: long ? sessionLow > pdc : sessionHigh < pdc, weight: 2, detail: 'Gap not filled' },
-      { name: 'vwapSide', passed: (price - vwNow) * dir > 0, weight: 1, detail: `${long ? 'Above' : 'Below'} session VWAP` },
-      { name: 'breakVolume', passed: last.volume > avgSessionVol, weight: 1, detail: 'Break bar volume above the session average' },
-      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 1, detail: 'Break bar closed near its extreme' },
+      { name: 'gapSweetSpot', passed: Math.abs(gapPct) >= 1.5 && Math.abs(gapPct) <= 4.0, weight: 2, detail: `Opened ${fmt(gapPct)}% ${long ? 'above' : 'below'} the previous close ₹${pdc.toFixed(2)}` },
+      { name: 'openingRvol', passed: rvol >= p.minOpeningRvol * 1.25, weight: 2, detail: `Opening volume ${fmt(rvol, 1)}x earlier sessions' openings` },
+      { name: 'cleanOpen', passed: long ? sessionLow >= open - 0.5 * atrNow : sessionHigh <= open + 0.5 * atrNow, weight: 2, detail: 'Opening pullback stayed shallow' },
+      { name: 'breakVolume', passed: last.volume >= avgSessionVol, weight: 2, detail: 'Break bar volume ≥ session average' },
+      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 2, detail: 'Break bar closed near its extreme' },
     ];
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;

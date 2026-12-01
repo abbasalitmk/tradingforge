@@ -777,12 +777,21 @@ async function enterEquity(signal: Signal, product: Product, ai: AiDecision, met
   if (trader.holds(key)) return { ok: false, reason: 'already holding' };
   if (!verdictNow().allowEntries) return { ok: false, reason: 'circuit breaker tripped' };
 
-  // Retest entry: rest the order back toward the breakout instead of buying the close.
+  // Retest entry: rest the order back toward the breakout trigger instead of buying the candle top.
   const tfMin = getStrategy(meta.strategyId)?.timeframe === '15m' ? 15 : 5;
   const retest = product === 'I' && signal.style === 'INTRADAY' && state.auto.retestEntry && signal.atr > 0;
   if (retest) {
     const dir = signal.side === 'BUY' ? 1 : -1;
-    const level = Math.round(signal.entry - dir * state.auto.retestAtr * signal.atr * 100) as Paise;
+    const pullbackLevel = Math.round(signal.entry - dir * state.auto.retestAtr * signal.atr * 100);
+    const trigRs = signal.indicators?.['triggerPrice'];
+    let level = pullbackLevel as Paise;
+    if (trigRs !== undefined && trigRs > 0) {
+      const trigPaise = Math.round((trigRs + dir * 0.05 * signal.atr) * 100);
+      // Use trigger retest when it sits between stop and current entry (better fill than chasing the top).
+      if ((signal.entry - trigPaise) * dir > 0 && (trigPaise - signal.stopLoss) * dir > 0) {
+        level = (dir === 1 ? Math.max(trigPaise, pullbackLevel) : Math.min(trigPaise, pullbackLevel)) as Paise;
+      }
+    }
     if ((level - signal.stopLoss) * dir <= 0) return { ok: false, reason: 'retest level is beyond the stop' };
     const stopPct = (Math.abs(level - signal.stopLoss) / level) * 100;
     if (state.auto.minStopPct > 0 && stopPct < state.auto.minStopPct) {
@@ -819,6 +828,9 @@ async function enterEquity(signal: Signal, product: Product, ai: AiDecision, met
   });
   if (!funded.ok) return { ok: false, reason: funded.reason };
   qty = funded.quantity;
+  if (qty * signal.entry < 200_000) {
+    return { ok: false, reason: `adjusted ticket ₹${paiseToRupees((qty * signal.entry) as Paise).toFixed(0)} below ₹2,000 minimum — charges would eat edge` };
+  }
 
   // Edge after costs. The strategy's R:R ignores brokerage, STT, exchange fees,
   // GST and stamp duty; on a tight intraday stop those are a large slice of the
@@ -1101,6 +1113,12 @@ const scanner = new MarketScanner({
   client, clock,
   equities: () => equities,
   params: () => registry.activeParams(),
+  cachedIntraday: (key) => {
+    const h = historyCache.get(key) ?? [];
+    const i = intradayCandlesCache.get(key) ?? [];
+    return h.length > 0 || i.length > 0 ? mergeCandles(h, i) : undefined;
+  },
+  cachedDaily: (key) => dailyCandlesCache.get(key),
 });
 
 const RESEARCH_UNIVERSE_SYMBOLS = [
@@ -1382,6 +1400,7 @@ async function refreshAutoUniverse(): Promise<void> {
       side: state.auto.tradeSide,
       sessionMinutes: istMinutes(clock.now()),
       maxSpreadPct: state.auto.maxSpreadPct,
+      multiBucket: true,
     });
     const stay = ranked.filter((q) => autoPicks.has(q.instrumentKey)).slice(0, size);
     const picks = [...stay, ...ranked.filter((q) => !autoPicks.has(q.instrumentKey)).slice(0, size - stay.length)];

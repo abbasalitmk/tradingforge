@@ -57,6 +57,8 @@ export class MarketScanner {
   private readonly clock: Clock;
   private readonly equities: () => readonly EquityInstrument[];
   private readonly params: () => Readonly<Record<string, Params>>;
+  private readonly cachedIntraday: ((key: string) => readonly Candle[] | undefined) | undefined;
+  private readonly cachedDaily: ((key: string) => readonly Candle[] | undefined) | undefined;
   current: ScanJob | null = null;
   private seq = 0;
 
@@ -64,11 +66,15 @@ export class MarketScanner {
     client: UpstoxClient; clock: Clock;
     equities: () => readonly EquityInstrument[];
     params: () => Readonly<Record<string, Params>>;
+    cachedIntraday?: (key: string) => readonly Candle[] | undefined;
+    cachedDaily?: (key: string) => readonly Candle[] | undefined;
   }) {
     this.client = opts.client;
     this.clock = opts.clock;
     this.equities = opts.equities;
     this.params = opts.params;
+    this.cachedIntraday = opts.cachedIntraday;
+    this.cachedDaily = opts.cachedDaily;
   }
 
   start(filters: ScanFilters): { ok: true; job: ScanJob } | { ok: false; error: string } {
@@ -106,6 +112,10 @@ export class MarketScanner {
           // The quote's ohlc.close is the LTP intraday; net_change is vs the previous close.
           prevClose: q.last_price - (q.net_change ?? 0),
           volume: q.volume ?? 0,
+          bid: q.depth?.buy?.[0]?.price ?? 0,
+          ask: q.depth?.sell?.[0]?.price ?? 0,
+          ...(q.upper_circuit_limit ? { upperCircuit: q.upper_circuit_limit } : {}),
+          ...(q.lower_circuit_limit ? { lowerCircuit: q.lower_circuit_limit } : {}),
         });
       }
       job.done += 1;
@@ -127,15 +137,19 @@ export class MarketScanner {
 
     const candidates: ScanCandidate[] = [];
     for (const q of shortlist) {
+      const warm5m = wantIntraday ? this.cachedIntraday?.(q.instrumentKey) : undefined;
+      const warm1d = wantDaily ? this.cachedDaily?.(q.instrumentKey) : undefined;
+      const useWarm5m = warm5m !== undefined && warm5m.length >= 60;
+      const useWarm1d = warm1d !== undefined && warm1d.length >= 60;
       const [hist, intra, daily] = await Promise.all([
-        wantIntraday ? this.client.historicalCandles(q.instrumentKey, 'minutes', 5, yesterday, weekAgo) : null,
-        wantIntraday ? this.client.intradayCandles(q.instrumentKey, 'minutes', 5) : null,
-        wantDaily ? this.client.historicalCandles(q.instrumentKey, 'days', 1, today, yearAgo) : null,
+        wantIntraday && !useWarm5m ? this.client.historicalCandles(q.instrumentKey, 'minutes', 5, yesterday, weekAgo) : null,
+        wantIntraday && !useWarm5m ? this.client.intradayCandles(q.instrumentKey, 'minutes', 5) : null,
+        wantDaily && !useWarm1d ? this.client.historicalCandles(q.instrumentKey, 'days', 1, today, yearAgo) : null,
       ]);
       candidates.push({
         ...q,
-        intraday: mergeCandles(hist?.ok ? hist.value : [], intra?.ok ? intra.value : []),
-        daily: daily?.ok ? daily.value : [],
+        intraday: useWarm5m ? warm5m : mergeCandles(hist?.ok ? hist.value : [], intra?.ok ? intra.value : []),
+        daily: useWarm1d ? warm1d : (daily?.ok ? daily.value : []),
       });
       job.done += 1;
     }

@@ -51,7 +51,7 @@ export class EmaCrossProfile implements StrategyProfile {
 
   constructor(params: EmaCrossParams = DEFAULT_EMA_CROSS) {
     this.p = params;
-    this.warmupBars = Math.max(params.emaSlow, params.atrPeriod) * 2 + 2;
+    this.warmupBars = Math.max(params.emaSlow * 2 + 2, params.atrPeriod * 2 + 2, 55);
   }
 
   evaluate(ctx: StrategyContext): Signal | null {
@@ -72,10 +72,19 @@ export class EmaCrossProfile implements StrategyProfile {
     const long = side === 'BUY';
     const dir = long ? 1 : -1;
 
-    const c15 = completeBars15(candles).map((b) => b.close);
+    // Higher-timeframe alignment: 5m checks 15m EMA20/50; 15m checks daily higherTf EMA20 (when supplied) or 15m EMA20/50.
+    const bars15 = completeBars15(candles);
+    const isAlready15m = bars15.length === candles.length;
+    const c15 = bars15.map((b) => b.close);
     const e20 = latest(ema(c15, 20));
     const e50 = latest(ema(c15, 50));
     if (e20 === null || e50 === null || (e20 - e50) * dir <= 0) return null;
+    if (isAlready15m && ctx.higherTf && ctx.higherTf.length >= 22) {
+      const dc = closes(ctx.higherTf);
+      const dEma20 = latest(ema(dc, 20));
+      const dLast = dc[dc.length - 1]!;
+      if (dEma20 !== null && (dLast - dEma20) * dir <= 0) return null;
+    }
 
     const adxNow = latest(adx(candles, 14).adx);
     if (adxNow === null || adxNow <= p.minAdx) return null;
@@ -88,16 +97,20 @@ export class EmaCrossProfile implements StrategyProfile {
 
     const price = last.close;
     const vwNow = sessionVwap(session)[session.length - 1]!;
-    const recent = candles.slice(-p.swingBars);
+    // Hard VWAP & candle direction gates.
+    if ((price - vwNow) * dir <= 0) return null;
+    if ((last.close - last.open) * dir <= 0) return null;
+
+    // Keep swing stop inside today's session so overnight gaps never bloat stop distance.
+    const recent = session.slice(-Math.min(p.swingBars, session.length));
     const swing = long ? Math.min(...recent.map((b) => b.low)) : Math.max(...recent.map((b) => b.high));
 
     const checks: Confluence[] = [
-      { name: 'cross', passed: true, weight: 3, detail: `EMA${p.emaFast} crossed ${long ? 'above' : 'below'} EMA${p.emaSlow} on the closed bar` },
-      { name: 'mtf15', passed: true, weight: 3, detail: `15-min EMA20 ${long ? '>' : '<'} EMA50` },
-      { name: 'adx', passed: true, weight: 2, detail: `ADX ${fmt(adxNow, 1)} > ${p.minAdx}` },
-      { name: 'vwapSide', passed: (price - vwNow) * dir > 0, weight: 1, detail: `${long ? 'Above' : 'Below'} session VWAP` },
-      { name: 'volume', passed: true, weight: 1, detail: `RVOL ${fmt(rvol)}x` },
-      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 1, detail: 'Cross bar closed near its extreme' },
+      { name: 'adxStrong', passed: adxNow >= p.minAdx + 3, weight: 2, detail: `ADX ${fmt(adxNow, 1)} strong trend` },
+      { name: 'volumeSurge', passed: (rvol ?? 0) >= Math.max(p.minRelativeVolume * 1.15, 1.3), weight: 2, detail: `RVOL ${fmt(rvol)}x` },
+      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 2, detail: 'Cross bar closed near its extreme' },
+      { name: 'rsiRoom', passed: long ? rsiNow >= 50 && rsiNow < 68 : rsiNow <= 50 && rsiNow > 32, weight: 2, detail: `RSI ${fmt(rsiNow, 1)} with room` },
+      { name: 'priceSide', passed: (price - f1) * dir > 0, weight: 2, detail: `Price ${long ? 'above' : 'below'} EMA${p.emaFast}` },
     ];
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
@@ -109,7 +122,7 @@ export class EmaCrossProfile implements StrategyProfile {
 
     return buildSignal({
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
-      indicators: { atr: atrNow, emaFast: f1, emaSlow: s1, ema20_15m: e20, ema50_15m: e50, adx: adxNow, vwap: vwNow, swing, rvol: rvol ?? 0, rsi: rsiNow },
+      indicators: { atr: atrNow, emaFast: f1, emaSlow: s1, ema20_15m: e20, ema50_15m: e50, adx: adxNow, vwap: vwNow, swing, triggerPrice: f1, rvol: rvol ?? 0, rsi: rsiNow },
     });
   }
 }

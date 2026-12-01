@@ -73,9 +73,11 @@ export class PdhCprProfile implements StrategyProfile {
     if (!prev) return null;
     const range = cpr(prev.high, prev.low, prev.close);
     if (range.widthPct > p.maxCprWidthPct) return null;
+    // Require at least 2 bars today so bar-0 never compares against yesterday's 15:25 close (gap-open bug).
+    if (session.length < 2) return null;
 
     const n = candles.length;
-    const before = candles[n - 2]!;
+    const before = session[session.length - 2]!;
     let side: Side;
     if (last.close > prev.high && before.close <= prev.high) side = 'BUY';
     else if (last.close < prev.low && before.close >= prev.low) side = 'SELL';
@@ -84,23 +86,35 @@ export class PdhCprProfile implements StrategyProfile {
     const dir = long ? 1 : -1;
     const level = long ? prev.high : prev.low;
 
+    // First break of the day only: ignore choppy re-crosses after an earlier break already occurred.
+    for (let i = 0; i < session.length - 1; i++) {
+      if ((session[i]!.close - level) * dir > 0) return null;
+    }
+
     const avg = avgVolume(candles, n - 1, p.volumePeriod);
     const volRatio = avg ? last.volume / avg : 0;
     if (volRatio < p.minVolumeRatio) return null;
     const atrNow = latest(atr(candles, p.atrPeriod));
     if (atrNow === null || atrNow <= 0) return null;
 
+    // Avoid wide balanced outside days that have narrow CPR despite huge prior-day range.
+    const prevRange = prev.high - prev.low;
+    if (ctx.higherTf && ctx.higherTf.length >= 16) {
+      const dailyAtr = latest(atr(ctx.higherTf, 14));
+      if (dailyAtr !== null && dailyAtr > 0 && prevRange > 1.35 * dailyAtr) return null;
+    }
+
     const price = last.close;
     const vwNow = sessionVwap(session)[session.length - 1]!;
-    const cprEdge = long ? Math.max(range.tc, range.bc) : Math.min(range.tc, range.bc);
+    // Hard VWAP & candle direction alignment.
+    if ((price - vwNow) * dir <= 0) return null;
+    if ((last.close - last.open) * dir <= 0) return null;
 
     const checks: Confluence[] = [
-      { name: 'narrowCpr', passed: true, weight: 3, detail: `Narrow CPR ${fmt(range.widthPct)}% of pivot` },
-      { name: 'breakout', passed: true, weight: 3, detail: `Closed beyond the previous day's ${long ? 'high' : 'low'} ₹${level.toFixed(2)}` },
-      { name: 'volume', passed: true, weight: 3, detail: `Breakout volume ${fmt(volRatio, 1)}x average` },
-      { name: 'vwapSide', passed: (price - vwNow) * dir > 0, weight: 1, detail: `${long ? 'Above' : 'Below'} session VWAP` },
-      { name: 'beyondCpr', passed: (price - cprEdge) * dir > 0, weight: 1, detail: `${long ? 'Above' : 'Below'} the CPR` },
-      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 1, detail: 'Breakout bar closed near its extreme' },
+      { name: 'tightCpr', passed: range.widthPct <= p.maxCprWidthPct * 0.75, weight: 2, detail: `Narrow CPR ${fmt(range.widthPct)}% of pivot` },
+      { name: 'volumeSurge', passed: volRatio >= Math.max(p.minVolumeRatio, 1.5), weight: 3, detail: `Breakout volume ${fmt(volRatio, 1)}x average` },
+      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 3, detail: 'Breakout bar closed near its extreme' },
+      { name: 'cleanBreak', passed: (price - level) * dir <= 2.5 * atrNow, weight: 2, detail: `Fresh break beyond ${long ? 'PDH' : 'PDL'} ₹${level.toFixed(2)}` },
     ];
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;

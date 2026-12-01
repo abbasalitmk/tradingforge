@@ -1,5 +1,5 @@
 import type { Signal, Side, TradingStyle } from '@tradeforger/core';
-import { closes, latest, atr, bollinger, relativeVolume } from '@tradeforger/indicators';
+import { closes, latest, atr, bollinger, ema, relativeVolume } from '@tradeforger/indicators';
 import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
@@ -70,6 +70,8 @@ export class BbSqueezeProfile implements StrategyProfile {
     const frame = intradayFrame(ctx, this.warmupBars);
     if (!frame) return null;
     const { candles, session, last } = frame;
+    // Require enough bars in today's session so yesterday's 15:25 chop + morning gap never mimics a squeeze.
+    if (session.length < 6) return null;
     const p = this.p;
     const n = candles.length;
 
@@ -105,6 +107,8 @@ export class BbSqueezeProfile implements StrategyProfile {
 
     const atrNow = latest(atr(candles, p.atrPeriod));
     if (atrNow === null || atrNow <= 0) return null;
+    const atrLong = latest(atr(candles, Math.min(50, candles.length - 1))) ?? atrNow;
+    const stopAtrBasis = Math.max(atrNow, atrLong);
 
     const bwNow = bb.bandwidth[n - 1] ?? null;
     const bwPrev = bb.bandwidth[n - 2] ?? null;
@@ -113,45 +117,46 @@ export class BbSqueezeProfile implements StrategyProfile {
     const body = Math.abs(last.close - last.open);
     const range = last.high - last.low;
 
+    // Hard gates: breakout must align with session VWAP and close directionally.
+    if ((price - vwNow) * dir <= 0) return null;
+    if ((last.close - last.open) * dir <= 0) return null;
+
+    // True TTM Squeeze check: BB sat inside Keltner Channel (EMA20 ± 1.5*ATR) on prior bar.
+    const kcMid = ema(c, p.bbPeriod)[n - 2];
+    const ttmSqueeze = kcMid != null && prevUpper < kcMid + 1.5 * atrNow && prevLower > kcMid - 1.5 * atrNow;
+    const triggerPrice = long ? upper : lower;
+
     const checks: Confluence[] = [
       {
-        name: 'squeeze', passed: true, weight: 3,
-        detail: `Bollinger squeeze (bandwidth in bottom ${squeezePct.toFixed(0)}% of ${p.squeezeLookback} bars)`,
+        name: 'deepSqueeze', passed: squeezePct <= p.squeezePercentile / 2 || ttmSqueeze, weight: 3,
+        detail: ttmSqueeze
+          ? `TTM squeeze (BB inside Keltner, ${squeezePct.toFixed(0)}th pct)`
+          : `Deep Bollinger squeeze (${squeezePct.toFixed(0)}th pct)`,
       },
       {
-        name: 'breakout', passed: true, weight: 3,
-        detail: `Closed ${long ? 'above upper' : 'below lower'} band ₹${(long ? upper : lower).toFixed(2)}`,
-      },
-      {
-        name: 'volume', passed: true, weight: 3,
-        detail: `RVOL ${rvol.toFixed(2)}x on the breakout`,
-      },
-      {
-        name: 'expansion', passed: bwNow !== null && bwPrev !== null && bwNow > bwPrev * 1.1, weight: 1,
+        name: 'expansion', passed: bwNow !== null && bwPrev !== null && bwNow > bwPrev * 1.05, weight: 2,
         detail: 'Bandwidth expanding',
       },
       {
-        name: 'vwap', passed: (price - vwNow) * dir > 0, weight: 2,
-        detail: `Price ${long ? 'above' : 'below'} session VWAP`,
+        name: 'volumeSurge', passed: rvol >= p.minRelativeVolume * 1.2, weight: 2,
+        detail: `RVOL ${rvol.toFixed(2)}x on the breakout`,
       },
       {
-        name: 'body', passed: range > 0 && body / range >= 0.5 && (last.close - last.open) * dir > 0
-          && closeLocation(last, side) >= 0.7,
-        weight: 2,
+        name: 'body', passed: range > 0 && body / range >= 0.5 && closeLocation(last, side) >= 0.65,
+        weight: 3,
         detail: 'Decisive breakout bar (large body, close near the extreme)',
       },
       {
-        name: 'deepSqueeze', passed: squeezePct <= p.squeezePercentile / 2, weight: 1,
-        detail: 'Unusually deep squeeze',
+        name: 'vwapRoom', passed: Math.abs(price - vwNow) <= 2.5 * stopAtrBasis, weight: 2,
+        detail: `Breakout near VWAP (not over-extended)`,
       },
     ];
 
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
-    // The middle band is the squeeze's centre of gravity: a breakout that falls
-    // back through it has failed.
-    const stopDistance = clampStop(Math.abs(price - middle), atrNow, p.minStopAtr, p.stopAtrMultiple);
+    // Use max(atr14, atr50) so a tight squeeze does not produce a razor-thin stop.
+    const stopDistance = clampStop(Math.abs(price - middle), stopAtrBasis, p.minStopAtr, p.stopAtrMultiple);
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
@@ -166,6 +171,7 @@ export class BbSqueezeProfile implements StrategyProfile {
         squeezePercentile: squeezePct,
         rvol,
         vwap: vwNow,
+        triggerPrice,
       },
     });
   }
@@ -185,8 +191,8 @@ export const BB_SQUEEZE_BREAKOUT: StrategyDefinition = {
     squeezePercentile: { min: 5, max: 35, step: 5 },
     squeezeWithinBars: { min: 1, max: 10, step: 1 },
     minRelativeVolume: { min: 1, max: 3, step: 0.25 },
-    minStopAtr: { min: 0.25, max: 1.5, step: 0.25 },
-    stopAtrMultiple: { min: 1, max: 3, step: 0.25 },
+    minStopAtr: { min: 0.25, max: 1.0, step: 0.25 },
+    stopAtrMultiple: { min: 1.25, max: 3, step: 0.25 },
     targetRR: { min: 1.2, max: 4, step: 0.25 },
     minConfidence: { min: 40, max: 90, step: 5 },
   },

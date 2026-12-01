@@ -1,15 +1,13 @@
-import {
-  type Candle, type Signal, type TradingStyle, type Paise,
-  newSignalId, rupeesToPaise,
-} from '@tradeforger/core';
+import type { Signal, TradingStyle } from '@tradeforger/core';
 import {
   closes, latest, prior, ema, atr, macd, adx,
   rsi, relativeVolume, findLevels,
 } from '@tradeforger/indicators';
 import {
   type StrategyProfile, type StrategyContext, type Confluence,
-  scoreConfluence, passedNames,
+  scoreConfluence,
 } from './profile.ts';
+import { dailyVisibleCandles, riskGeometry, buildSignal } from './strategies/common.ts';
 
 export interface SwingParams {
   readonly emaFastPeriod: number;
@@ -21,6 +19,8 @@ export interface SwingParams {
   readonly minAdx: number;
   readonly rsiMin: number;
   readonly rsiMax: number;
+  /** 0/1. Equity delivery cannot be held short overnight in India, so off by default. */
+  readonly allowShort?: number;
   readonly minConfidence: number;
 }
 
@@ -61,7 +61,7 @@ export class SwingProfile implements StrategyProfile {
   }
 
   evaluate(ctx: StrategyContext): Signal | null {
-    const { candles } = ctx;
+    const candles = dailyVisibleCandles(ctx.candles, ctx.clock.ms());
     if (candles.length < this.warmupBars) return null;
 
     const last = candles[candles.length - 1]!;
@@ -83,13 +83,18 @@ export class SwingProfile implements StrategyProfile {
     const emaSep = Math.abs(emaFast - emaSlow) / emaSlow;
     if (emaSep < 0.003) return null;
 
-    // Trend direction determined by EMA alignment
-    const isBullTrend = emaFast > emaSlow;
-    const isBearTrend = emaFast < emaSlow;
+    // Trend direction determined by EMA alignment (delivery is long-only unless allowShort >= 1)
+    const isBullTrend = emaFast > emaSlow && price > emaSlow;
+    const isBearTrend = (this.p.allowShort ?? 0) >= 1 && emaFast < emaSlow && price < emaSlow;
     if (!isBullTrend && !isBearTrend) return null;
 
     const side = isBullTrend ? 'BUY' : 'SELL';
     const long = side === 'BUY';
+
+    // Pullback proximity hard gate: avoid chasing stocks extended > 6% above EMA20.
+    const emaDistancePct = Math.abs(price - emaFast) / price;
+    if (emaDistancePct > 0.06) return null;
+    const nearEma = emaDistancePct <= 0.035;
 
     const macdRes = macd(c, 12, 26, 9);
     const macdHist = latest(macdRes.histogram);
@@ -103,10 +108,6 @@ export class SwingProfile implements StrategyProfile {
       ? levels.support.find((s) => Math.abs(price - s.price) / price <= 0.02)
       : levels.resistance.find((r) => Math.abs(price - r.price) / price <= 0.02);
 
-    // Pullback proximity check: price within 2.5% of EMA fast
-    const emaDistancePct = Math.abs(price - emaFast) / price;
-    const nearEma = emaDistancePct <= 0.035;
-
     // MACD momentum: expanding in trend direction
     const macdAligned = long
       ? (macdHist !== null && macdHist > 0) || (macdHist !== null && macdHistPrior !== null && macdHist > macdHistPrior)
@@ -119,12 +120,6 @@ export class SwingProfile implements StrategyProfile {
 
     const checks: Confluence[] = [
       {
-        name: 'trend_ema',
-        passed: long ? emaFast > emaSlow && price > emaSlow : emaFast < emaSlow && price < emaSlow,
-        weight: 3,
-        detail: `EMA${this.p.emaFastPeriod} ${long ? '>' : '<'} EMA${this.p.emaSlowPeriod} trend aligned`,
-      },
-      {
         name: 'pullback_zone',
         passed: nearEma,
         weight: 3,
@@ -133,7 +128,7 @@ export class SwingProfile implements StrategyProfile {
       {
         name: 'macd_momentum',
         passed: macdAligned,
-        weight: 2,
+        weight: 3,
         detail: `MACD histogram ${macdHist && macdHist > 0 ? 'bullish' : 'bearish'} expansion`,
       },
       {
@@ -144,9 +139,9 @@ export class SwingProfile implements StrategyProfile {
       },
       {
         name: 'adx_trend_strength',
-        passed: adxNow !== null && adxNow >= this.p.minAdx,
-        weight: 1,
-        detail: `ADX ${adxNow?.toFixed(1) ?? 'n/a'} >= ${this.p.minAdx}`,
+        passed: adxNow >= this.p.minAdx + 2,
+        weight: 2,
+        detail: `ADX ${adxNow.toFixed(1)} strong trend`,
       },
       {
         name: 'volume_participation',
@@ -168,26 +163,11 @@ export class SwingProfile implements StrategyProfile {
     if (confidence < this.p.minConfidence) return null;
 
     const stopDistance = atrNow * this.p.stopAtrMultiple;
-    const entry = rupeesToPaise(price);
-    const stopLoss = rupeesToPaise(long ? price - stopDistance : price + stopDistance);
-    const target = rupeesToPaise(
-      long
-        ? price + stopDistance * this.p.targetRR
-        : price - stopDistance * this.p.targetRR,
-    );
+    const geometry = riskGeometry(side, price, stopDistance, stopDistance * this.p.targetRR);
+    if (!geometry) return null;
 
-    return {
-      id: newSignalId(),
-      instrumentKey: ctx.instrumentKey,
-      symbol: ctx.symbol,
-      style: this.style,
-      side,
-      entry,
-      stopLoss,
-      target,
-      atr: atrNow,
-      confidence,
-      reasons: passedNames(checks),
+    return buildSignal({
+      ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
       indicators: {
         atr: atrNow,
         triggerPrice: Number((long ? last.high + 0.05 : last.low - 0.05).toFixed(2)),
@@ -195,11 +175,10 @@ export class SwingProfile implements StrategyProfile {
         emaSlow,
         rsi: rsiNow ?? 0,
         macdHist: macdHist ?? 0,
-        adx: adxNow ?? 0,
+        adx: adxNow,
         rvol: rvol ?? 0,
         pivotLevel: nearbyLevel?.price ?? 0,
       },
-      generatedAt: ctx.clock.ms(),
-    } satisfies Signal;
+    });
   }
 }

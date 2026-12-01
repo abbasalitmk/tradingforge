@@ -1,17 +1,20 @@
 import {
-  type Candle, type Signal, type TradingStyle, type Paise,
-  newSignalId, rupeesToPaise, istMinutes, istDateKey, SESSION,
+  type Signal, type TradingStyle, type Paise,
+  rupeesToPaise, istMinutes, istDateKey, SESSION,
 } from '@tradeforger/core';
 import {
   closes, latest, ema, atr, supertrend, adx,
-  rsi, vwap, relativeVolume, openingRange, orbState,
+  rsi, relativeVolume, openingRange, orbState,
 } from '@tradeforger/indicators';
 import {
   type StrategyProfile, type StrategyContext, type Confluence,
-  scoreConfluence, passedNames,
+  scoreConfluence,
 } from './profile.ts';
 import { type StrategyDefinition, type Params, tagged, clampParams } from './definition.ts';
-import { inEntryWindow } from './strategies/common.ts';
+import {
+  inEntryWindow, sessionStartIndex, sessionVwap,
+  riskGeometry, buildSignal,
+} from './strategies/common.ts';
 
 export interface IntradayParams {
   readonly orbMinutes: number;
@@ -84,6 +87,8 @@ export class IntradayProfile implements StrategyProfile {
     // Warmup history spans prior sessions; before today's first bar exists the
     // last bar is yesterday's close, and its breakout is not today's trade.
     if (istDateKey(new Date(last.ts)) !== todayKey) return null;
+    const sessionStart = sessionStartIndex(candles);
+    const session = candles.slice(sessionStart);
     const price = last.close;
     const c = closes(candles);
 
@@ -127,11 +132,16 @@ export class IntradayProfile implements StrategyProfile {
     const ema9 = latest(ema(c, 9));
     const ema21 = latest(ema(c, 21));
     const adxNow = latest(adx(candles, 14).adx);
-    const vwapNow = latest(vwap(candles));
+    const vwArr = sessionVwap(session);
+    const vwapNow = vwArr[vwArr.length - 1] ?? null;
     const barRange = last.high - last.low;
     const closeLoc = barRange > 0
       ? (long ? (last.close - last.low) / barRange : (last.high - last.close) / barRange)
       : 0.5;
+    const orbWidth = range.high - range.low;
+
+    // Never trade directly against both Supertrend and session VWAP.
+    if (vwapNow !== null && (long ? price < vwapNow : price > vwapNow) && stDir !== (long ? 1 : -1)) return null;
 
     if (this.opts.hardGates) {
       if (stDir !== (long ? 1 : -1)) return null;
@@ -141,17 +151,18 @@ export class IntradayProfile implements StrategyProfile {
       if (closeLoc < 0.55) return null;
     }
 
+    const triggerPrice = long ? range.high : range.low;
     const checks: Confluence[] = [
       {
         name: 'orb',
-        passed: true,
-        weight: 3,
+        passed: orbWidth <= atrNow * 6,
+        weight: 2,
         detail: `ORB ${state} (${range.low.toFixed(2)}–${range.high.toFixed(2)})`,
       },
       {
         name: 'supertrend',
         passed: stDir === (long ? 1 : -1),
-        weight: 3,
+        weight: 2,
         detail: `Supertrend ${stDir === 1 ? 'up' : 'down'}`,
       },
       {
@@ -168,7 +179,7 @@ export class IntradayProfile implements StrategyProfile {
       },
       {
         name: 'volume',
-        passed: true,
+        passed: rvol !== null && rvol >= Math.max(this.p.minRelativeVolume, 1.2),
         weight: 3,
         detail: `RVOL ${rvol?.toFixed(2) ?? 'n/a'}x`,
       },
@@ -185,11 +196,10 @@ export class IntradayProfile implements StrategyProfile {
         detail: `RSI ${rsiNow.toFixed(1)}`,
       },
       {
-        // Breakout must be decisive, not a wick poking through the level.
-        name: 'closeBeyond',
-        passed: long ? last.close > range.high : last.close < range.low,
-        weight: 2,
-        detail: 'closed beyond the range',
+        name: 'closeStrong',
+        passed: closeLoc >= 0.55 && (last.close - last.open) * (long ? 1 : -1) > 0,
+        weight: 1,
+        detail: `decisive close (${(closeLoc * 100).toFixed(0)}% of bar)`,
       },
     ];
 
@@ -199,26 +209,11 @@ export class IntradayProfile implements StrategyProfile {
     const rawStop = atrNow * this.p.stopAtrMultiple;
     const minFloor = this.opts.minStopPct && this.opts.minStopPct > 0 ? price * (this.opts.minStopPct / 100) : 0;
     const stopDistance = Math.max(rawStop, minFloor);
-    const entry = rupeesToPaise(price);
-    const stopLoss = rupeesToPaise(long ? price - stopDistance : price + stopDistance);
-    const target = rupeesToPaise(
-      long
-        ? price + stopDistance * this.p.targetRR
-        : price - stopDistance * this.p.targetRR,
-    );
+    const geometry = riskGeometry(side, price, stopDistance, stopDistance * this.p.targetRR);
+    if (!geometry) return null;
 
-    return {
-      id: newSignalId(),
-      instrumentKey: ctx.instrumentKey,
-      symbol: ctx.symbol,
-      style: this.style,
-      side,
-      entry,
-      stopLoss,
-      target,
-      atr: atrNow,
-      confidence,
-      reasons: passedNames(checks),
+    return buildSignal({
+      ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
       indicators: {
         atr: atrNow,
         adx: adxNow ?? 0,
@@ -229,10 +224,10 @@ export class IntradayProfile implements StrategyProfile {
         ema21: ema21 ?? 0,
         orbHigh: range.high,
         orbLow: range.low,
+        triggerPrice,
         supertrend: st.value[st.value.length - 1] ?? 0,
       },
-      generatedAt: ctx.clock.ms(),
-    } satisfies Signal;
+    });
   }
 }
 

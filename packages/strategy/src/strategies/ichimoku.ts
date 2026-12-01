@@ -4,7 +4,7 @@ import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
-import { visibleCandles, clampStop, riskGeometry, buildSignal, fmt } from './common.ts';
+import { dailyVisibleCandles, clampStop, riskGeometry, buildSignal, fmt } from './common.ts';
 
 export interface IchimokuParams {
   readonly tenkanPeriod: number;
@@ -68,7 +68,7 @@ export class IchimokuProfile implements StrategyProfile {
 
   evaluate(ctx: StrategyContext): Signal | null {
     const p = this.p;
-    const candles = visibleCandles(ctx.candles, ctx.clock.ms());
+    const candles = dailyVisibleCandles(ctx.candles, ctx.clock.ms());
     const n = candles.length;
     if (n < this.warmupBars) return null;
 
@@ -101,14 +101,20 @@ export class IchimokuProfile implements StrategyProfile {
     const atrNow = latest(atr(candles, p.atrPeriod));
     if (atrNow === null || atrNow <= 0) return null;
 
+    // Hard gates: price must be cleanly outside the Kumo cloud AND on the right side of Kijun.
+    if (long ? price <= cloudTop || price <= kNow : price >= cloudBottom || price >= kNow) return null;
+
+    // Leading cloud projected forward from today's bar (future Kumo color).
+    const leadSpanA = (tNow + kNow) / 2;
+    const leadSpanB = midpoint(candles, n - 1, p.senkouBPeriod);
+    const vols = candles.slice(Math.max(0, n - 21), n - 1).map((b) => b.volume);
+    const avgVol = vols.length ? vols.reduce((a, b) => a + b, 0) / vols.length : 0;
+    const volRatio = avgVol > 0 ? last.volume / avgVol : 1;
+
     const checks: Confluence[] = [
       {
-        name: 'tkCross', passed: true, weight: 3,
-        detail: `Tenkan ${fmt(tNow)} crossed ${long ? 'above' : 'below'} Kijun ${fmt(kNow)}`,
-      },
-      {
-        name: 'cloudSide', passed: long ? price > cloudTop : price < cloudBottom, weight: 3,
-        detail: `Price ${long ? 'above' : 'below'} the cloud (${fmt(cloudBottom)}–${fmt(cloudTop)})`,
+        name: 'leadingCloud', passed: leadSpanB !== null && (leadSpanA - leadSpanB) * dir > 0, weight: 3,
+        detail: `${long ? 'Bullish' : 'Bearish'} leading cloud`,
       },
       {
         name: 'cloudColour', passed: (spanA - spanB) * dir > 0, weight: 2,
@@ -119,22 +125,26 @@ export class IchimokuProfile implements StrategyProfile {
         detail: `Chikou ${long ? 'above' : 'below'} price ${p.displacement} bars ago`,
       },
       {
-        name: 'kijunSlope', passed: kijunThen !== null && (kNow - kijunThen) * dir > 0, weight: 1,
+        name: 'kijunSlope', passed: kijunThen !== null && (kNow - kijunThen) * dir > 0, weight: 2,
         detail: `Kijun ${long ? 'rising' : 'falling'}`,
+      },
+      {
+        name: 'volume', passed: volRatio >= 1.1, weight: 1,
+        detail: `Volume ${volRatio.toFixed(2)}x average`,
       },
     ];
 
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
-    const structural = (price - kNow) * dir;
-    const stopDistance = clampStop(structural > 0 ? structural : p.stopAtrMultiple * atrNow, atrNow, p.minStopAtr, p.stopAtrMultiple);
+    const structural = (price - kNow) * dir + 0.25 * atrNow;
+    const stopDistance = clampStop(structural, atrNow, p.minStopAtr, p.stopAtrMultiple);
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
     return buildSignal({
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
-      indicators: { atr: atrNow, tenkan: tNow, kijun: kNow, spanA, spanB, chikouRef },
+      indicators: { atr: atrNow, tenkan: tNow, kijun: kNow, spanA, spanB, chikouRef, triggerPrice: kNow, volumeRatio: volRatio },
     });
   }
 }

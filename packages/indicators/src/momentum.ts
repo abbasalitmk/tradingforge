@@ -1,4 +1,4 @@
-import type { Candle } from '@tradeforger/core';
+import { istDateKey, type Candle } from '@tradeforger/core';
 import type { Series } from './series.ts';
 
 /**
@@ -19,7 +19,7 @@ export function rsi(data: readonly number[], period = 14): Series {
   }
   gain /= period;
   loss /= period;
-  out[period] = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
+  out[period] = gain === 0 && loss === 0 ? 50 : loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
 
   for (let i = period + 1; i < data.length; i++) {
     const diff = data[i]! - data[i - 1]!;
@@ -27,7 +27,7 @@ export function rsi(data: readonly number[], period = 14): Series {
     const l = diff < 0 ? -diff : 0;
     gain = (gain * (period - 1) + g) / period;
     loss = (loss * (period - 1) + l) / period;
-    out[i] = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
+    out[i] = gain === 0 && loss === 0 ? 50 : loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
   }
   return out;
 }
@@ -106,7 +106,7 @@ export function vwap(candles: readonly Candle[]): Series {
   let currentDay = '';
 
   for (const c of candles) {
-    const day = new Date(c.ts).toISOString().slice(0, 10);
+    const day = istDateKey(new Date(c.ts));
     if (day !== currentDay) {
       currentDay = day;
       cumPV = 0;
