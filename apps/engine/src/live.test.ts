@@ -320,6 +320,27 @@ describe('autonomous entry decision', () => {
     expect(gapScore).toBeGreaterThan(losingQ96Score);
   });
 
+  it('routes PAPER F&O options without equity minStopPct and ranks F&O separately from cash intraday', () => {
+    // Aggressive PAPER routes NIFTY/BANKNIFTY index setups to FNO even when LIVE F&O toggle is off,
+    // allows bearish put signals, and exempts them from the 0.85% cash-equity minStopPct check.
+    const aggPaper = { ...DEFAULT_AUTO, enabled: true, paperAggressive: true, segments: { intraday: true, swing: false, fno: false } };
+    const tightIndexStop = { entry: 25_000, stopLoss: 24_950, target: 25_100, rewardRisk: 2, side: 'SELL' as const, bias: downBias };
+    const paperDecision = decide(setup(tightIndexStop), index, aggPaper, paper);
+    expect(paperDecision.route).toBe('FNO');
+    expect(paperDecision.blockers).toEqual([]);
+    // Cash equity stops under minStopPct (1% default) still block even on aggressive PAPER.
+    expect(decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, aggPaper, paper).blockers.join()).toMatch(/min 1%/);
+    // In LIVE, F&O stays blocked when segments.fno is off and uses the separate FNO ranking when on.
+    const liveFnoOnly = {
+      ...paper,
+      mode: 'LIVE' as const,
+      paperLive: (id: string, style: string) => id === 'OI_WALL_REVERSAL' && style === 'FNO',
+    };
+    const liveWithFnoOn = { ...on, segments: { ...on.segments, fno: true } };
+    expect(decide(setup({ primaryStrategyId: 'ORB_SUPERTREND' }), index, liveWithFnoOn, liveFnoOnly).blockers.join()).toMatch(/not in the top 5 f&o/);
+    expect(decide(setup({ primaryStrategyId: 'OI_WALL_REVERSAL', entry: 25_000, stopLoss: 24_950, target: 25_100, rewardRisk: 2 }), index, liveWithFnoOn, liveFnoOnly)).toEqual({ route: 'FNO', blockers: [] });
+  });
+
   it('rejects out-of-range user settings', () => {
     expect(AutoConfigSchema.safeParse({ ...DEFAULT_AUTO, minRewardRisk: 0.5 }).success).toBe(false);
     expect(AutoConfigSchema.safeParse({ ...DEFAULT_AUTO, confirmSeconds: 0 }).success).toBe(false);

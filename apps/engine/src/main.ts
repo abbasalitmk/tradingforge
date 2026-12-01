@@ -36,7 +36,7 @@ import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts
 import {
   LiveAnalyzer, AutoConfigSchema, DEFAULT_AUTO, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
   staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, tradePriorityScore,
-  type AutoConfig, type ExcursionSample, type FilterStudyRow, type DecisionContext, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
+  type AutoConfig, type ExcursionSample, type FilterStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
 import { ResearchLab } from './research.ts';
@@ -873,7 +873,7 @@ async function sizeFno(plan: FnoPlan, volume: number, aiMultiplier: number): Pro
   }
 
   const deployed = trader.deployed();
-  const sized = sizePosition({
+  const baseInput = {
     mode: state.sizingMode,
     entry: plan.entry,
     stopLoss: plan.stopLoss,
@@ -888,7 +888,12 @@ async function sizeFno(plan: FnoPlan, volume: number, aiMultiplier: number): Pro
     deployedCapital: deployed,
     costPerUnit,
     maxQuantity: Math.min(c.freezeQuantity, cfg.TF_FNO_MAX_LOTS * c.lotSize),
-  }, limitsNow());
+  };
+  let sized = sizePosition(baseInput, limitsNow());
+  // PAPER builds the F&O ranking even when 1 lot's stop exceeds 1% of paperCapital.
+  if (!sized.ok && sized.reason === 'QTY_BELOW_ONE' && trader.activeBroker === 'PAPER' && c.lotSize * costPerUnit <= capitalPaise()) {
+    sized = sizePosition({ ...baseInput, mode: 'FIXED_QTY', fixedQty: c.lotSize }, limitsNow());
+  }
   if (!sized.ok) return { ok: false, reason: `${sized.reason}: ${sized.detail}` };
 
   const lots = Math.floor((sized.result.quantity / c.lotSize) * aiMultiplier);
@@ -898,7 +903,7 @@ async function sizeFno(plan: FnoPlan, volume: number, aiMultiplier: number): Pro
 
 /** Derivatives entry: the underlying's setup becomes an option (or futures) plan. */
 async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: EntryMeta): Promise<EntryResult> {
-  if (!state.fnoEnabled) return { ok: false, reason: 'F&O desk disabled' };
+  if (currentMode() === 'LIVE' && !state.fnoEnabled) return { ok: false, reason: 'F&O desk disabled' };
   if (trader.live(trader.activeBroker).some((p) => p.underlyingSymbol === symbol)) return { ok: false, reason: `already positioned in ${symbol}` };
 
   const planned = await fnoDesk.plan(symbol, signal);
@@ -909,7 +914,9 @@ async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: En
   }
   const { plan } = planned;
   // The filter is on the view: a put is a bearish (SELL) view even though the order buys.
-  if (!sideAllowed(signal.side, state.auto.tradeSide)) {
+  // Aggressive PAPER collects both CE (BUY) and PE (SELL) option trades for the F&O ranking.
+  const allowPaperPut = currentMode() !== 'LIVE' && state.auto.paperAggressive;
+  if (!allowPaperPut && !sideAllowed(signal.side, state.auto.tradeSide)) {
     const reason = `direction filter is ${state.auto.tradeSide} — ${signal.side === 'BUY' ? 'bullish' : 'bearish'} setup refused`;
     fnoDesk.record(fnoDesk.view(symbol, signal, plan, 'REJECTED', reason));
     return { ok: false, reason };
@@ -929,7 +936,16 @@ async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: En
 
   const c = plan.contract;
   feed.subscribe([c.instrumentKey], 'full');
-  if (await primePrice(c.instrumentKey) === null) return fail(`no live quote for ${c.tradingSymbol}`);
+  const primed = await primePrice(c.instrumentKey);
+  if (primed === null) {
+    if (trader.activeBroker === 'PAPER') {
+      const chainPx = paiseToRupees(plan.entry);
+      lastLtp.set(c.instrumentKey, chainPx);
+      paperBroker.onTick({ instrumentKey: c.instrumentKey, ltp: chainPx, ts: clock.ms() });
+    } else {
+      return fail(`no live quote for ${c.tradingSymbol}`);
+    }
+  }
   const funded = await fitToFunds({
     instrumentKey: c.instrumentKey, quantity: sized.qty, lotSize: c.lotSize, side: plan.side, product: 'I', price: paiseToRupees(plan.entry),
   });
@@ -996,7 +1012,7 @@ const MARKET_KEY = 'NSE_INDEX|Nifty 50';
 
 /** Call/put OI walls from the loaded chain of the F&O underlying `key` signals for. */
 function optionWallsFor(key: string): OptionWalls | null {
-  if (!state.fnoEnabled) return null;
+  if (!state.fnoEnabled && currentMode() === 'LIVE') return null;
   for (const d of fnoDesk.states.values()) {
     if (d.signalKey !== key || !d.chain || !d.analytics) continue;
     const { chain, analytics } = d;
@@ -1096,15 +1112,16 @@ let acting = false;
 
 /** What the loop analyses: the watchlist, the F&O underlyings, and the focus stock. */
 function targets(): Target[] {
+  const fnoActive = state.fnoEnabled || currentMode() !== 'LIVE';
   const map = new Map<string, Target>();
   for (const w of watchlist.values()) {
-    const desk = state.fnoEnabled ? fnoDesk.states.get(w.symbol) : undefined;
+    const desk = fnoActive ? fnoDesk.states.get(w.symbol) : undefined;
     map.set(w.instrumentKey, {
       instrumentKey: w.instrumentKey, symbol: w.symbol, cashTradeable: true,
       fnoUnderlying: desk?.signalKey === w.instrumentKey, sector: sectorOf(w.symbol),
     });
   }
-  if (state.fnoEnabled) {
+  if (fnoActive) {
     for (const d of fnoDesk.states.values()) {
       if (!d.signalKey || map.has(d.signalKey)) continue;
       map.set(d.signalKey, {
@@ -1187,6 +1204,7 @@ async function setFnoDesk(on: boolean): Promise<string | null> {
     }
   }
   state.fnoEnabled = on;
+  if (on) void warmMissingCandles();
   if (!on) state.auto = { ...state.auto, segments: { ...state.auto.segments, fno: false } };
   return null;
 }
@@ -1359,9 +1377,11 @@ async function refreshAutoUniverse(): Promise<void> {
 let strategyRecords = new Map<string, StrategyRecord>();
 /**
  * Each strategy's combined PAPER + LIVE record — the ranking and learned targets
- * draw from both modes, split by style so intraday and swing rank separately.
+ * draw from both modes, split across cash Intraday, cash Swing, and F&O.
  */
-let rankingRecords: Record<'INTRADAY' | 'SWING', Map<string, StrategyRecord>> = { INTRADAY: new Map(), SWING: new Map() };
+let rankingRecords: Record<RankCategory, Map<string, StrategyRecord>> = {
+  INTRADAY: new Map(), SWING: new Map(), FNO: new Map(),
+};
 let recentTradeAnalyses: TradeLogEntry[] = [];
 /** Target learned from every intraday PAPER + LIVE trade: LIVE's target for a strategy with too few of its own. */
 let pooledTargetR: number | null = null;
@@ -1443,11 +1463,12 @@ async function refreshStrategyRecords(): Promise<void> {
   const recent = await memory.recent(1000);
   const all = recent.filter((t) => t.strategyId && t.rMultiple !== null && !isOperatorExit(t.exitReason));
   recentTradeAnalyses = recent.slice(0, 25);
-  const recordsOf = (filter: { liveOnly?: boolean; style?: 'INTRADAY' | 'SWING' }): Map<string, StrategyRecord> => {
+  const recordsOf = (filter: { liveOnly?: boolean; style?: 'INTRADAY' | 'SWING'; segment?: 'EQ' | 'FO' }): Map<string, StrategyRecord> => {
     const by = new Map<string, TradeLogEntry[]>();
     for (const t of all) {
       if (filter.liveOnly !== undefined && (t.mode === 'LIVE') !== filter.liveOnly) continue;
       if (filter.style && t.style !== filter.style) continue;
+      if (filter.segment && t.segment !== filter.segment) continue;
       const list = by.get(t.strategyId!) ?? [];
       if (list.length < RECORD_WINDOW) list.push(t); // newest first
       by.set(t.strategyId!, list);
@@ -1455,18 +1476,22 @@ async function refreshStrategyRecords(): Promise<void> {
     return new Map([...by].map(([id, list]) => [id, summarizeStrategyTrades(list)]));
   };
   strategyRecords = recordsOf({ liveOnly: currentMode() === 'LIVE' });
-  rankingRecords = { INTRADAY: recordsOf({ style: 'INTRADAY' }), SWING: recordsOf({ style: 'SWING' }) };
-  const intradayTrades = all.filter((t) => t.style === 'INTRADAY');
+  rankingRecords = {
+    INTRADAY: recordsOf({ style: 'INTRADAY', segment: 'EQ' }),
+    SWING: recordsOf({ style: 'SWING', segment: 'EQ' }),
+    FNO: recordsOf({ segment: 'FO' }),
+  };
+  const intradayTrades = all.filter((t) => t.style === 'INTRADAY' && t.segment !== 'FO');
   pooledTargetR = learnTarget(intradayTrades.slice(0, RECORD_WINDOW * 4), POOLED_TARGET_MIN_TRADES);
   const paperIntraday = intradayTrades.filter((t) => t.mode !== 'LIVE');
   filterStudyRows = filterStudy(paperIntraday.map((t) => ({ rMultiple: t.rMultiple!, paperSkipped: t.paperSkipped ?? [] })));
 }
 
 /**
- * A style's automated ranking across PAPER and LIVE closed trades. Only intraday has
- * a 12-month study prior; swing ranks on live + paper performance alone.
+ * A category's automated ranking across PAPER and LIVE closed trades. Only cash intraday
+ * uses the 12-month study prior; swing and F&O rank on live + paper performance alone.
  */
-function rankingFor(style: 'INTRADAY' | 'SWING') {
+function rankingFor(style: RankCategory) {
   return paperLiveRanking(rankingRecords[style], style === 'INTRADAY' ? state.auto : { ...state.auto, priorOf: () => 0 });
 }
 
@@ -1485,6 +1510,7 @@ function decisionContext(): DecisionContext {
   const rankMap = {
     INTRADAY: new Map(rankingFor('INTRADAY').map((r) => [r.strategyId, r])),
     SWING: new Map(rankingFor('SWING').map((r) => [r.strategyId, r])),
+    FNO: new Map(rankingFor('FNO').map((r) => [r.strategyId, r])),
   };
   return {
     mode: currentMode(),
@@ -1503,7 +1529,9 @@ function decisionContext(): DecisionContext {
     },
     record: (id) => strategyRecords.get(id) ?? null,
     verdict: (id) => registry.activeVerdict(id),
-    learnedTargetR: (id) => rankingRecords.INTRADAY.get(id)?.learnedTargetR ?? pooledTargetR,
+    learnedTargetR: (id, style = 'INTRADAY') =>
+      rankingRecords[style === 'FNO' ? 'FNO' : 'INTRADAY'].get(id)?.learnedTargetR
+      ?? (style === 'FNO' ? null : pooledTargetR),
   };
 }
 
@@ -1591,7 +1619,7 @@ async function liveCycle(): Promise<void> {
   void refreshFocusAi();
   if (!state.auto.enabled || acting || !verdictNow().allowEntries) return;
 
-  const priority = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, s.style) ?? null);
+  const priority = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, s.route === 'FNO' ? 'FNO' : s.style) ?? null);
   let ranked = results
     .flatMap((a) => a.setups.filter((s) => s.eligible).map((s) => ({ a, s })))
     .sort((x, y) => priority(y.s) - priority(x.s) || y.s.quality - x.s.quality);
@@ -1687,7 +1715,11 @@ async function loadCandles(key: string, opts: { onlyMissing?: boolean } = {}): P
  */
 async function warmMissingCandles(): Promise<void> {
   if (warmingCandles) return;
-  const missing = [...watchlist.keys()].filter(
+  const fnoKeys = (state.fnoEnabled || currentMode() !== 'LIVE')
+    ? [...fnoDesk.states.values()].map((d) => d.signalKey).filter(Boolean)
+    : [];
+  const candidates = new Set([...watchlist.keys(), ...fnoKeys]);
+  const missing = [...candidates].filter(
     (k) => (historyCache.get(k)?.length ?? 0) === 0
       || (dailyCandlesCache.get(k)?.length ?? 0) === 0
       || (intradayCandlesCache.get(k)?.length ?? 0) === 0,
@@ -1698,7 +1730,7 @@ async function warmMissingCandles(): Promise<void> {
   try {
     let loaded = 0;
     for (const key of missing) {
-      if (!watchlist.has(key)) continue;
+      if (!candidates.has(key)) continue;
       const { rateLimited } = await loadCandles(key, { onlyMissing: true });
       if (!rateLimited) loaded++;
       await new Promise((r) => setTimeout(r, rateLimited ? 2500 : 160));
@@ -1739,7 +1771,7 @@ function trackedFeedKeys(): string[] {
   return [...new Set([
     MARKET_KEY,
     ...watchlist.keys(),
-    ...(state.fnoEnabled ? fnoDesk.feedKeys() : []),
+    ...(state.fnoEnabled || currentMode() !== 'LIVE' ? fnoDesk.feedKeys() : []),
     ...(state.focus?.instrumentKey ? [state.focus.instrumentKey] : []),
     ...(state.singleTarget?.instrumentKey ? [state.singleTarget.instrumentKey] : []),
     ...trader.live().map((p) => p.instrumentKey),
@@ -2326,8 +2358,8 @@ const server = createServer(async (req, res) => {
       setups: (() => {
         const ctx = decisionContext();
         const enabledSegment = (s: LiveSetup) =>
-          s.style === 'SWING' ? state.auto.segments.swing : (state.auto.segments.intraday || state.auto.segments.fno);
-        const prio = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, s.style) ?? null);
+          s.style === 'SWING' ? state.auto.segments.swing : (state.auto.segments.intraday || state.auto.segments.fno || s.route === 'FNO');
+        const prio = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, s.route === 'FNO' ? 'FNO' : s.style) ?? null);
         return results
           .flatMap((a) => a.setups.filter(enabledSegment))
           .sort((x, y) => Number(y.eligible) - Number(x.eligible) || prio(y) - prio(x) || y.quality - x.quality)
@@ -2357,9 +2389,10 @@ const server = createServer(async (req, res) => {
         record: strategyRecords.get(d.id) ?? null,
         verdict: registry.activeVerdict(d.id),
       })),
-      // Paper results ranked best first; top 5 qualified are promoted to LIVE (`live`).
+      // Paper + LIVE results ranked best first separately for Intraday, Swing, and F&O.
       paperRanking: rankingFor('INTRADAY'),
       paperRankingSwing: rankingFor('SWING'),
+      paperRankingFno: rankingFor('FNO'),
       pooledTargetR,
       filterStudy: filterStudyRows,
       recentTradeAnalyses,
@@ -2933,7 +2966,7 @@ async function main(): Promise<void> {
   // Before the loops start: nothing may enter until every journaled position is accounted for.
   await recoverPositions();
 
-  if (state.fnoEnabled) {
+  if (state.fnoEnabled || currentMode() !== 'LIVE' || cfg.TF_FNO_UNDERLYINGS.length > 0) {
     try {
       await fnoDesk.init(masterContracts ?? undefined);
       console.log(`[fno] master loaded — ${fnoDesk.universe!.size} contracts; desk: ${[...fnoDesk.states.values()].map((s) => `${s.symbol}${s.error ? ` (${s.error})` : ` ${s.expiry}`}`).join(', ')}`);

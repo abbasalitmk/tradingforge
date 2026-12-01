@@ -189,7 +189,10 @@ export function analyzeHybrid(
     const agreeing = voters.filter((v) => v !== lead && v.side === lead.side);
     const opposing = voters.filter((v) => v.side !== lead.side);
     const riskPct = (Math.abs(ls.entry - ls.stopLoss) / ls.entry) * 100;
-    const tooTight = riskPct < MIN_RISK_PCT[style];
+    const minRisk = style === 'INTRADAY' && (input.instrumentKey.startsWith('NSE_FO|') || input.options != null)
+      ? 0.05
+      : MIN_RISK_PCT[style];
+    const tooTight = riskPct < minRisk;
     let quality = setupQuality(ls, agreeing.map((v) => v.signal!), opposing.map((v) => v.signal!));
     if (tooTight) quality = Math.min(quality, UNTRADEABLE_CAP);
     const origEntry = paiseToRupees(ls.entry);

@@ -722,15 +722,16 @@ export interface Target {
   readonly sector?: string | null;
 }
 
+export type RankCategory = 'INTRADAY' | 'SWING' | 'FNO';
+
 export interface DecisionContext {
   readonly mode: Mode;
   /** Strategy has a human-APPROVED registry version. */
   readonly approved: (strategyId: string) => boolean;
-  /** Strategy is in the top of the paper ranking and may lead LIVE entries (`liveFromPaper`). */
-  /** In the top N of its style's paper ranking (intraday and swing rank separately). */
-  readonly paperLive?: (strategyId: string, style: 'INTRADAY' | 'SWING') => boolean;
+  /** In the top N of its style/route paper ranking (intraday, swing, and F&O rank separately). */
+  readonly paperLive?: (strategyId: string, style: RankCategory) => boolean;
   /** Strategy's current ranking metrics across PAPER + LIVE (profitability, PF, composite score). */
-  readonly strategyRank?: (strategyId: string, style: 'INTRADAY' | 'SWING') => StrategyRankSummary | null;
+  readonly strategyRank?: (strategyId: string, style: RankCategory) => StrategyRankSummary | null;
   readonly entriesToday: number;
   /** The entry session now (null outside both), and the entries already made in each. */
   readonly session?: EntrySession | null;
@@ -749,7 +750,7 @@ export interface DecisionContext {
   /** Validation verdict on the parameters in use; null = never validated. */
   readonly verdict?: (strategyId: string) => { status: 'APPROVED' | 'VALIDATED' | 'REJECTED'; oosExpectancyR: number | null } | null;
   /** Target (R) learned from paper excursions for this strategy; null = use `targetR`. Read in LIVE only. */
-  readonly learnedTargetR?: (strategyId: string) => number | null;
+  readonly learnedTargetR?: (strategyId: string, style?: RankCategory) => number | null;
 }
 
 /** Where a setup of this style on this target would be entered, or why it cannot be. */
@@ -757,14 +758,16 @@ export function routeFor(
   style: 'INTRADAY' | 'SWING',
   target: Target,
   cfg: AutoConfig,
+  allowPaperFno = false,
 ): { route: Route | null; blocker: string | null } {
-  // The segment toggles (dashboard strategy mode) hold in PAPER too.
+  // The segment toggles (dashboard strategy mode) hold in PAPER too, except
+  // aggressive PAPER includes F&O so options build their own paper ranking.
   if (style === 'SWING') {
     return target.cashTradeable && cfg.segments.swing
       ? { route: 'EQ_SWING', blocker: null }
       : { route: null, blocker: target.cashTradeable ? 'swing segment off' : 'not cash-tradeable' };
   }
-  if (target.fnoUnderlying && cfg.segments.fno) return { route: 'FNO', blocker: null };
+  if (target.fnoUnderlying && (cfg.segments.fno || allowPaperFno)) return { route: 'FNO', blocker: null };
   if (target.cashTradeable && cfg.segments.intraday) return { route: 'EQ_INTRADAY', blocker: null };
   return { route: null, blocker: target.fnoUnderlying ? 'F&O segment off' : target.cashTradeable ? 'intraday segment off' : 'not cash-tradeable' };
 }
@@ -882,7 +885,7 @@ export function marketBlockers(
 
 /** Blockers that belong to the strategy itself, whatever the instrument. */
 function strategyBlockers(
-  strategyId: string, style: 'INTRADAY' | 'SWING', cfg: AutoConfig, ctx: DecisionContext, strong = false,
+  strategyId: string, style: RankCategory, cfg: AutoConfig, ctx: DecisionContext, strong = false,
 ): string[] {
   const blockers: string[] = [];
   if (cfg.strategies.length > 0 && !cfg.strategies.includes(strategyId)) {
@@ -891,8 +894,9 @@ function strategyBlockers(
   // Paper is where unproven strategies earn their record; real money only
   // follows a strategy a human approved after it passed validation.
   if (ctx.mode === 'LIVE' && !ctx.approved(strategyId) && !(cfg.liveFromPaper && (ctx.paperLive?.(strategyId, style) || strong))) {
+    const label = style === 'FNO' ? 'f&o' : style.toLowerCase();
     blockers.push(cfg.liveFromPaper
-      ? `${strategyId} has no APPROVED version (required in LIVE) and is not in the top ${cfg.liveTopStrategies} ${style.toLowerCase()} paper strategies${cfg.liveTopUnconditional ? '' : ` (needs ${cfg.liveMinPaperTrades}+ paper trades at ≥ ${cfg.liveMinPaperExpectancyR}R)`}${cfg.liveStrongOverride ? ` or a strong setup (quality ≥ ${cfg.liveStrongMinQuality}, ${cfg.liveStrongMinAgreeing}+ agreeing or positive profitability, none against)` : ''}`
+      ? `${strategyId} has no APPROVED version (required in LIVE) and is not in the top ${cfg.liveTopStrategies} ${label} paper strategies${cfg.liveTopUnconditional ? '' : ` (needs ${cfg.liveMinPaperTrades}+ paper trades at ≥ ${cfg.liveMinPaperExpectancyR}R)`}${cfg.liveStrongOverride ? ` or a strong setup (quality ≥ ${cfg.liveStrongMinQuality}, ${cfg.liveStrongMinAgreeing}+ agreeing or positive profitability, none against)` : ''}`
       : `${strategyId} has no APPROVED version (required in LIVE)`);
   }
   const verdict = ctx.verdict?.(strategyId) ?? null;
@@ -919,24 +923,28 @@ export function canLead(
   closed: readonly Candle[] | null = null, peers?: readonly StrategyVote[],
 ): boolean {
   if (!vote.side) return false;
-  if (sideBlocker(vote.side, routeFor(vote.style, target, cfg).route, cfg)) return false;
+  const allowPaperFno = ctx.mode !== 'LIVE' && cfg.paperAggressive;
+  const route = routeFor(vote.style, target, cfg, allowPaperFno).route;
+  if (!(allowPaperFno && route === 'FNO') && sideBlocker(vote.side, route, cfg)) return false;
   const relaxed = ctx.mode !== 'LIVE' && cfg.paperAggressive;
   if (!relaxed && biasBlocker(vote.style, vote.side, bias, cfg, vote.strategyId)) return false;
   if (!relaxed && stretchBlocker(vote.style, vote.side, stretch, cfg, vote.strategyId)) return false;
   // The minimum stop blocks most tight-stop votes; one that will be blocked
   // for it must not hide a wider-stop vote that would pass. Judged on the stop
-  // the stop-cluster guard would leave, as decide() sees it.
+  // the stop-cluster guard would leave, as decide() sees it. Skip equity minStopPct
+  // on F&O routes: index 5m ATR is ~0.08% while option stops are 20–40% of premium.
   const guardedSignal = vote.style === 'INTRADAY' && cfg.stopClusterGuard && closed && vote.signal
     ? guardSignalStop(vote.signal, closed)
     : vote.signal;
-  if (vote.style === 'INTRADAY' && cfg.minStopPct > 0 && guardedSignal) {
+  if (vote.style === 'INTRADAY' && route !== 'FNO' && cfg.minStopPct > 0 && guardedSignal) {
     if (guardedSignal.entry > 0 && (Math.abs(guardedSignal.entry - guardedSignal.stopLoss) / guardedSignal.entry) * 100 < cfg.minStopPct) return false;
   }
-  if (strategyBlockers(vote.strategyId, vote.style, cfg, ctx).length === 0) return true;
+  const rankKey: RankCategory = route === 'FNO' ? 'FNO' : vote.style;
+  if (strategyBlockers(vote.strategyId, rankKey, cfg, ctx).length === 0) return true;
   // Outside the top N in LIVE: allow a high-conviction vote to lead when it forms
   // a strong setup with agreeing peers or proven positive profitability.
   if (ctx.mode !== 'LIVE' || !cfg.liveFromPaper || !cfg.liveStrongOverride) return false;
-  const rank = ctx.strategyRank?.(vote.strategyId, vote.style) ?? null;
+  const rank = ctx.strategyRank?.(vote.strategyId, rankKey) ?? null;
   const agreeing = peers ? peers.filter((p) => p !== vote && p.style === vote.style && p.side === vote.side && p.signal !== null) : [];
   const conflicting = peers ? peers.filter((p) => p.style === vote.style && p.side !== null && p.side !== vote.side && p.signal !== null) : [];
   const sig = guardedSignal ?? vote.signal;
@@ -953,8 +961,8 @@ export function canLead(
     rewardRisk: rr,
     agreeing: agreeing.map((a) => a.strategyId),
     conflicting: conflicting.map((o) => o.strategyId),
-  }, cfg, ctx);
-  return strong && strategyBlockers(vote.strategyId, vote.style, cfg, ctx, true).length === 0;
+  }, cfg, ctx, rankKey);
+  return strong && strategyBlockers(vote.strategyId, rankKey, cfg, ctx, true).length === 0;
 }
 
 /**
@@ -972,12 +980,13 @@ export function isStrongSetup(
   setup: Pick<LiveSetup, 'primaryStrategyId' | 'style' | 'quality' | 'rewardRisk' | 'agreeing' | 'conflicting'>,
   cfg: AutoConfig,
   ctx?: Pick<DecisionContext, 'strategyRank'>,
+  rankKey: RankCategory = setup.style,
 ): boolean {
   if (!cfg.liveStrongOverride || setup.conflicting.length > 0 || setup.quality < cfg.liveStrongMinQuality) {
     return false;
   }
   if (setup.agreeing.length >= cfg.liveStrongMinAgreeing) return true;
-  const rank = ctx?.strategyRank?.(setup.primaryStrategyId, setup.style) ?? null;
+  const rank = ctx?.strategyRank?.(setup.primaryStrategyId, rankKey) ?? null;
   return rank !== null && rank.rankR > 0 && rank.profitFactor >= 1.0 && setup.rewardRisk >= cfg.minRewardRisk;
 }
 
@@ -990,6 +999,7 @@ export function decide(
   const blockers: string[] = [];
   // PAPER builds the ranking's records, so it has its own, much wider caps.
   const paper = ctx.mode !== 'LIVE';
+  const allowPaperFno = paper && cfg.paperAggressive;
   const skipped: PaperSkip[] = [];
   /** A market-context filter: blocks in LIVE, only noted in aggressive PAPER. */
   const context = (code: PaperSkip, reasons: ReadonlyArray<string | null>): void => {
@@ -998,9 +1008,9 @@ export function decide(
     if (paper && cfg.paperAggressive) skipped.push(code);
     else blockers.push(...hit);
   };
-  const { route, blocker } = routeFor(setup.style, target, cfg);
+  const { route, blocker } = routeFor(setup.style, target, cfg, allowPaperFno);
   if (blocker) blockers.push(blocker);
-  const side = sideBlocker(setup.side, route, cfg);
+  const side = allowPaperFno && route === 'FNO' ? null : sideBlocker(setup.side, route, cfg);
   if (side) blockers.push(side);
   context('HTF_BIAS', [biasBlocker(setup.style, setup.side, setup.bias, cfg, setup.primaryStrategyId)]);
   context('VWAP_STRETCH', [stretchBlocker(setup.style, setup.side, setup.vwapStretchAtr, cfg, setup.primaryStrategyId)]);
@@ -1014,18 +1024,22 @@ export function decide(
   if (setup.quality < cfg.minQuality) blockers.push(`quality ${setup.quality} < ${cfg.minQuality}`);
   if (setup.rewardRisk < cfg.minRewardRisk) blockers.push(`R:R ${setup.rewardRisk.toFixed(2)} < ${cfg.minRewardRisk}`);
   const stopPct = setup.entry > 0 ? (Math.abs(setup.entry - setup.stopLoss) / setup.entry) * 100 : 0;
-  if (setup.style === 'INTRADAY' && cfg.minStopPct > 0 && stopPct < cfg.minStopPct) {
+  // Equity brokerage floor does not apply to F&O options (planOption sizes stop on option premium).
+  if (setup.style === 'INTRADAY' && route !== 'FNO' && cfg.minStopPct > 0 && stopPct < cfg.minStopPct) {
     blockers.push(`stop ${stopPct.toFixed(2)}% from entry — charges eat the edge (min ${cfg.minStopPct}%)`);
   }
   if (setup.stableSeconds < cfg.confirmSeconds) blockers.push(`stable ${setup.stableSeconds}s < ${cfg.confirmSeconds}s`);
   if (setup.style === 'INTRADAY' && cfg.maxSetupAgeMin > 0 && setup.stableSeconds > cfg.maxSetupAgeMin * 60) {
     blockers.push(`stale: signalling for ${Math.floor(setup.stableSeconds / 60)} min (max ${cfg.maxSetupAgeMin}) — waiting for a fresh setup`);
   }
-  context('PRICE_RANGE', [
-    cfg.minPrice > 0 && setup.entry < cfg.minPrice ? `price ₹${setup.entry.toFixed(2)} < min ₹${cfg.minPrice}` : null,
-    cfg.maxPrice > 0 && cfg.maxPrice < 500000 && setup.entry > cfg.maxPrice ? `price ₹${setup.entry.toFixed(2)} > max ₹${cfg.maxPrice}` : null,
-  ]);
-  blockers.push(...strategyBlockers(setup.primaryStrategyId, setup.style, cfg, ctx, isStrongSetup(setup, cfg, ctx)));
+  if (route !== 'FNO') {
+    context('PRICE_RANGE', [
+      cfg.minPrice > 0 && setup.entry < cfg.minPrice ? `price ₹${setup.entry.toFixed(2)} < min ₹${cfg.minPrice}` : null,
+      cfg.maxPrice > 0 && cfg.maxPrice < 500000 && setup.entry > cfg.maxPrice ? `price ₹${setup.entry.toFixed(2)} > max ₹${cfg.maxPrice}` : null,
+    ]);
+  }
+  const rankKey: RankCategory = route === 'FNO' ? 'FNO' : setup.style;
+  blockers.push(...strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, isStrongSetup(setup, cfg, ctx, rankKey)));
   const dailyCap = paper ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
   if (ctx.entriesToday >= dailyCap) blockers.push(`daily entry cap ${dailyCap} reached`);
   // Between the LIVE entry sessions only the strongest setups go (session null
@@ -1299,10 +1313,12 @@ export class LiveAnalyzer {
         if (!found) continue;
         // Guard stop cluster FIRST, then compute targetR & ADR cap from final stop distance.
         const guarded = cfg.stopClusterGuard && found.style === 'INTRADAY' ? guardSetupStop(found, closed) : found;
+        const route = routeFor(guarded.style, t, cfg, ctx.mode !== 'LIVE' && cfg.paperAggressive).route;
+        const rankKey: RankCategory = route === 'FNO' ? 'FNO' : guarded.style;
         // PAPER keeps `targetR` so its trades still show how far moves run;
         // LIVE takes the target those trades say would have banked the most.
         const targetR = ctx.mode === 'LIVE'
-          ? ctx.learnedTargetR?.(guarded.primaryStrategyId) ?? cfg.targetR
+          ? ctx.learnedTargetR?.(guarded.primaryStrategyId, rankKey) ?? cfg.targetR
           : cfg.targetR;
         const s = guarded.style === 'INTRADAY'
           ? restateTarget(guarded, targetR, {
