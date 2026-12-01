@@ -1342,8 +1342,8 @@ async function refreshAutoUniverse(): Promise<void> {
       fresh.push(q.instrumentKey);
     }
     if (fresh.length > 0 && feed.isConnected) feed.subscribe(fresh, 'full');
-    for (const key of fresh) await loadCandles(key);
     if (fresh.length > 0) void pollQuotesOnce(fresh);
+    void warmMissingCandles();
 
     Object.assign(autoUniverse, { refreshedAt: clock.ms(), scanned: quotes.length, error: null });
     console.log(`[universe] ${picks.length} picks from ${quotes.length} quotes (+${fresh.length} new): ${picks.map((q) => q.symbol).join(', ')}`);
@@ -1638,26 +1638,75 @@ async function refreshFocusAi(): Promise<void> {
   focusAi.decision = await aiReviewer.review(lead);
 }
 
-/** Load prior-session, today's and daily bars for an instrument. */
-async function loadCandles(key: string): Promise<void> {
+let warmingCandles = false;
+
+/** Load prior-session, today's and daily bars for an instrument, optionally skipping already cached series. */
+async function loadCandles(key: string, opts: { onlyMissing?: boolean } = {}): Promise<{ rateLimited: boolean }> {
   const today = istDateKey(clock.now());
   const yesterday = istDateKey(new Date(clock.ms() - 86_400_000));
   const weekAgo = istDateKey(new Date(clock.ms() - 8 * 86_400_000));
   const yearAgo = istDateKey(new Date(clock.ms() - 400 * 86_400_000));
-  const [hist, intra, daily] = await Promise.all([
-    client.historicalCandles(key, 'minutes', 5, yesterday, weekAgo),
-    client.intradayCandles(key, 'minutes', 5),
-    client.historicalCandles(key, 'days', 1, today, yearAgo),
-  ]);
-  if (hist.ok) historyCache.set(key, hist.value);
-  else console.warn(`[candles] ${key} history failed: ${hist.error.message}`);
-  if (intra.ok) {
-    intradayCandlesCache.set(key, intra.value);
-    const last = intra.value[intra.value.length - 1];
-    if (last && !lastLtp.has(key)) lastLtp.set(key, last.close);
+  const needHist = !opts.onlyMissing || (historyCache.get(key)?.length ?? 0) === 0;
+  const needIntra = !opts.onlyMissing || (intradayCandlesCache.get(key)?.length ?? 0) === 0;
+  const needDaily = !opts.onlyMissing || (dailyCandlesCache.get(key)?.length ?? 0) === 0;
+  if (!needHist && !needIntra && !needDaily) return { rateLimited: false };
+
+  let rateLimited = false;
+  if (needHist) {
+    const hist = await client.historicalCandles(key, 'minutes', 5, yesterday, weekAgo);
+    if (hist.ok) historyCache.set(key, hist.value);
+    else {
+      if (hist.error.kind === 'RATE_LIMITED') rateLimited = true;
+      console.warn(`[candles] ${key} history failed: ${hist.error.message}`);
+    }
   }
-  if (daily.ok && daily.value.length > 0) dailyCandlesCache.set(key, daily.value);
-  else if (!daily.ok) console.warn(`[candles] ${key} daily failed: ${daily.error.message}`);
+  if (needIntra && !rateLimited) {
+    const intra = await client.intradayCandles(key, 'minutes', 5);
+    if (intra.ok) {
+      intradayCandlesCache.set(key, intra.value);
+      const last = intra.value[intra.value.length - 1];
+      if (last && !lastLtp.has(key)) lastLtp.set(key, last.close);
+    } else if (intra.error.kind === 'RATE_LIMITED') {
+      rateLimited = true;
+    }
+  }
+  if (needDaily && !rateLimited) {
+    const daily = await client.historicalCandles(key, 'days', 1, today, yearAgo);
+    if (daily.ok && daily.value.length > 0) dailyCandlesCache.set(key, daily.value);
+    else if (!daily.ok) {
+      if (daily.error.kind === 'RATE_LIMITED') rateLimited = true;
+      console.warn(`[candles] ${key} daily failed: ${daily.error.message}`);
+    }
+  }
+  return { rateLimited };
+}
+
+/**
+ * Pace historical/daily/intraday warmup for newly picked stocks without triggering
+ * Upstox HTTP 429 bursts, and keep retrying only stocks still missing candles.
+ */
+async function warmMissingCandles(): Promise<void> {
+  if (warmingCandles) return;
+  const missing = [...watchlist.keys()].filter(
+    (k) => (historyCache.get(k)?.length ?? 0) === 0
+      || (dailyCandlesCache.get(k)?.length ?? 0) === 0
+      || (intradayCandlesCache.get(k)?.length ?? 0) === 0,
+  );
+  if (missing.length === 0) return;
+
+  warmingCandles = true;
+  try {
+    let loaded = 0;
+    for (const key of missing) {
+      if (!watchlist.has(key)) continue;
+      const { rateLimited } = await loadCandles(key, { onlyMissing: true });
+      if (!rateLimited) loaded++;
+      await new Promise((r) => setTimeout(r, rateLimited ? 2500 : 160));
+    }
+    if (loaded > 0) console.log(`[candles] warmed ${loaded}/${missing.length} queued stocks`);
+  } finally {
+    warmingCandles = false;
+  }
 }
 
 /** Strip candle-heavy signal objects for the dashboard. */
@@ -1768,7 +1817,7 @@ function startLoops(): void {
   }, cfg.TF_ANALYSIS_INTERVAL_MS);
 
   // The day's movers, from 09:20–14:45 in LIVE, or all intraday market hours (09:15–15:05) in PAPER.
-  setInterval(() => {
+  const runUniverseSweep = () => {
     const mins = istMinutes(clock.now());
     const due = clock.ms() - autoUniverse.attemptedAt >= AUTO_UNIVERSE_REFRESH_MS;
     const inWin = currentMode() !== 'LIVE'
@@ -1776,8 +1825,12 @@ function startLoops(): void {
       : mins >= SESSION.ENTRY_START && mins < SESSION.ENTRY_END;
     if (!state.auto.autoUniverse || (due && inWin)) {
       void refreshAutoUniverse();
+    } else if (inWin) {
+      void warmMissingCandles();
     }
-  }, 30_000);
+  };
+  runUniverseSweep();
+  setInterval(runUniverseSweep, 30_000);
 
   // Exits: 15:00 pending-entry cancel, 15:05 square-off, time stops, per-trade
   // loss — on a timer, so they fire whether or not the feed is ticking. A
@@ -2269,10 +2322,21 @@ const server = createServer(async (req, res) => {
         analysis: focus ? analysisView(focus) : null,
         ai: focusAi.decision ? { ...focusAi.decision, at: focusAi.at } : null,
       } : null,
-      // Best setups first; instruments with nothing to say are omitted.
-      setups: results
-        .flatMap((a) => (analysisView(a) as { setups: Array<{ quality: number }> }).setups)
-        .sort((x, y) => y.quality - x.quality),
+      // Active segments only, with eligible and highest priority score + profitability first.
+      setups: (() => {
+        const ctx = decisionContext();
+        const enabledSegment = (s: LiveSetup) =>
+          s.style === 'SWING' ? state.auto.segments.swing : (state.auto.segments.intraday || state.auto.segments.fno);
+        const prio = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, s.style) ?? null);
+        return results
+          .flatMap((a) => a.setups.filter(enabledSegment))
+          .sort((x, y) => Number(y.eligible) - Number(x.eligible) || prio(y) - prio(x) || y.quality - x.quality)
+          .map((s) => {
+            const parent = analyzer.results.get(s.instrumentKey);
+            const stripped = parent ? (analysisView({ ...parent, setups: [s] }) as { setups: unknown[] }).setups[0] : s;
+            return stripped;
+          });
+      })(),
       analyzed: results.length,
       autoUniverse: autoUniverseView(),
       autoLog,

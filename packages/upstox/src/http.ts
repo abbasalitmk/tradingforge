@@ -120,7 +120,13 @@ export class UpstoxHttp {
         if (!lastError.retryable || attempt === maxRetries) return err(lastError);
         if (ambiguousIfFailed && lastError.kind !== 'RATE_LIMITED') return err(lastError);
 
-        await this.backoff(attempt);
+        const retryAfterSec = lastError.kind === 'RATE_LIMITED' ? Number(res.headers.get('retry-after')) : NaN;
+        const rateDelayMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0
+          ? Math.min(retryAfterSec * 1000, 15_000)
+          : lastError.kind === 'RATE_LIMITED'
+            ? Math.min((attempt + 1) * 1500, 6_000)
+            : undefined;
+        await this.backoff(attempt, rateDelayMs);
       } catch (e) {
         const aborted = e instanceof Error && e.name === 'AbortError';
         lastError = new UpstoxError(
@@ -138,8 +144,8 @@ export class UpstoxHttp {
   }
 
   /** Exponential backoff with jitter, so concurrent retries do not resynchronise. */
-  private backoff(attempt: number): Promise<void> {
-    const base = Math.min(2 ** attempt * 250, 4_000);
+  private backoff(attempt: number, floorMs?: number): Promise<void> {
+    const base = floorMs ?? Math.min(2 ** attempt * 250, 4_000);
     return new Promise((r) => setTimeout(r, base + Math.random() * 250));
   }
 }

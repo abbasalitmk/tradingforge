@@ -502,7 +502,7 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
   const a = live.auto;
   const eligible = live.setups.filter((s) => s.eligible);
   const liveApproved = live.strategies.filter((st) => st.approved).map((st) => st.name);
-  const shown = showAll ? live.setups : live.setups.slice(0, 12);
+  const shown = showAll ? live.setups : live.setups.slice(0, 30);
   const numberFields = (list: ReadonlyArray<readonly [NumberKey, string, number, number, number, string]>) => list.map(([key, label, min, max, step, hint]) => (
     <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}>
       {label}
@@ -820,8 +820,8 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
 
       <Panel
         title="Live setups"
-        subtitle="Best intraday and swing setup per instrument, ranked by quality. Swing entries are re-priced to the live market."
-        right={live.setups.length > 12 ? <Chip on={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? 'Top 12' : `All ${live.setups.length}`}</Chip> : undefined}
+        subtitle={`Analyzing ${live.analyzed} stocks across all strategies · showing ${shown.length} of ${live.setups.length} active-segment setups ranked by priority & quality.`}
+        right={live.setups.length > 30 ? <Chip on={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? 'Top 30' : `All ${live.setups.length}`}</Chip> : undefined}
       >
         {live.setups.length === 0 ? (
           <Note>No strategy currently sees a setup on the watched instruments. Intraday strategies fire 09:20–14:45 IST on today&apos;s bars; entries are placed 09:30–11:30 and 13:30–14:45.</Note>
