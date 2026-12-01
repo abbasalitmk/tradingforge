@@ -19,6 +19,12 @@ import { FAILED_BREAKOUT_TRAP } from './strategies/failedBreakout.ts';
 import { OI_WALL_REVERSAL } from './strategies/oiWall.ts';
 import { GAMMA_WALL_BREAKOUT_FNO, VWAP_OI_TREND_FNO, ORB_STRADDLE_OPT_FNO } from './strategies/fnoStrategies.ts';
 import { HOLY_GRAIL_15M, INSIDE_BAR_15M } from './strategies/professional.ts';
+import {
+  RS_VWAP_PULLBACK_15M, NR7_INSIDE_DAY_15M, GAP_PULLBACK_15M, AFTERNOON_BOX_15M, VWAP_SD_REVERSION_15M,
+} from './strategies/intradayAlpha.ts';
+import {
+  VCP_BREAKOUT_SWING, POCKET_PIVOT_SWING, EPISODIC_PIVOT_SWING, DARVAS_CHANDELIER_SWING,
+} from './strategies/swingAlpha.ts';
 
 // The definition contract lives in definition.ts (so strategy files can use it
 // without an import cycle); re-exported here so the catalog's API is unchanged.
@@ -30,6 +36,8 @@ export {
   GAP_AND_GO, EMA_CROSS, EMA_CROSS_9_21_15M, PDH_PDL_CPR, PDH_PDL_CPR_15M, BB_RSI_REVERSION, FAILED_BREAKOUT_TRAP, OI_WALL_REVERSAL,
   GAMMA_WALL_BREAKOUT_FNO, VWAP_OI_TREND_FNO, ORB_STRADDLE_OPT_FNO,
   HOLY_GRAIL_15M, INSIDE_BAR_15M,
+  RS_VWAP_PULLBACK_15M, NR7_INSIDE_DAY_15M, GAP_PULLBACK_15M, AFTERNOON_BOX_15M, VWAP_SD_REVERSION_15M,
+  VCP_BREAKOUT_SWING, POCKET_PIVOT_SWING, EPISODIC_PIVOT_SWING, DARVAS_CHANDELIER_SWING,
 };
 
 export const ORB_SUPERTREND: StrategyDefinition = {
@@ -109,6 +117,17 @@ export const STRATEGY_CATALOG: StrategyDefinition[] = [
   GAMMA_WALL_BREAKOUT_FNO,
   VWAP_OI_TREND_FNO,
   ORB_STRADDLE_OPT_FNO,
+  // Phase 3 Institutional 15m Intraday Alpha Strategies.
+  RS_VWAP_PULLBACK_15M,
+  NR7_INSIDE_DAY_15M,
+  GAP_PULLBACK_15M,
+  AFTERNOON_BOX_15M,
+  VWAP_SD_REVERSION_15M,
+  // Phase 3 Institutional Daily Swing Delivery Strategies (CNC Long-Only).
+  VCP_BREAKOUT_SWING,
+  POCKET_PIVOT_SWING,
+  EPISODIC_PIVOT_SWING,
+  DARVAS_CHANDELIER_SWING,
 ];
 
 export const getStrategy = (id: string): StrategyDefinition | undefined =>

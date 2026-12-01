@@ -266,7 +266,7 @@ export const AutoConfigSchema = z.object({
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(20),
   /** Virtual capital (₹) for PAPER sizing; PAPER also skips spend-per-trade and deployed ceilings. */
   paperCapital: z.number().min(10_000).max(10_000_000).default(200_000),
-  liveTopStrategies: z.number().int().min(1).max(24).default(5),
+  liveTopStrategies: z.number().int().min(1).max(36).default(5),
   liveMinPaperTrades: z.number().int().min(5).max(500).default(30),
   liveMinPaperExpectancyR: z.number().min(0).max(2).default(0.1),
   /**
@@ -1046,16 +1046,16 @@ export function decide(
   blockers.push(...strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, isStrongSetup(setup, cfg, ctx, rankKey)));
   const dailyCap = paper ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
   if (ctx.entriesToday >= dailyCap) blockers.push(`daily entry cap ${dailyCap} reached`);
-  // Between the LIVE entry sessions only the strongest setups go (session null
-  // inside trading hours; the breaker closes everything outside them).
-  if (!paper && ctx.session === null && cfg.offWindowQuality) {
+  // Between the LIVE intraday entry sessions only the strongest intraday setups go
+  // (swing delivery trades are multi-day and exempt from intraday session caps).
+  if (setup.style === 'INTRADAY' && !paper && ctx.session === null && cfg.offWindowQuality) {
     if (setup.quality < cfg.offWindowMinQuality) blockers.push(`outside the entry sessions: quality ${setup.quality} < ${cfg.offWindowMinQuality}`);
     if (setup.agreeing.length < cfg.offWindowMinAgreeing) {
       blockers.push(`outside the entry sessions: ${setup.agreeing.length} other strateg${setup.agreeing.length === 1 ? 'y agrees' : 'ies agree'} (needs ${cfg.offWindowMinAgreeing})`);
     }
     if (setup.conflicting.length > 0) blockers.push(`outside the entry sessions: ${setup.conflicting.length} strateg${setup.conflicting.length === 1 ? 'y disagrees' : 'ies disagree'}`);
   }
-  if (!paper && ctx.session && ctx.entriesBySession) {
+  if (setup.style === 'INTRADAY' && !paper && ctx.session && ctx.entriesBySession) {
     const cap = ctx.session === 'MORNING' ? cfg.maxEntriesMorning : cfg.maxEntriesAfternoon;
     if (ctx.entriesBySession[ctx.session] >= cap) blockers.push(`${ctx.session.toLowerCase()} entry cap ${cap} reached`);
   }

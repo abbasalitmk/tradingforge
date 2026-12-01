@@ -66,7 +66,7 @@ export const INTRADAY_STAGED_TRAIL: TrailConfig = {
   fromExtreme: true,
 };
 
-/** Live-parity intraday backtest defaults for Strategy Lab validation. */
+/** Live-parity intraday backtest defaults for Strategy Lab validation (aligned with DEFAULT_AUTO). */
 export function liveParityBacktestFor(def: Pick<StrategyDefinition, 'style' | 'timeframe'>): BacktestConfig {
   const base = defaultBacktestFor(def);
   if (def.style === 'SWING') return base;
@@ -74,11 +74,14 @@ export function liveParityBacktestFor(def: Pick<StrategyDefinition, 'style' | 't
     ...base,
     entrySessionsOnly: true,
     htfBias: true,
-    minStopPct: def.timeframe === '15m' ? 0.75 : 0.5,
+    minStopPct: 1,
     maxVwapStretchAtr: 5,
     stopClusterGuard: true,
-    targetR: 3,
-    maxTargetDailyAtr: 1.5,
+    structureTargets: true,
+    targetR: 1.8,
+    maxTargetDailyAtr: 1.25,
+    minRoomDailyAtr: 0.5,
+    maxChargePctOfRisk: 20,
     minRewardRisk: 1.5,
   };
 }
@@ -221,10 +224,10 @@ export function validateStrategy(
 ): ValidationReport {
   const t0 = performance.now();
   const resolved = clampParams(def, params);
-  const simDatasets = def.timeframe === '15m'
-    ? datasets.map((d) => ({ ...d, candles: candlesForTimeframe(d.candles, '15m') }))
-    : datasets;
-  const prepared = simDatasets.map((d) => prepareBacktest(def, resolved, d, bt));
+  // Pass raw datasets to prepareBacktest so 15m strategies retain underlying 5m bars
+  // for fiveMinByClose VWAP, RS, and stop-cluster parity (prepareBacktest resamples internally).
+  const prepared = datasets.map((d) => prepareBacktest(def, resolved, d, bt));
+  const simDatasets = prepared.map((p) => p.data);
   const range = timeRange(simDatasets);
   const m = (trades: TradeRecord[]): Metrics => computeMetrics(trades, bt.capital);
 
@@ -255,7 +258,7 @@ export function validateStrategy(
 
   const sensitivity: SensitivityPoint[] = perturbations(def, resolved, cfg.sensitivityPct)
     .map(({ param, value, params: p }) => {
-      const metrics = m(pool(simDatasets.map((d) => prepareBacktest(def, p, d, bt).run({}, bt))));
+      const metrics = m(pool(datasets.map((d) => prepareBacktest(def, p, d, bt).run({}, bt))));
       return {
         param, value,
         expectancyR: metrics.expectancyR,
@@ -280,10 +283,11 @@ export function validateStrategy(
       + `(need ≥ ${r2(cfg.minProfitFactor)}), expectancy ${r2(inSample.expectancyR)}R (need > 0).`,
   });
 
+  const minOosTrades = Math.max(1, Math.min(15, Math.ceil(cfg.minTrades * 0.2)));
   checks.push({
     name: 'OUT_OF_SAMPLE',
-    passed: outOfSample.expectancyR > cfg.minOosExpectancyR && outOfSample.profitFactor >= 1,
-    detail: `Out-of-sample: ${outOfSample.trades} trades, expectancy ${r2(outOfSample.expectancyR)}R `
+    passed: outOfSample.trades >= minOosTrades && outOfSample.expectancyR > cfg.minOosExpectancyR && outOfSample.profitFactor >= 1,
+    detail: `Out-of-sample: ${outOfSample.trades} trades (need ≥ ${minOosTrades}), expectancy ${r2(outOfSample.expectancyR)}R `
       + `(need > ${r2(cfg.minOosExpectancyR)}), PF ${r2(outOfSample.profitFactor)} (need ≥ 1.00).`,
   });
 

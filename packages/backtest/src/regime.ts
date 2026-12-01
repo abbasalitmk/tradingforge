@@ -30,8 +30,21 @@ export function regimeBreakdown(
     const a = atr(d.candles, 14);
     const s = sma(closes(d.candles), 50);
     const atrPct = d.candles.map((c, i) => (a[i] != null && c.close > 0 ? (a[i]! / c.close) * 100 : null));
-    const known = atrPct.filter((x): x is number => x !== null).sort((x, y) => x - y);
-    const median = known.length ? known[Math.floor(known.length / 2)]! : 0;
+    // Expanding (no-lookahead) median ATR% at each bar i using only bars [0..i].
+    const expandingMedian: number[] = new Array(d.candles.length).fill(0);
+    const seenSorted: number[] = [];
+    for (let idx = 0; idx < atrPct.length; idx++) {
+      const val = atrPct[idx];
+      if (val != null) {
+        let lo = 0, hi = seenSorted.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (seenSorted[mid]! < val) lo = mid + 1; else hi = mid;
+        }
+        seenSorted.splice(lo, 0, val);
+      }
+      expandingMedian[idx] = seenSorted.length ? seenSorted[Math.floor(seenSorted.length / 2)]! : 0;
+    }
     const index = new Map(d.candles.map((c, i) => [c.ts, i]));
 
     for (const t of trades) {
@@ -41,7 +54,7 @@ export function regimeBreakdown(
       const i = fill - 1; // the signal bar: the last bar the strategy saw
       const tags: Regime[] = [];
       const v = atrPct[i];
-      if (v != null) tags.push(v >= median ? 'HIGH_VOL' : 'LOW_VOL');
+      if (v != null) tags.push(v >= expandingMedian[i]! ? 'HIGH_VOL' : 'LOW_VOL');
       const ma = s[i];
       if (ma != null) tags.push(d.candles[i]!.close >= ma ? 'UPTREND' : 'DOWNTREND');
       for (const r of tags) tagged.set(r, [...(tagged.get(r) ?? []), t]);

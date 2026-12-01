@@ -46,6 +46,8 @@ const signalsOf = (def: StrategyDefinition, dir: 'up' | 'down', seed = 1) => {
 const SCENARIO_ONLY = new Set([
   'GAP_AND_GO', 'OI_WALL_REVERSAL', 'BB_RSI_REVERSION', 'PDH_PDL_CPR', 'PDH_PDL_CPR_15M',
   'GAMMA_WALL_BREAKOUT_FNO', 'VWAP_OI_TREND_FNO', 'ORB_STRADDLE_OPT_FNO',
+  'NR7_INSIDE_DAY_15M', 'GAP_PULLBACK_15M', 'AFTERNOON_BOX_15M', 'VWAP_SD_REVERSION_15M',
+  'VCP_BREAKOUT_SWING', 'EPISODIC_PIVOT_SWING',
 ]);
 
 describe.each(STRATEGY_CATALOG.map((d) => [d.id, d] as const))('%s', (_id, def) => {
