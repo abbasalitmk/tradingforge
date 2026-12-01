@@ -3,7 +3,7 @@ import {
 } from '@tradeforger/core';
 import {
   type Params, type StrategyDefinition, type StrategyProfile, type MoveTable,
-  completeBars15, trendBias15, marketDirection, dayChangePct, guardSignalStop, structureTarget, remainingMoveAtr,
+  completeBars15, trendBias15, marketDirection, marketAllows, dayChangePct, guardSignalStop, structureTarget, remainingMoveAtr,
 } from '@tradeforger/strategy';
 import { atr, vwap } from '@tradeforger/indicators';
 import {
@@ -58,6 +58,10 @@ export interface BacktestConfig {
   marketSeries?: readonly Candle[];
   /** NIFTY direction also needs the index above/below today's open (live `marketAboveOpen`). */
   marketAboveOpen?: boolean;
+  /** Trend entries in stocks this % ahead of (behind) the index pass a directionless market (live `marketFlatRsPct`). */
+  marketFlatRsPct?: number;
+  /** …and a market clearly the other way (live `marketAgainstRsPct`). */
+  marketAgainstRsPct?: number;
   /** Least room between entry and the daily-ATR target cap, in daily ATRs (live `minRoomDailyAtr`). */
   minRoomDailyAtr?: number;
   /** Least stop distance in ATR(14) of the signal timeframe — outside the bar-to-bar noise. */
@@ -532,14 +536,12 @@ function simulate(
       if (mIdx !== undefined && mIdx >= 100) {
         const mSlice = cfg.marketSeries.slice(Math.max(0, mIdx - 299), mIdx + 1);
         const mSide = marketDirection(mSlice, { requireAboveOpen: cfg.marketAboveOpen ?? true });
-        if (mSide !== rawSig.side) return null;
         const fiveSlice = fiveEnd !== undefined ? raw5mCandles.slice(Math.max(0, fiveEnd - 150), fiveEnd + 1) : candles.slice(Math.max(0, sigIdx - 150), sigIdx + 1);
         const ownCh = dayChangePct(fiveSlice);
         const mCh = dayChangePct(mSlice);
-        if (ownCh !== null && mCh !== null) {
-          const rs = ownCh - mCh;
-          if ((rawSig.side === 'BUY' ? rs : -rs) <= 0) return null;
-        }
+        const rs = ownCh !== null && mCh !== null ? ownCh - mCh : null;
+        if (!marketAllows(rawSig.side, mSide, rs, { flatRsPct: cfg.marketFlatRsPct, againstRsPct: cfg.marketAgainstRsPct })) return null;
+        if (rs !== null && (rawSig.side === 'BUY' ? rs : -rs) <= 0) return null;
       }
     }
 

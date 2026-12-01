@@ -2,9 +2,13 @@ import { z } from 'zod';
 import { FixedClock, istDateKey, istMinutes, paiseToRupees, SESSION, type Candle, type Clock, type EntrySession, type Mode, type Side } from '@tradeforger/core';
 import { atr, latest, vwap } from '@tradeforger/indicators';
 import {
-  analyzeHybrid, completeBars15, dayChangePct, getStrategy, guardSignalStop, marketDirection, trendBias15,
+  analyzeHybrid, completeBars15, dayChangePct, getStrategy, guardSignalStop, marketAllows, marketDirection, trendBias15,
   type HybridSetup, type StrategyVote, type Params, type TrendBias, type OptionWalls,
 } from '@tradeforger/strategy';
+
+/** Defaults for the strong-stock market exemption (see `marketFlatRsPct`), set from the 12-month study. */
+const MARKET_FLAT_RS_DEFAULT = 0;
+const MARKET_AGAINST_RS_DEFAULT = 0;
 
 export const AutoConfigSchema = z.object({
   /** Master switch for autonomous entries. Analysis runs either way. */
@@ -104,6 +108,15 @@ export const AutoConfigSchema = z.object({
    * test (Aug–Nov 2026) had pointed the other way.
    */
   marketAboveOpen: z.boolean().default(true),
+  /**
+   * Strong stocks on a directionless market: when the NIFTY has no clear
+   * direction, a trend entry in a stock at least this % ahead of it today
+   * (behind it, for a short) still passes the market filter — it is moving on
+   * its own. 0 = off. `marketAgainstRsPct` does the same against a market
+   * clearly the other way.
+   */
+  marketFlatRsPct: z.number().min(0).max(10).default(MARKET_FLAT_RS_DEFAULT),
+  marketAgainstRsPct: z.number().min(0).max(10).default(MARKET_AGAINST_RS_DEFAULT),
   /** Trend entries only in stocks beating the NIFTY today (buys) or lagging it (shorts). */
   relativeStrength: z.boolean().default(true),
   /**
@@ -307,6 +320,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   stopClusterGuard: true,
   marketFilter: true,
   marketAboveOpen: true,
+  marketFlatRsPct: MARKET_FLAT_RS_DEFAULT,
+  marketAgainstRsPct: MARKET_AGAINST_RS_DEFAULT,
   relativeStrength: true,
   targetR: 1.8,
   maxTargetDailyAtr: 1.25,
@@ -806,8 +821,10 @@ export function marketBlockers(
   const out: string[] = [];
   if (cfg.marketFilter) {
     if (setup.marketSide === undefined) out.push('NIFTY data unavailable — market direction unknown');
-    else if (setup.marketSide !== setup.side) {
-      out.push(`NIFTY ${setup.marketSide === null ? 'has no clear direction' : setup.marketSide === 'BUY' ? 'is rising' : 'is falling'} — no ${setup.side === 'BUY' ? 'longs' : 'shorts'}`);
+    else if (!marketAllows(setup.side, setup.marketSide, setup.relStrengthPct ?? null, { flatRsPct: cfg.marketFlatRsPct, againstRsPct: cfg.marketAgainstRsPct })) {
+      const need = setup.marketSide === null ? cfg.marketFlatRsPct : cfg.marketAgainstRsPct;
+      const strong = need > 0 ? ` (and not ${need}% ${setup.side === 'BUY' ? 'ahead of' : 'behind'} it)` : '';
+      out.push(`NIFTY ${setup.marketSide === null ? 'has no clear direction' : setup.marketSide === 'BUY' ? 'is rising' : 'is falling'} — no ${setup.side === 'BUY' ? 'longs' : 'shorts'}${strong}`);
     }
   }
   // An index or future has no "versus the index".

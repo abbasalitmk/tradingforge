@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Candle } from '@tradeforger/core';
-import { trendBias15, marketDirection, dayChangePct } from './bias.ts';
+import { trendBias15, marketDirection, marketAllows, dayChangePct } from './bias.ts';
 import { sectorOf } from './sectors.ts';
 
 /** `n` session days of 5-min bars (09:15–15:25 IST) stepping `drift` per bar. */
@@ -79,5 +79,19 @@ describe('market direction and relative strength', () => {
     const prevClose = bars[74]!.close;
     expect(dayChangePct(bars)).toBeCloseTo(((bars[149]!.close - prevClose) / prevClose) * 100, 9);
     expect(dayChangePct(bars.slice(0, 75))).toBeNull();
+  });
+});
+
+describe('marketAllows', () => {
+  it('passes entries with the market and, when set, strong stocks against a flat or opposite one', () => {
+    expect(marketAllows('BUY', 'BUY', -3)).toBe(true);
+    expect(marketAllows('BUY', null, 2.4)).toBe(false); // exemption off
+    const o = { flatRsPct: 1.5, againstRsPct: 2.5 };
+    expect(marketAllows('BUY', null, 1.6, o)).toBe(true);
+    expect(marketAllows('BUY', null, 1.4, o)).toBe(false);
+    expect(marketAllows('SELL', null, -1.6, o)).toBe(true);
+    expect(marketAllows('BUY', 'SELL', 2.0, o)).toBe(false);
+    expect(marketAllows('BUY', 'SELL', 2.6, o)).toBe(true);
+    expect(marketAllows('BUY', null, null, o)).toBe(false);
   });
 });

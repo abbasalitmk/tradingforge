@@ -41,6 +41,8 @@ interface AutoConfig {
   stopClusterGuard: boolean;
   marketFilter: boolean;
   marketAboveOpen: boolean;
+  marketFlatRsPct: number;
+  marketAgainstRsPct: number;
   relativeStrength: boolean;
   targetR: number;
   maxTargetDailyAtr: number;
@@ -225,7 +227,7 @@ type Draft = Pick<AutoConfig,
   | 'minQuality' | 'minRewardRisk' | 'minNetRewardRisk' | 'confirmSeconds' | 'maxEntriesPerDay' | 'strategies'
   | 'maxOpenPositions' | 'maxPerStrategy' | 'maxSameSide' | 'trailStop' | 'pauseLosingStrategies' | 'skipFailedStrategies'
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
-  | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketAboveOpen' | 'relativeStrength' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
+  | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
   | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'rankPriorTrades' | 'offWindowQuality' | 'offWindowMinQuality' | 'offWindowMinAgreeing'>;
 
@@ -241,7 +243,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   closedBarEntries: a.closedBarEntries, htfBias: a.htfBias, htfBiasStrict: a.htfBiasStrict,
   maxLeverage: a.maxLeverage, maxVwapStretchAtr: a.maxVwapStretchAtr, maxSetupAgeMin: a.maxSetupAgeMin,
   minStopPct: a.minStopPct, stopClusterGuard: a.stopClusterGuard,
-  marketFilter: a.marketFilter, marketAboveOpen: a.marketAboveOpen ?? true, relativeStrength: a.relativeStrength, targetR: a.targetR,
+  marketFilter: a.marketFilter, marketAboveOpen: a.marketAboveOpen ?? true, marketFlatRsPct: a.marketFlatRsPct ?? 0, marketAgainstRsPct: a.marketAgainstRsPct ?? 0, relativeStrength: a.relativeStrength, targetR: a.targetR,
   maxTargetDailyAtr: a.maxTargetDailyAtr ?? 1.25,
   minRoomDailyAtr: a.minRoomDailyAtr ?? 0.5,
   maxEntryChaseAtr: a.maxEntryChaseAtr ?? 0.5,
@@ -369,6 +371,8 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
       stopClusterGuard: draft.stopClusterGuard,
       marketFilter: draft.marketFilter,
       marketAboveOpen: draft.marketAboveOpen,
+      marketFlatRsPct: draft.marketFlatRsPct,
+      marketAgainstRsPct: draft.marketAgainstRsPct,
       relativeStrength: draft.relativeStrength,
       targetR: draft.targetR,
       maxTargetDailyAtr: draft.maxTargetDailyAtr,
@@ -548,6 +552,8 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
             ['minNetRewardRisk', 'Min R:R after charges', 0.5, 10, 0.05, 'brokerage, STT, fees, GST, stamp'],
             ['minStopPct', 'Min intraday stop (%)', 0, 5, 0.05, 'tighter stops lose the edge to charges; 0 = off'],
             ['maxCostPctOfRisk', 'Max fee % of 1R risk', 0, 100, 5, 'reject if charges exceed this % of initial stop risk; 0 = off'],
+            ['marketFlatRsPct', 'Strong stock, flat NIFTY (% vs NIFTY)', 0, 10, 0.25, 'when NIFTY has no clear direction, still trade a stock at least this % ahead of it (behind, for shorts); 0 = off'],
+            ['marketAgainstRsPct', 'Strong stock, NIFTY against (% vs NIFTY)', 0, 10, 0.25, 'the same when NIFTY clearly moves the other way; 0 = off'],
             ['targetR', 'Trend target (× risk)', 0, 6, 0.25, "winners must carry charges; 0 = strategy's own"],
             ['maxTargetDailyAtr', 'Max daily ADR target (× ATR)', 0, 5, 0.25, 'caps intraday target within prior 14d Daily ATR from open'],
             ['minRoomDailyAtr', 'Min day range left (× ATR)', 0, 2, 0.25, "skip if the day's normal move is already spent; 0 = off"],

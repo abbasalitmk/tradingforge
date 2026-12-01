@@ -91,6 +91,23 @@ export function marketDirection(closed5m: readonly Candle[], o: { requireAboveOp
   return null;
 }
 
+/**
+ * Whether the market lets a trend entry on `side` through. With the market,
+ * always. When the index has no clear direction, a stock beating it by at
+ * least `flatRsPct` % today (lagging it, for a short) still goes: it is moving
+ * on its own news or sector, not with the index. Against a market clearly the
+ * other way, only at `againstRsPct`. 0 turns either exemption off.
+ */
+export function marketAllows(
+  side: Side, marketSide: Side | null, rsPct: number | null,
+  o: { flatRsPct?: number | undefined; againstRsPct?: number | undefined } = {},
+): boolean {
+  if (marketSide === side) return true;
+  const need = marketSide === null ? (o.flatRsPct ?? 0) : (o.againstRsPct ?? 0);
+  if (!(need > 0) || rsPct === null) return false;
+  return (side === 'BUY' ? rsPct : -rsPct) >= need;
+}
+
 /** Today's change from the previous session's close, %, or null without a previous session. */
 export function dayChangePct(closed5m: readonly Candle[]): number | null {
   const last = closed5m[closed5m.length - 1];

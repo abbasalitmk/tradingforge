@@ -268,7 +268,7 @@ every rule blocking each setup. Production values:
 |---|---|
 | Direction | **Buy only** |
 | 15-min trend | price on the trade's side of 15-min VWAP, and the 15-min trend (EMA20/50 + ADX ≥ 20) not against it |
-| **With the NIFTY** | longs only while the NIFTY's **15-min EMA20 > EMA50 and it trades above today's open**; shorts on the mirror. The open condition is the usual reason for "NIFTY has no clear direction"; it can be switched off, but over 20 months it did better in 3 of 4 periods (−0.196R vs −0.226R a trade) |
+| **With the NIFTY** | **off in production since 1 Dec 2026** (owner's choice: a stock beating the market should not be blocked by the index). Relative strength and the stock's own 15-min trend still apply, so longs are only in stocks ahead of the NIFTY today. When on: longs only while the NIFTY's 15-min EMA20 > EMA50 and it trades above today's open; shorts on the mirror. Over 20 months the open condition did better in 3 of 4 periods (−0.196R vs −0.226R a trade). A softer setting lets strong stocks through instead: *Strong stock, flat NIFTY* / *NIFTY against* (% ahead of the index; 0 = off) |
 | Relative strength | buy only stocks up more than the NIFTY today (short only weaker ones) |
 | No chasing (VWAP) | trend entries ≤ **5 ATR** from session VWAP |
 | No chasing (entry) | live price ≤ **0.5 ATR** past the signal bar's close, ≤ 0.75 ATR past the breakout trigger |

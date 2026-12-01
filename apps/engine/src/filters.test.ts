@@ -52,6 +52,11 @@ describe('production AutoPilot filters', () => {
     expect(blockers({}, { ...failed, mode: 'LIVE', paperLive: () => true })).toEqual([]);
   });
 
+  it('lets a stock well ahead of a directionless NIFTY through when the exemption is set', () => {
+    expect(blockers({ marketSide: null, relStrengthPct: 2 }, {}, { marketFlatRsPct: 1.5 })).toEqual([]);
+    expect(blockers({ marketSide: 'SELL', relStrengthPct: 2 }, {}, { marketFlatRsPct: 1.5 }).join()).toMatch(/NIFTY is falling/);
+  });
+
   const cases: Array<[string, () => string[], RegExp]> = [
     ['autopilot off', () => blockers({}, {}, { enabled: false }), /autonomous mode off/],
     ['price below ₹50', () => blockers({ entry: 40, stopLoss: 39.5, target: 41.25 }), /price ₹40\.00 < min ₹50/],
@@ -63,6 +68,7 @@ describe('production AutoPilot filters', () => {
     ['against the 15-min trend', () => blockers({ bias: { ...up, side: 'SELL', vwapSide: 'SELL', emaSide: 'SELL', reason: 'down' } }), /against a 15-min trend/],
     ['NIFTY falling', () => blockers({ marketSide: 'SELL' }), /NIFTY is falling/],
     ['NIFTY without a clear direction', () => blockers({ marketSide: null }), /NIFTY has no clear direction/],
+    ['flat NIFTY, stock not far enough ahead', () => blockers({ marketSide: null, relStrengthPct: 1 }, {}, { marketFlatRsPct: 1.5 }), /no clear direction — no longs \(and not 1\.5% ahead of it\)/],
     ['weaker than NIFTY', () => blockers({ relStrengthPct: -0.4 }), /weaker than the market/],
     ['chasing far from VWAP', () => blockers({ vwapStretchAtr: 6 }), /chases a move 6\.0 ATR from VWAP \(max 5\)/],
     ['entry chased past the bar close', () => blockers({ entry: 502, barCloseEntry: 500 }), /entry chased 1\.00 ATR past bar close/],
