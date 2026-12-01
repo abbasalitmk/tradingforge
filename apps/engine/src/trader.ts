@@ -117,7 +117,7 @@ export interface TraderDeps {
   readonly broker: BrokerPort;
   readonly brokerId?: BrokerId;
   readonly machine: PositionMachine;
-  readonly perTradeLossPaise: () => Paise;
+  readonly perTradeLossPaise: (broker?: BrokerId) => Paise;
   readonly log?: (msg: string) => void;
   readonly onClosed?: (p: ManagedPosition) => void;
 }
@@ -424,6 +424,11 @@ export class Trader {
         await this.book(p, e.leg, e.avgPrice, e.quantity, e.at);
         return;
       }
+      case 'EXIT_FAILED': {
+        if (isTerminal(p.state)) return;
+        await m.orphan(p, `manual exit failed: ${e.reason}`);
+        return;
+      }
     }
   }
 
@@ -569,6 +574,18 @@ export class Trader {
     });
   }
 
+  private managing = false;
+
+  /** Update MFE/MAE on every incoming market tick so intra-second extremes are captured. */
+  onTick(instrumentKey: string, price: Paise): void {
+    if (!(price > 0)) return;
+    for (const p of this.positions.values()) {
+      if (p.state === 'MANAGING' && p.instrumentKey === instrumentKey) {
+        this.excursion(p, price);
+      }
+    }
+  }
+
   /**
    * Time-driven exits, run every second off a timer — not the tick stream, so a
    * dead feed cannot hold them up. Exits are risk-REDUCING, so they run even
@@ -576,91 +593,97 @@ export class Trader {
    * cancel and square-off, for when a breaker has stopped every other exit.
    */
   async manage(ltpOf: (key: string) => number | null, opts: { eodOnly?: boolean } = {}): Promise<void> {
-    this.rollDay();
-    const now = this.d.clock.ms();
-    const mins = istMinutes(this.d.clock.now());
-    const perTrade = this.d.perTradeLossPaise();
+    if (this.managing) return;
+    this.managing = true;
+    try {
+      this.rollDay();
+      const now = this.d.clock.ms();
+      const mins = istMinutes(this.d.clock.now());
 
-    for (const p of this.live()) {
-      // An intraday position still open from an earlier session is overdue, not
-      // "before 15:05" — square it off as soon as the market can price the exit.
-      const overdue = istDateKey(new Date(p.openedAt)) !== this.day && mins >= SESSION.OPEN;
-      const eod = p.product === 'I' && (mins >= SESSION.SQUARE_OFF || overdue);
-      // Every unfilled entry goes at 15:00, whatever its product: one filling
-      // minutes before the square-off is a trade with no runway.
-      if (p.state === 'ENTRY_ACKED' && (mins >= SESSION.CANCEL_PENDING || eod)) {
-        await this.exit(p.id, 'EOD_CANCEL');
-        continue;
-      }
-      // A retest entry the price never came back to: the setup has moved on.
-      if (p.state === 'ENTRY_ACKED' && p.entryExpiresAt && now >= p.entryExpiresAt) {
-        await this.exit(p.id, 'ENTRY_EXPIRED');
-        continue;
-      }
-      if (p.state !== 'MANAGING') continue;
-      if (opts.eodOnly && !eod) continue;
-      const ltp = ltpOf(p.instrumentKey);
-      if (ltp !== null && ltp > 0) this.excursion(p, rupeesToPaise(ltp));
+      for (const p of this.live()) {
+        // An intraday position still open from an earlier session is overdue, not
+        // "before 15:05" — square it off as soon as the market can price the exit.
+        const overdue = istDateKey(new Date(p.openedAt)) !== this.day && mins >= SESSION.OPEN;
+        const eod = p.product === 'I' && (mins >= SESSION.SQUARE_OFF || overdue);
+        // Every unfilled entry goes at 15:00, whatever its product: one filling
+        // minutes before the square-off is a trade with no runway.
+        if (p.state === 'ENTRY_ACKED' && (mins >= SESSION.CANCEL_PENDING || eod)) {
+          await this.exit(p.id, 'EOD_CANCEL');
+          continue;
+        }
+        // A retest entry the price never came back to: the setup has moved on.
+        if (p.state === 'ENTRY_ACKED' && !opts.eodOnly && p.entryExpiresAt && now >= p.entryExpiresAt) {
+          await this.exit(p.id, 'ENTRY_EXPIRED');
+          continue;
+        }
+        if (p.state !== 'MANAGING') continue;
+        if (opts.eodOnly && !eod) continue;
+        const ltp = ltpOf(p.instrumentKey);
+        if (ltp !== null && ltp > 0) this.excursion(p, rupeesToPaise(ltp));
 
-      if (eod) {
-        await this.exit(p.id, 'EOD_SQUARE_OFF');
-        continue;
-      }
+        if (eod) {
+          await this.exit(p.id, 'EOD_SQUARE_OFF');
+          continue;
+        }
 
-      // Cost-buffered breakeven & staged ATR trailing: waits for real follow-through
-      // before tightening, keeping the exchange GTT as the fixed initial stop net.
-      if (p.stagedTrail && ltp !== null && ltp > 0 && p.filledQuantity > 0) {
-        const entry = p.avgEntry ?? p.entry;
-        const initialRisk = Math.abs(p.entry - p.stopLoss);
-        if (initialRisk > 0) {
-          const long = p.side === 'BUY';
-          const dir = long ? 1 : -1;
-          const bestR = p.mfePaise / initialRisk;
-          const bestPx = entry + dir * p.mfePaise;
-          let candidate = p.virtualStopPaise ?? p.stopLoss;
-          if (bestR >= p.stagedTrail.breakevenR) {
-            const lockStop = Math.round(entry + dir * initialRisk * p.stagedTrail.breakevenLockR) as Paise;
-            candidate = (long ? Math.max(candidate, lockStop) : Math.min(candidate, lockStop)) as Paise;
-          }
-          if (p.stagedTrail.trailLockAtR !== undefined && p.stagedTrail.trailLockMinR !== undefined && bestR >= p.stagedTrail.trailLockAtR) {
-            const profitFloor = Math.round(entry + dir * initialRisk * p.stagedTrail.trailLockMinR) as Paise;
-            candidate = (long ? Math.max(candidate, profitFloor) : Math.min(candidate, profitFloor)) as Paise;
-          }
-          if (bestR >= p.stagedTrail.trailFromR && p.stagedTrail.trailGapPaise > 0) {
-            const atrStop = Math.round(bestPx - dir * p.stagedTrail.trailGapPaise) as Paise;
-            candidate = (long ? Math.max(candidate, atrStop) : Math.min(candidate, atrStop)) as Paise;
-          }
-          if (long ? candidate > p.stopLoss : candidate < p.stopLoss) {
-            p.virtualStopPaise = candidate;
-          }
-          const ltpPx = rupeesToPaise(ltp);
-          if (p.virtualStopPaise != null && (long ? ltpPx <= p.virtualStopPaise : ltpPx >= p.virtualStopPaise)) {
-            await this.exit(p.id, 'TRAILING_STOP');
-            continue;
+        // Cost-buffered breakeven & staged ATR trailing: waits for real follow-through
+        // before tightening, keeping the exchange GTT as the fixed initial stop net.
+        if (p.stagedTrail && ltp !== null && ltp > 0 && p.filledQuantity > 0) {
+          const entry = p.avgEntry ?? p.entry;
+          const initialRisk = Math.abs(p.entry - p.stopLoss);
+          if (initialRisk > 0) {
+            const long = p.side === 'BUY';
+            const dir = long ? 1 : -1;
+            const bestR = p.mfePaise / initialRisk;
+            const bestPx = entry + dir * p.mfePaise;
+            let candidate = p.virtualStopPaise ?? p.stopLoss;
+            if (bestR >= p.stagedTrail.breakevenR) {
+              const lockStop = Math.round(entry + dir * initialRisk * p.stagedTrail.breakevenLockR) as Paise;
+              candidate = (long ? Math.max(candidate, lockStop) : Math.min(candidate, lockStop)) as Paise;
+            }
+            if (p.stagedTrail.trailLockAtR !== undefined && p.stagedTrail.trailLockMinR !== undefined && bestR >= p.stagedTrail.trailLockAtR) {
+              const profitFloor = Math.round(entry + dir * initialRisk * p.stagedTrail.trailLockMinR) as Paise;
+              candidate = (long ? Math.max(candidate, profitFloor) : Math.min(candidate, profitFloor)) as Paise;
+            }
+            if (bestR >= p.stagedTrail.trailFromR && p.stagedTrail.trailGapPaise > 0) {
+              const atrStop = Math.round(bestPx - dir * p.stagedTrail.trailGapPaise) as Paise;
+              candidate = (long ? Math.max(candidate, atrStop) : Math.min(candidate, atrStop)) as Paise;
+            }
+            if (long ? candidate > p.stopLoss : candidate < p.stopLoss) {
+              p.virtualStopPaise = candidate;
+            }
+            const ltpPx = rupeesToPaise(ltp);
+            if (p.virtualStopPaise != null && (long ? ltpPx <= p.virtualStopPaise : ltpPx >= p.virtualStopPaise)) {
+              await this.exit(p.id, 'TRAILING_STOP');
+              continue;
+            }
           }
         }
+        const pnl = this.unrealised(p, ltp);
+        const perTrade = this.d.perTradeLossPaise(p.broker);
+        // A backstop for a stop that failed — a gap through it, a bracket the
+        // exchange dropped — not a second, tighter stop. At exactly the planned
+        // risk it would race the bracket and exit early on an LTP tick at the
+        // stop; a position sized before the capital fell is allowed its stop.
+        const planned = Math.abs(p.entry - p.stopLoss) * p.filledQuantity;
+        const limit = Math.max(perTrade, planned * STOP_SLIPPAGE_ALLOWANCE);
+        if (perTrade > 0 && -pnl >= limit) {
+          await this.exit(p.id, 'PER_TRADE_LOSS');
+          continue;
+        }
+        if (p.timeStopMin !== null && p.filledAt !== null
+          && now - p.filledAt >= p.timeStopMin * 60_000 && pnl <= 0) {
+          await this.exit(p.id, 'TIME_STOP');
+          continue;
+        }
+        const risk = Math.abs(p.entry - p.stopLoss);
+        if (p.stall && p.filledAt !== null && risk > 0 && now - p.filledAt >= p.stall.afterMin * 60_000
+          && p.mfePaise < p.stall.minMfeR * risk && pnl <= 0) {
+          await this.exit(p.id, 'NO_FOLLOW_THROUGH');
+        }
       }
-      const pnl = this.unrealised(p, ltp);
-      // A backstop for a stop that failed — a gap through it, a bracket the
-      // exchange dropped — not a second, tighter stop. At exactly the planned
-      // risk it would race the bracket and exit early on an LTP tick at the
-      // stop; a position sized before the capital fell is allowed its stop.
-      const planned = Math.abs(p.entry - p.stopLoss) * p.filledQuantity;
-      const limit = Math.max(perTrade, planned * STOP_SLIPPAGE_ALLOWANCE);
-      if (perTrade > 0 && -pnl >= limit) {
-        await this.exit(p.id, 'PER_TRADE_LOSS');
-        continue;
-      }
-      if (p.timeStopMin !== null && p.filledAt !== null
-        && now - p.filledAt >= p.timeStopMin * 60_000 && pnl <= 0) {
-        await this.exit(p.id, 'TIME_STOP');
-        continue;
-      }
-      const risk = Math.abs(p.entry - p.stopLoss);
-      if (p.stall && p.filledAt !== null && risk > 0 && now - p.filledAt >= p.stall.afterMin * 60_000
-        && p.mfePaise < p.stall.minMfeR * risk && pnl <= 0) {
-        await this.exit(p.id, 'NO_FOLLOW_THROUGH');
-      }
+    } finally {
+      this.managing = false;
     }
   }
 }

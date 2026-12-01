@@ -106,20 +106,18 @@ export class AiConsensusEngine {
     let grade: 'A+' | 'A' | 'B' | 'REJECT';
     let cautionBlocked = false;
 
-    // Strict safety asymmetry: if ANY model finds a fatal flaw, or consensus CAUTION coincides with
-    // exhaustion/thin-volume/multi-model caution against chasing, block execution rather than halving size.
+    // Strict safety asymmetry: if ANY model finds a fatal flaw, or multi-model CAUTION coincides with
+    // exhaustion/thin-volume disqualifiers, block execution; otherwise allow reachable CAUTION (0.5x).
     if (rejects.length > 0) {
       verdict = 'REJECT';
       grade = 'REJECT';
-    } else if (cautions.length >= 2 || confirms.length === 0) {
-      if (hasDisqualifier || cautions.length >= 2) {
-        verdict = 'REJECT';
-        grade = 'REJECT';
-        cautionBlocked = true;
-      } else {
-        verdict = 'CAUTION';
-        grade = 'B';
-      }
+    } else if ((cautions.length >= 2 || confirms.length === 0) && hasDisqualifier) {
+      verdict = 'REJECT';
+      grade = 'REJECT';
+      cautionBlocked = true;
+    } else if (cautions.length >= 2 || confirms.length === 0 || (cautions.length >= 1 && hasDisqualifier)) {
+      verdict = 'CAUTION';
+      grade = 'B';
     } else if (confirms.length === votes.length) {
       verdict = 'CONFIRM';
       grade = 'A+';

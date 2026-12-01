@@ -38,7 +38,15 @@ export class BreakoutPatternAnalyzer {
     const orbHigh = signal.indicators['orbHigh'];
     const orbLow = signal.indicators['orbLow'];
 
-    if (signal.style === 'INTRADAY' && orbHigh && orbLow) {
+    const counterTrendStrategies = new Set([
+      'FAILED_BREAKOUT_TRAP', 'BB_RSI_REVERSION', 'OI_WALL_REVERSAL', 'RSI_MEAN_REVERSION', 'VWAP_SD_REVERSION_15M',
+    ]);
+    const isCounterTrend = (signal.strategyId !== undefined && counterTrendStrategies.has(signal.strategyId))
+      || signal.indicators['putWall'] !== undefined
+      || signal.reasons.some((r) => /reversion|trap|wall|fade/i.test(r));
+
+    const isOrbStrategy = signal.strategyId === undefined || signal.strategyId.startsWith('ORB_');
+    if (signal.style === 'INTRADAY' && isOrbStrategy && orbHigh && orbLow) {
       if (isLong && entryRs <= orbHigh) {
         flags.push('INSIDE_RANGE_ENTRY');
       } else if (!isLong && entryRs >= orbLow) {
@@ -48,9 +56,9 @@ export class BreakoutPatternAnalyzer {
       }
     }
 
-    // 2. VWAP Relationship
+    // 2. VWAP Relationship (counter-trend strategies intentionally fade stretched moves toward VWAP)
     const vwap = signal.indicators['vwap'];
-    if (vwap && vwap > 0) {
+    if (!isCounterTrend && vwap && vwap > 0) {
       const vwapDistancePct = Math.abs(entryRs - vwap) / vwap;
       if (isLong && entryRs < vwap) {
         flags.push('COUNTER_VWAP_BIAS');
@@ -63,12 +71,12 @@ export class BreakoutPatternAnalyzer {
       }
     }
 
-    // 3. SuperTrend & EMA Trend Structure
+    // 3. SuperTrend & EMA Trend Structure (skip against-SuperTrend reject for counter-trend strategies)
     const supertrend = signal.indicators['supertrend'];
     const emaFast = signal.indicators['ema9'] ?? signal.indicators['emaFast'];
     const emaSlow = signal.indicators['ema21'] ?? signal.indicators['emaSlow'];
 
-    if (supertrend && supertrend > 0) {
+    if (!isCounterTrend && supertrend && supertrend > 0) {
       if (isLong && entryRs < supertrend) {
         flags.push('AGAINST_SUPERTREND');
       } else if (!isLong && entryRs > supertrend) {

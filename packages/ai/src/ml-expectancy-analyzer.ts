@@ -42,14 +42,15 @@ export class MlExpectancyAnalyzer {
     }
 
     const rMultiple = reward / risk;
-    const rvol = signal.indicators['rvol'] ?? 1.0;
+    const rawRvol = signal.indicators['rvol'];
+    // Strategies report missing RVOL as 0 or undefined — treat as neutral 1.0 rather than thin volume.
+    const rvol = rawRvol !== undefined && rawRvol > 0 ? rawRvol : 1.0;
     const atr = signal.atr > 0 ? signal.atr : 1.0;
     const atrNormalizedStop = risk / atr;
     const confluenceCount = signal.reasons.length;
 
-    // Logistic regression feature coefficients
-    // Baseline log-odds ~ 0.05 (approx 51% neutral win rate for 1:1 setup)
-    let logit = 0.05;
+    // Anchor baseline log-odds mildly to target R distance (higher R has lower hit rate than 1:1)
+    let logit = 0.05 - Math.max(0, rMultiple - 1.5) * 0.15;
 
     // 1. Volume confirmation bonus
     if (rvol >= 2.0) logit += 0.35;

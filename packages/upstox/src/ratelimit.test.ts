@@ -60,4 +60,16 @@ describe('standard limiter — 50/sec', () => {
     expect(l.delayMs()).toBeGreaterThan(0);
     expect(l.stats().lastSecond).toBe(50);
   });
+
+  it('respects shared cooldown after HTTP 429', () => {
+    const c = clock();
+    const l = new RateLimiter(STANDARD_LIMITS, c);
+    expect(l.delayMs()).toBe(0);
+    l.cooldown(5_000);
+    expect(l.delayMs()).toBe(5_000);
+    c.advance(2_000);
+    expect(l.delayMs()).toBe(3_000);
+    c.advance(3_000);
+    expect(l.delayMs()).toBe(0);
+  });
 });

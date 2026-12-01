@@ -134,14 +134,15 @@ export class FreeRealtimeAnalyzer {
     }
 
     // ── 5. Session Timing check (for Intraday) ───────────────────────────
+    // Engine `decide()` enforces LIVE 14:45 and PAPER 15:05 cut-offs; only reject past square-off.
     if (signal.style === 'INTRADAY') {
       const mins = istMinutes(this.clock.now());
       if (mins < 9 * 60 + 20) {
         flags.push('OPENING_AUCTION_NOISE');
         notes.push('Trade candidate generated during high-volatility opening 5 minutes');
-      } else if (mins >= 14 * 60 + 30) {
+      } else if (mins >= 15 * 60 + 5) {
         flags.push('LATE_SESSION_ENTRY');
-        notes.push('Late intraday entry allows insufficient time for trade to mature before 15:05 IST square-off');
+        notes.push('Past intraday 15:05 IST square-off window');
       }
     }
 

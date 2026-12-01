@@ -187,5 +187,35 @@ describe('AiConsensusEngine & Multi-Model Reviewer', () => {
     expect(consensus.verdict).toBe('REJECT');
     expect(consensus.blocked).toBe(true);
   });
+
+  it('exempts counter-trend mean-reversion strategies from against-SuperTrend/VWAP hard reject', () => {
+    const engine = new AiConsensusEngine({ clock });
+    const mrLong = makeSignal({
+      strategyId: 'BB_RSI_REVERSION',
+      side: 'BUY',
+      entry: rupeesToPaise(1320),
+      stopLoss: rupeesToPaise(1305),
+      target: rupeesToPaise(1345),
+      indicators: { atr: 10, rsi: 28, rvol: 1.4, vwap: 1335, supertrend: 1340, ema9: 1324, ema21: 1332 },
+    });
+    const consensus = engine.evaluate(mrLong);
+    const bpVote = consensus.votes.find((v) => v.model === 'breakout-pattern-v1');
+    expect(bpVote?.verdict).not.toBe('REJECT');
+    expect(consensus.riskFlags).not.toContain('AGAINST_SUPERTREND');
+    expect(consensus.riskFlags).not.toContain('COUNTER_VWAP_BIAS');
+  });
+
+  it('allows Grade B CAUTION (0.5x) when cautions have no hard disqualifier', () => {
+    const engine = new AiConsensusEngine({ clock });
+    const mildCaution = {
+      verdict: 'CAUTION' as const, confidence: 65, riskFlags: ['MILD_CHOP'], rationale: 'Mild chop',
+      sizeMultiplier: 0.5, blocked: false, latencyMs: 120, model: 'ext-1', fellBack: false,
+    };
+    const mildCaution2 = { ...mildCaution, model: 'ext-2' };
+    const consensus = engine.evaluate(makeSignal(), [mildCaution, mildCaution2]);
+    expect(consensus.verdict).toBe('CAUTION');
+    expect(consensus.blocked).toBe(false);
+    expect(consensus.sizeMultiplier).toBe(0.5);
+  });
 });
 

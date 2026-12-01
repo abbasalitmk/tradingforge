@@ -56,7 +56,9 @@ export type BrokerEvent =
   | { readonly kind: 'ENTRY_FILLED'; readonly positionId: PositionId; readonly quantity: number; readonly avgPrice: Paise; readonly at: number }
   | { readonly kind: 'EXIT_FILLED'; readonly positionId: PositionId; readonly leg: ExitLeg; readonly quantity: number; readonly avgPrice: Paise; readonly at: number }
   /** The entry never happened (rejected, cancelled, expired). Nothing is held. */
-  | { readonly kind: 'ENTRY_FAILED'; readonly positionId: PositionId; readonly reason: string; readonly at: number };
+  | { readonly kind: 'ENTRY_FAILED'; readonly positionId: PositionId; readonly reason: string; readonly at: number }
+  /** A manual/software exit was rejected or cancelled after bracket cancel — position may be naked. */
+  | { readonly kind: 'EXIT_FAILED'; readonly positionId: PositionId; readonly reason: string; readonly at: number };
 
 export type BrokerListener = (e: BrokerEvent) => void;
 

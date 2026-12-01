@@ -30,6 +30,8 @@ export const STANDARD_LIMITS: BucketSpec = { perSecond: 50, perMinute: 500, per3
  */
 export class RateLimiter {
   private hits: number[] = [];
+  private cooldownUntil = 0;
+  private tail: Promise<void> = Promise.resolve();
 
   private readonly spec: BucketSpec;
   private readonly clock: Clock;
@@ -41,12 +43,19 @@ export class RateLimiter {
     this.name = name;
   }
 
+  /** Pause all callers sharing this limiter (e.g. after an upstream HTTP 429). */
+  cooldown(ms: number): void {
+    const until = this.clock.ms() + Math.max(0, ms);
+    if (until > this.cooldownUntil) this.cooldownUntil = until;
+  }
+
   /** Milliseconds to wait before a call would be compliant. 0 means go now. */
   delayMs(): number {
     const now = this.clock.ms();
     this.prune(now);
 
     const waits = [
+      this.cooldownUntil > now ? this.cooldownUntil - now : 0,
       this.waitFor(now, 1_000, this.spec.perSecond),
       this.waitFor(now, 60_000, this.spec.perMinute),
       this.waitFor(now, 1_800_000, this.spec.per30Min),
@@ -68,14 +77,19 @@ export class RateLimiter {
     this.hits.push(this.clock.ms());
   }
 
-  /** Block until compliant, then record. The only method callers should need. */
-  async acquire(): Promise<void> {
-    for (;;) {
-      const wait = this.delayMs();
-      if (wait <= 0) break;
-      await new Promise((r) => setTimeout(r, Math.min(wait, 1_000)));
-    }
-    this.record();
+  /** Block until compliant, then reserve atomically in FIFO order so concurrent callers cannot burst past limits. */
+  acquire(): Promise<void> {
+    const run = async (): Promise<void> => {
+      for (;;) {
+        const wait = this.delayMs();
+        if (wait <= 0) break;
+        await new Promise((r) => setTimeout(r, Math.min(wait, 1_000)));
+      }
+      this.record();
+    };
+    const next = this.tail.then(run, run);
+    this.tail = next.catch(() => undefined);
+    return next;
   }
 
   private prune(now: number): void {

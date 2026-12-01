@@ -225,11 +225,18 @@ export class Confirmer {
       : secondary;
   }
 
+  private readonly disabledUntil = new Map<string, number>();
+
   private async ask(
     cfg: ConfirmerConfig,
     signal: Signal,
     extra: Record<string, unknown>,
   ): Promise<AiDecision> {
+    const providerKey = `${cfg.baseUrl}|${cfg.model}`;
+    const mutedUntil = this.disabledUntil.get(providerKey) ?? 0;
+    if (mutedUntil > Date.now()) {
+      return fallbackDecision('provider circuit-open (auth/model error)', 0, cfg.model);
+    }
     const started = Date.now();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
@@ -255,7 +262,13 @@ export class Confirmer {
       });
 
       const latency = Date.now() - started;
-      if (!res.ok) return fallbackDecision(`http ${res.status}`, latency, cfg.model);
+      if (!res.ok) {
+        // Circuit-break permanent auth/model failures (401/403/404) for 10 min so they stop adding order-path latency.
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          this.disabledUntil.set(providerKey, Date.now() + 10 * 60_000);
+        }
+        return fallbackDecision(`http ${res.status}`, latency, cfg.model);
+      }
 
       const body = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
       const content = body.choices?.[0]?.message?.content;

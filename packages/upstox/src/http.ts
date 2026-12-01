@@ -41,9 +41,12 @@ interface RequestOptions {
  * so there is exactly one place to audit them. Nothing else in the codebase is
  * permitted to call fetch() against Upstox.
  */
+const CANDLE_CHAIN_LIMITS = { perSecond: 12, perMinute: 250, per30Min: 1200 } as const;
+
 export class UpstoxHttp {
   private readonly orderLimiter: RateLimiter;
   private readonly standardLimiter: RateLimiter;
+  private readonly candleLimiter: RateLimiter;
   private readonly clock: Clock;
 
   private readonly tokens: TokenSource;
@@ -55,16 +58,22 @@ export class UpstoxHttp {
     this.clock = opts.clock ?? SystemClock;
     this.orderLimiter = new RateLimiter(ORDER_LIMITS, this.clock, 'order');
     this.standardLimiter = new RateLimiter(STANDARD_LIMITS, this.clock, 'standard');
+    this.candleLimiter = new RateLimiter(CANDLE_CHAIN_LIMITS, this.clock, 'candle');
   }
 
   limiterStats() {
-    return { order: this.orderLimiter.stats(), standard: this.standardLimiter.stats() };
+    return {
+      order: this.orderLimiter.stats(),
+      standard: this.standardLimiter.stats(),
+      candle: this.candleLimiter.stats(),
+    };
   }
 
   async request<T>(path: string, o: RequestOptions = {}): Promise<Result<T, UpstoxError>> {
     const category = o.category ?? 'standard';
     const plane = o.plane ?? 'trading';
-    const limiter = category === 'order' ? this.orderLimiter : this.standardLimiter;
+    const isHeavy = path.includes('/historical-candle/') || path.includes('/option/chain');
+    const limiter = category === 'order' ? this.orderLimiter : isHeavy ? this.candleLimiter : this.standardLimiter;
     const maxRetries = this.opts.maxRetries ?? 2;
     // A timed-out or 5xx order write has an UNKNOWN outcome — the exchange may
     // have accepted it. Retrying would risk a duplicate order, so such calls
@@ -106,11 +115,27 @@ export class UpstoxHttp {
         });
 
         const text = await res.text();
-        const parsed: unknown = text ? JSON.parse(text) : null;
+        let parsed: unknown = null;
+        if (text) {
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            // Non-JSON HTML/text error bodies (e.g. CDN/gateway 429/502/503) must still be
+            // classified by HTTP status rather than turning into a generic NETWORK SyntaxError.
+            parsed = { message: text.slice(0, 200) };
+          }
+        }
 
         if (res.ok) return ok(parsed as T);
 
         lastError = classify(res.status, parsed);
+        const retryAfterSec = lastError.kind === 'RATE_LIMITED' ? Number(res.headers.get('retry-after')) : NaN;
+        const rateDelayMs = lastError.kind === 'RATE_LIMITED'
+          ? (Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.min(retryAfterSec * 1000, 15_000)
+            : Math.min((attempt + 1) * 1500, 6_000))
+          : undefined;
+        if (rateDelayMs !== undefined) limiter.cooldown(rateDelayMs);
 
         // A halting failure will not fix itself on retry — surface it now.
         if (lastError.shouldHalt) {
@@ -120,12 +145,6 @@ export class UpstoxHttp {
         if (!lastError.retryable || attempt === maxRetries) return err(lastError);
         if (ambiguousIfFailed && lastError.kind !== 'RATE_LIMITED') return err(lastError);
 
-        const retryAfterSec = lastError.kind === 'RATE_LIMITED' ? Number(res.headers.get('retry-after')) : NaN;
-        const rateDelayMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0
-          ? Math.min(retryAfterSec * 1000, 15_000)
-          : lastError.kind === 'RATE_LIMITED'
-            ? Math.min((attempt + 1) * 1500, 6_000)
-            : undefined;
         await this.backoff(attempt, rateDelayMs);
       } catch (e) {
         const aborted = e instanceof Error && e.name === 'AbortError';

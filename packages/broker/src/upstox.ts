@@ -23,11 +23,24 @@ export const MARKET_PROTECTION = -1;
  * says TARGET for what was a stop-out. The leg whose trigger the fill sits
  * nearer to is the one that fired.
  */
-export function exitLegOf(fill: number, rules: readonly schemas.GttRule[], fallback: 'TARGET' | 'STOPLOSS'): 'TARGET' | 'STOPLOSS' {
+export function exitLegOf(
+  fill: number,
+  rules: readonly schemas.GttRule[],
+  fallback: 'TARGET' | 'STOPLOSS',
+  side?: Side,
+  entryHint?: number,
+): 'TARGET' | 'STOPLOSS' {
   const target = rules.find((r) => r.strategy === 'TARGET')?.trigger_price;
   const stop = rules.find((r) => r.strategy === 'STOPLOSS')?.trigger_price;
-  if (!(fill > 0) || target == null || stop == null) return fallback;
-  return Math.abs(fill - stop) < Math.abs(fill - target) ? 'STOPLOSS' : 'TARGET';
+  if (fill > 0 && target != null && stop != null) {
+    return Math.abs(fill - stop) < Math.abs(fill - target) ? 'STOPLOSS' : 'TARGET';
+  }
+  // If GTT trigger rules are missing, never misclassify a losing fill as TARGET.
+  if (fill > 0 && side && entryHint && entryHint > 0) {
+    const isLoss = side === 'BUY' ? fill < entryHint : fill > entryHint;
+    if (isLoss) return 'STOPLOSS';
+  }
+  return fallback;
 }
 
 export interface UpstoxBrokerOptions {
@@ -267,11 +280,26 @@ export class UpstoxBroker implements BrokerPort {
     if (!book.ok) return;
     const byId = new Map(book.value.map((o) => [o.order_id, o]));
 
+    // Fetch all GTT brackets in ONE batched call instead of N per-position calls.
+    const needGtt = open.filter((t) => !t.exitDone && t.manualExitOrderId === null && t.flattenFrom === null);
+    const gttById = new Map<string, readonly schemas.GttRule[]>();
+    if (needGtt.length > 0) {
+      const bulk = await this.client.getGtt();
+      if (bulk.ok) {
+        for (const d of bulk.value) gttById.set(d.gtt_order_id, d.rules ?? []);
+      }
+    }
+
     for (const t of open) {
       let rules: readonly schemas.GttRule[] = [];
       if (!t.exitDone && t.manualExitOrderId === null && t.flattenFrom === null) {
-        const g = await this.client.getGtt(t.gttOrderId);
-        if (g.ok) rules = g.value.find((d) => d.gtt_order_id === t.gttOrderId)?.rules ?? [];
+        const hit = gttById.get(t.gttOrderId);
+        if (hit) {
+          rules = hit;
+        } else {
+          const g = await this.client.getGtt(t.gttOrderId);
+          if (g.ok) rules = g.value.find((d) => d.gtt_order_id === t.gttOrderId)?.rules ?? [];
+        }
       }
       this.applyEntry(t, rules, byId);
       if (t.entryDone) this.applyExit(t, rules, book.value, byId);
@@ -289,8 +317,11 @@ export class UpstoxBroker implements BrokerPort {
     if (!rule) return;
     const order = rule.order_id ? byId.get(rule.order_id) : undefined;
     const filled = order?.filled_quantity ?? 0;
+    const status = order ? lc(order.status) : '';
+    const orderDead = status === 'rejected' || status === 'cancelled';
 
-    if (order && lc(order.status) === 'complete' && filled > 0) {
+    // Handle both full fills and partial fills where the remainder was cancelled (e.g. MPP -1).
+    if (order && (status === 'complete' || (orderDead && filled > 0)) && filled > 0) {
       t.entryDone = true;
       this.emit({
         kind: 'ENTRY_FILLED', positionId: t.positionId, quantity: filled,
@@ -298,7 +329,6 @@ export class UpstoxBroker implements BrokerPort {
       });
       return;
     }
-    const orderDead = order && (lc(order.status) === 'rejected' || lc(order.status) === 'cancelled');
     if ((orderDead && filled === 0) || (!order && FAILED_RULE.has((rule.status ?? '').toUpperCase()))) {
       t.exitDone = true; // nothing held, stop tracking
       this.emit({
@@ -316,17 +346,34 @@ export class UpstoxBroker implements BrokerPort {
     byId: ReadonlyMap<string, schemas.OrderBookEntry>,
   ): void {
     const done = (o: schemas.OrderBookEntry | undefined, leg: ExitLeg): boolean => {
-      if (!o || lc(o.status) !== 'complete' || (o.filled_quantity ?? 0) <= 0) return false;
+      if (!o) return false;
+      const status = lc(o.status);
+      const filled = o.filled_quantity ?? 0;
+      const deadWithFill = (status === 'cancelled' || status === 'rejected') && filled > 0;
+      if ((status !== 'complete' && !deadWithFill) || filled <= 0) return false;
       t.exitDone = true;
       this.emit({
         kind: 'EXIT_FILLED', positionId: t.positionId, leg,
-        quantity: o.filled_quantity ?? 0,
+        quantity: filled,
         avgPrice: rupeesToPaise(o.average_price ?? 0) as Paise, at: this.clock.ms(),
       });
       return true;
     };
 
-    if (t.manualExitOrderId && done(byId.get(t.manualExitOrderId), 'MANUAL')) return;
+    if (t.manualExitOrderId) {
+      const mo = byId.get(t.manualExitOrderId);
+      if (done(mo, 'MANUAL')) return;
+      const ms = mo ? lc(mo.status) : '';
+      if (mo && (ms === 'rejected' || ms === 'cancelled') && (mo.filled_quantity ?? 0) === 0) {
+        t.manualExitOrderId = null;
+        this.emit({
+          kind: 'EXIT_FAILED', positionId: t.positionId,
+          reason: mo.status_message ?? `manual exit ${mo.status}`,
+          at: this.clock.ms(),
+        });
+      }
+      return;
+    }
 
     if (t.flattenFrom) {
       const exitSide = t.side === 'BUY' ? 'SELL' : 'BUY';
@@ -335,10 +382,13 @@ export class UpstoxBroker implements BrokerPort {
       if (done(fill, 'MANUAL')) return;
     }
 
-    for (const name of ['TARGET', 'STOPLOSS'] as const) {
+    const entryRule = rules.find((r) => r.strategy === 'ENTRY');
+    const entryOrder = entryRule?.order_id ? byId.get(entryRule.order_id) : undefined;
+    const entryHint = entryOrder?.average_price ?? entryRule?.trigger_price ?? undefined;
+    for (const name of ['STOPLOSS', 'TARGET'] as const) {
       const rule = rules.find((r) => r.strategy === name);
       const o = rule?.order_id ? byId.get(rule.order_id) : undefined;
-      if (o && done(o, exitLegOf(o.average_price ?? 0, rules, name))) return;
+      if (o && done(o, exitLegOf(o.average_price ?? 0, rules, name, t.side, entryHint))) return;
     }
   }
 
@@ -369,9 +419,14 @@ export class UpstoxBroker implements BrokerPort {
     const known = new Set(before.ok ? before.value.map((o) => o.order_id) : []);
     for (const t of this.tracked.values()) {
       if (t.exitDone) continue;
-      await this.client.cancelGtt(t.gttOrderId);
+      const cancelled = await this.client.cancelGtt(t.gttOrderId);
+      if (!cancelled.ok) {
+        console.warn(`[upstox] cancelGtt ${t.gttOrderId} failed before flatten: ${cancelled.error.message}`);
+      }
       if (t.entryDone) t.flattenFrom = known;
     }
+    // Sync before exitAllPositions so already-triggered GTT legs settle instead of doubling up.
+    await this.sync();
     const res = await this.client.exitAllPositions();
     if (!res.ok) {
       return err(new BrokerError('REJECTED', res.error.message, res.error.body));

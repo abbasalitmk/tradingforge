@@ -16,7 +16,7 @@ import {
 import { MarketFeed, PortfolioFeed } from '@tradeforger/feed';
 import { CandleAggregator } from '@tradeforger/data';
 import { size as sizePosition } from '@tradeforger/risk';
-import { PositionMachine } from '@tradeforger/execution';
+import { PositionMachine, reconcile } from '@tradeforger/execution';
 import {
   StrategyManager, type AutoTradingStrategyMode, IntradayProfile, SwingProfile, StockScanner, DEFAULT_UNIVERSE,
 } from '@tradeforger/strategy';
@@ -35,7 +35,7 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, DEFAULT_AUTO, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, tradePriorityScore,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, tradePriorityScore, chaseBlocker,
   type AutoConfig, type ExcursionSample, type FilterStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
@@ -414,13 +414,18 @@ async function refreshAccount(): Promise<void> {
   account.error = null;
 }
 
-/** Capital the risk rules work from: in PAPER uses configurable paperCapital; in LIVE, smaller of ceiling and account. */
-function capitalPaise(): Paise {
-  if (currentMode() !== 'LIVE') return rupeesToPaise(state.auto.paperCapital);
+/** Real-money risk capital ceiling, even while disarmed with open Upstox positions. */
+function liveCapitalPaise(): Paise {
   const ceiling = rupeesToPaise(cfg.TF_MAX_DEPLOYED_CAPITAL);
   return account.capitalPaise !== null && account.capitalPaise > 0
     ? Math.min(ceiling, account.capitalPaise) as Paise
     : ceiling;
+}
+
+/** Capital the risk rules work from: in PAPER uses configurable paperCapital; in LIVE, smaller of ceiling and account. */
+function capitalPaise(): Paise {
+  if (currentMode() !== 'LIVE') return rupeesToPaise(state.auto.paperCapital);
+  return liveCapitalPaise();
 }
 
 /** Share of the account's capital Upstox holds as margin now — the MARGIN breaker's input. LIVE only. */
@@ -478,6 +483,38 @@ function unrealisedTotal(): Paise {
   return trader.live(trader.activeBroker).reduce((s, p) => s + trader.unrealised(p, ltpOf(p.instrumentKey)), 0) as Paise;
 }
 
+let reconcileDivergence = false;
+
+/** Periodically reconcile engine LIVE positions against Upstox positions + live GTT brackets. */
+async function reconcileLivePositions(): Promise<void> {
+  if (!tokens.trading()) return;
+  const openUpstox = trader.live('UPSTOX').filter((p) => p.state === 'MANAGING');
+  if (openUpstox.length === 0) {
+    reconcileDivergence = false;
+    return;
+  }
+  const [posRes, gttRes] = await Promise.all([client.positions(), client.getGtt()]);
+  if (!posRes.ok || !gttRes.ok) return;
+  const brokerPositions = posRes.value
+    .filter((p) => p.quantity !== 0)
+    .map((p) => ({ instrumentKey: p.instrument_token, quantity: p.quantity, averagePrice: p.average_price ?? 0 }));
+  const liveGttIds = new Set(
+    gttRes.value
+      .filter((g) => g.rules?.some((r) => !['COMPLETED', 'CANCELLED', 'FAILED', 'REJECTED'].includes((r.status ?? '').toUpperCase())))
+      .map((g) => g.gtt_order_id),
+  );
+  const diffs = reconcile(openUpstox, brokerPositions, liveGttIds);
+  // Ignore UNKNOWN_AT_ENGINE when the user manually holds an unrelated position in their Upstox account,
+  // unless an engine-tracked position disagrees or lost its bracket.
+  const critical = diffs.filter((d) => d.kind !== 'UNKNOWN_AT_ENGINE');
+  if (critical.length > 0) {
+    reconcileDivergence = true;
+    console.error('[reconcile] LIVE divergence detected:', critical.map((d) => `${d.kind}: ${d.detail}`).join(' | '));
+  } else {
+    reconcileDivergence = false;
+  }
+}
+
 function snapshot(): RiskSnapshot {
   let worst = 0;
   for (const p of trader.live(trader.activeBroker)) {
@@ -494,8 +531,8 @@ function snapshot(): RiskSnapshot {
     orderTimestamps: trader.orderTimestamps,
     lastTickMs: state.lastTickMs,
     marginUtilisationPct: marginUtilisationPct(),
-    // An ORPHANED position is an engine/broker disagreement by definition.
-    divergenceDetected: trader.hasOrphan(),
+    // An ORPHANED position or broker reconciliation mismatch is a divergence.
+    divergenceDetected: trader.hasOrphan() || reconcileDivergence,
     manualHalt: state.manualHalt,
     worstOpenLossPaise: Math.abs(worst) as Paise,
   };
@@ -546,8 +583,10 @@ function applyTick(t: Tick): void {
   feed.recordTick(nowMs);
   lastLtp.set(t.instrumentKey, t.ltp);
   lastTickByKey.set(t.instrumentKey, nowMs);
-  // Always: paper positions keep settling while the dashboard is in LIVE.
+  // Always: paper positions keep settling while the dashboard is in LIVE,
+  // and open positions record true tick-level MFE/MAE excursions.
   paperBroker.onTick(t);
+  if (trader) trader.onTick(t.instrumentKey, rupeesToPaise(t.ltp));
 
   const stock = watchlist.get(t.instrumentKey);
   if (stock) {
@@ -753,6 +792,10 @@ async function enterEquity(signal: Signal, product: Product, ai: AiDecision, met
   }
 
   const deployed = trader.deployed();
+  const dailyBars = dailyCandlesCache.get(key) ?? [];
+  const adv20 = dailyBars.length > 0
+    ? Math.round(dailyBars.slice(-20).reduce((s, c) => s + c.volume, 0) / Math.min(20, dailyBars.length))
+    : 0;
   const sized = sizePosition({
     mode: state.sizingMode,
     entry: signal.entry,
@@ -763,7 +806,7 @@ async function enterEquity(signal: Signal, product: Product, ai: AiDecision, met
     capital: capitalPaise(),
     availableMargin: exposureRoomPaise(product),
     lotSize: 1,
-    avgDailyVolume: Math.max(watchlist.get(key)?.volume ?? 0, 50_000),
+    avgDailyVolume: adv20 > 0 ? adv20 : Math.max(watchlist.get(key)?.volume ?? 0, 50_000),
     deployedCapital: deployed,
   }, limitsNow());
   if (!sized.ok) return { ok: false, reason: `sizing: ${sized.reason} — ${sized.detail}` };
@@ -1357,10 +1400,10 @@ async function refreshAutoUniverse(): Promise<void> {
         lastUpdated: clock.ms(),
       });
       lastLtp.set(q.instrumentKey, q.ltp);
+      lastTickByKey.set(q.instrumentKey, clock.ms());
       fresh.push(q.instrumentKey);
     }
     if (fresh.length > 0 && feed.isConnected) feed.subscribe(fresh, 'full');
-    if (fresh.length > 0) void pollQuotesOnce(fresh);
     void warmMissingCandles();
 
     Object.assign(autoUniverse, { refreshedAt: clock.ms(), scanned: quotes.length, error: null });
@@ -1525,7 +1568,10 @@ function decisionContext(): DecisionContext {
       total: open.length,
       byStrategy,
       bySector,
-      bySide: { BUY: open.filter((p) => p.side === 'BUY').length, SELL: open.filter((p) => p.side === 'SELL').length },
+      bySide: {
+        BUY: open.filter((p) => (p.contract?.instrumentType === 'PE' ? 'SELL' : p.side) === 'BUY').length,
+        SELL: open.filter((p) => (p.contract?.instrumentType === 'PE' ? 'SELL' : p.side) === 'SELL').length,
+      },
     },
     record: (id) => strategyRecords.get(id) ?? null,
     verdict: (id) => registry.activeVerdict(id),
@@ -1564,6 +1610,18 @@ async function act(a: LiveAnalysis, s: LiveSetup): Promise<void> {
   const ai = await aiReviewer.review(lead);
   await recordSignal(lead, ai);
   if (ai.blocked) return log('AI_BLOCKED', ai.rationale);
+
+  // Post-AI live-LTP re-check: LLM review can take several seconds, during which
+  // LTP may have bolted past chase limits or already crossed the stop loss.
+  const liveRupees = lastLtp.get(lead.instrumentKey);
+  if (liveRupees !== undefined && liveRupees > 0) {
+    const stopCrossed = s.side === 'BUY' ? liveRupees <= s.stopLoss : liveRupees >= s.stopLoss;
+    if (stopCrossed) {
+      return log('REJECTED', `live LTP ₹${liveRupees.toFixed(2)} crossed stop ₹${s.stopLoss.toFixed(2)} during AI review`);
+    }
+    const postAiChase = chaseBlocker({ ...s, entry: liveRupees }, state.auto);
+    if (postAiChase) return log('REJECTED', `post-AI ${postAiChase}`);
+  }
 
   const meta: EntryMeta = {
     strategyId: s.primaryStrategyId, strategyVersion: strategyVersionFor(s.primaryStrategyId), quality: s.quality,
@@ -1629,10 +1687,12 @@ async function liveCycle(): Promise<void> {
     ranked = ranked.filter(({ a }) => a.symbol.toUpperCase() === sym);
   }
 
-  if (state.auto.minPrice > 0 || (state.auto.maxPrice > 0 && state.auto.maxPrice < 500000)) {
+  if ((state.auto.minPrice > 0 || (state.auto.maxPrice > 0 && state.auto.maxPrice < 500000))
+    && !(currentMode() !== 'LIVE' && state.auto.paperAggressive)) {
     const minP = state.auto.minPrice ?? 0;
     const maxP = (state.auto.maxPrice ?? 0) > 0 ? state.auto.maxPrice : Number.MAX_SAFE_INTEGER;
-    ranked = ranked.filter(({ s }) => s.entry >= minP && s.entry <= maxP);
+    // Never apply cash-equity price bounds to F&O underlying index/future levels (e.g. NIFTY ~25k, BANKNIFTY ~64k).
+    ranked = ranked.filter(({ s }) => s.route === 'FNO' || (s.entry >= minP && s.entry <= maxP));
   }
 
   for (const { a, s } of ranked) {
@@ -1718,11 +1778,13 @@ async function warmMissingCandles(): Promise<void> {
   const fnoKeys = (state.fnoEnabled || currentMode() !== 'LIVE')
     ? [...fnoDesk.states.values()].map((d) => d.signalKey).filter(Boolean)
     : [];
+  const fnoSet = new Set(fnoKeys);
   const candidates = new Set([...watchlist.keys(), ...fnoKeys]);
+  const marketStarted = istMinutes(clock.now()) >= SESSION.OPEN + 5;
   const missing = [...candidates].filter(
     (k) => (historyCache.get(k)?.length ?? 0) === 0
       || (dailyCandlesCache.get(k)?.length ?? 0) === 0
-      || (intradayCandlesCache.get(k)?.length ?? 0) === 0,
+      || (marketStarted && (intradayCandlesCache.get(k)?.length ?? 0) === 0),
   );
   if (missing.length === 0) return;
 
@@ -1730,7 +1792,7 @@ async function warmMissingCandles(): Promise<void> {
   try {
     let loaded = 0;
     for (const key of missing) {
-      if (!candidates.has(key)) continue;
+      if (!watchlist.has(key) && !fnoSet.has(key)) continue;
       const { rateLimited } = await loadCandles(key, { onlyMissing: true });
       if (!rateLimited) loaded++;
       await new Promise((r) => setTimeout(r, rateLimited ? 2500 : 160));
@@ -1839,7 +1901,10 @@ function startLoops(): void {
       void pollQuotesOnce();
       return;
     }
-    const stale = staleInstruments(trackedFeedKeys(), lastTickByKey, now, 3000);
+    const criticalKeys = [MARKET_KEY, ...trader.live().map((p) => p.instrumentKey)];
+    const staleCritical = staleInstruments(criticalKeys, lastTickByKey, now, 3_000);
+    const staleGeneral = staleInstruments(trackedFeedKeys(), lastTickByKey, now, 20_000);
+    const stale = [...new Set([...staleCritical, ...staleGeneral])];
     if (stale.length > 0) {
       void pollQuotesOnce(stale);
     }
@@ -1885,6 +1950,12 @@ function startLoops(): void {
   setInterval(() => {
     if (upstoxBroker && trader.live().some((p) => p.broker === 'UPSTOX')) void upstoxBroker.sync();
   }, 3_000);
+  // Broker-truth reconciliation for open LIVE Upstox positions every 30s.
+  setInterval(() => {
+    if (trader.live('UPSTOX').some((p) => p.state === 'MANAGING')) {
+      void reconcileLivePositions().catch((e) => console.error('[reconcile]', e));
+    }
+  }, 30_000);
 
   // Transitions the database missed while it was unreachable.
   setInterval(() => {
@@ -1898,15 +1969,21 @@ function startLoops(): void {
   // the warmup history.
   setInterval(() => {
     const mins = istMinutes(clock.now());
+    const today = istDateKey(clock.now());
     const needsNifty = (historyCache.get(MARKET_KEY)?.length ?? 0) === 0;
-    if ((warmupDay === istDateKey(clock.now()) && !needsNifty) || mins < SESSION.OPEN - 10 || mins > SESSION.CLOSE) return;
-    void seedWarmupCandles().catch((e) => console.error('[warmup] daily reseed', e));
+    if (mins < SESSION.OPEN - 10 || mins > SESSION.CLOSE) return;
+    if (warmupDay !== today) {
+      void seedWarmupCandles().catch((e) => console.error('[warmup] daily reseed', e));
+    } else if (needsNifty) {
+      void loadCandles(MARKET_KEY, { onlyMissing: true }).catch((e) => console.error('[warmup] nifty retry', e));
+    }
   }, 60_000);
 
   // Option chains during market hours; the master reloads each morning.
   setInterval(() => {
     const mins = istMinutes(clock.now());
     if (mins < SESSION.OPEN - 5 || mins > SESSION.CLOSE) return;
+    if (!state.fnoEnabled && currentMode() === 'LIVE' && !state.auto.segments.fno) return;
     void (async () => {
       if (fnoDesk.needsReload()) {
         await fnoDesk.init().catch((e) => console.error('[fno] master reload', e));
@@ -1955,13 +2032,19 @@ async function seedWarmupCandles(): Promise<void> {
     // The tick handler rebuilds today's range from 0; yesterday's must not leak in.
     if (stock) Object.assign(stock, { open: 0, high: 0, low: 0 });
     const intra = intradayCandlesCache.get(key);
+    const daily = dailyCandlesCache.get(key);
+    const todayKey = istDateKey(clock.now());
+    const priorDaily = daily ? [...daily].reverse().find((b) => istDateKey(new Date(b.ts)) < todayKey) : undefined;
+    if (stock && priorDaily && priorDaily.close > 0) {
+      stock.close = priorDaily.close;
+    }
     if (stock && intra && intra.length > 0) {
       const last = intra[intra.length - 1]!;
       stock.ltp = last.close;
       stock.open = intra[0]!.open;
       stock.high = Math.max(...intra.map((b) => b.high));
       stock.low = Math.min(...intra.map((b) => b.low));
-      stock.close = last.close;
+      if (stock.close > 0) stock.changePct = ((last.close - stock.close) / stock.close) * 100;
     }
   }
   if ((historyCache.get(MARKET_KEY)?.length ?? 0) > 0) warmupDay = istDateKey(clock.now());
@@ -2948,9 +3031,10 @@ async function main(): Promise<void> {
     brokerId: live ? 'UPSTOX' : 'PAPER',
     machine: positionMachine,
     // Never tighter than the risk sizing allows a trade, or it cuts every position before its stop (uncapped in PAPER).
-    perTradeLossPaise: () => trader.activeBroker === 'PAPER'
+    // Always enforce real-money limits on UPSTOX positions even if the operator disarmed back to PAPER.
+    perTradeLossPaise: (broker) => (broker ?? trader.activeBroker) === 'PAPER'
       ? UNBOUNDED_PAISE
-      : pctOf(capitalPaise(), Math.max(cfg.limits.perTradeLossPct, state.riskPct)),
+      : pctOf(liveCapitalPaise(), Math.max(cfg.limits.perTradeLossPct, state.riskPct)),
     onClosed: onPositionClosed,
   });
 

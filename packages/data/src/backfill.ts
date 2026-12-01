@@ -66,7 +66,15 @@ export async function backfill(
   const byTs = new Map<number, Candle>();
 
   for (const [i, chunk] of chunks.entries()) {
-    const r = await client.historicalCandles(instrumentKey, unit, interval, chunk.to, chunk.from);
+    let r = await client.historicalCandles(instrumentKey, unit, interval, chunk.to, chunk.from);
+    if (i > 0) {
+      // Mid-backfill 429: cool down and retry before discarding already-fetched chunks.
+      for (const waitMs of [3_000, 10_000]) {
+        if (r.ok || r.error.kind !== 'RATE_LIMITED') break;
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        r = await client.historicalCandles(instrumentKey, unit, interval, chunk.to, chunk.from);
+      }
+    }
     if (!r.ok) {
       return { ok: false, error: new Error(
         `backfill failed at chunk ${i + 1}/${chunks.length} (${chunk.from}..${chunk.to}): ${r.error.message}`,
@@ -74,6 +82,9 @@ export async function backfill(
     }
     for (const c of r.value) byTs.set(c.ts, c);
     onProgress?.({ chunk: i + 1, total: chunks.length, candles: byTs.size });
+    if (chunks.length > 1 && i < chunks.length - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
 
   const candles = [...byTs.values()].sort((a, b) => a.ts - b.ts);

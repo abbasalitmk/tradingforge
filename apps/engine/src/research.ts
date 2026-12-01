@@ -187,6 +187,7 @@ export class ResearchLab {
   }
 
   validate(versionId: string, days?: number): ResearchJob {
+    if (this.busy) throw new Error('another research job is already running');
     const v = this.registry.get(versionId);
     if (!v) throw new Error(`unknown version ${versionId}`);
     const job = this.newJob('VALIDATE', v.strategyId, versionId);
@@ -199,10 +200,8 @@ export class ResearchLab {
     if (!def) throw new Error(`unknown strategy ${v.strategyId}`);
     const spanDays = days ?? (def.timeframe === '1d' ? 1100 : 365);
     job.stage = 'loading history';
-    const [data, marketSeries] = await Promise.all([
-      this.datasets(def, spanDays),
-      def.timeframe === '1d' ? Promise.resolve([]) : this.marketHistory(spanDays),
-    ]);
+    const data = await this.datasets(def, spanDays);
+    const marketSeries = def.timeframe === '1d' ? [] : await this.marketHistory(spanDays);
     job.stage = `validating on ${data.length} symbols`;
     const report = await this.runWorker(v.strategyId, v.params, data, marketSeries);
     const updated = await this.registry.recordValidation(v.id, report.status === 'APPROVED', report);
@@ -211,6 +210,7 @@ export class ResearchLab {
   }
 
   propose(strategyId: string): ResearchJob {
+    if (this.busy) throw new Error('another research job is already running');
     if (this.aiProviders.length === 0) throw new Error('no AI provider configured (GEMINI_API_KEY / GROQ_API_KEY)');
     const def = getStrategy(strategyId);
     if (!def) throw new Error(`unknown strategy ${strategyId}`);
