@@ -282,6 +282,14 @@ const sameDraft = (x: Draft, y: Draft): boolean => JSON.stringify(x) === JSON.st
 const ROUTE_LABEL: Record<string, string> = { EQ_INTRADAY: 'Cash · Intraday', EQ_SWING: 'Cash · Swing', FNO: 'F&O' };
 const OUTCOME_COLOR: Record<AutoLogEntry['outcome'], string> = { PLACED: 'var(--ok)', REJECTED: 'var(--warn)', AI_BLOCKED: 'var(--danger)' };
 
+type RulesTab = 'LIVE' | 'PAPER' | 'COMMON';
+type NumberKey = { [K in keyof Draft]: Draft[K] extends number ? K : never }[keyof Draft];
+const RULES_TABS: ReadonlyArray<readonly [RulesTab, string, string]> = [
+  ['LIVE', 'LIVE', 'real-money rules: caps, ranking → LIVE, market filters'],
+  ['PAPER', 'PAPER', 'paper limits and capital'],
+  ['COMMON', 'Common', 'rules both modes share: quality, R:R, stops, targets, exits, stock selection, strategies'],
+];
+
 function RankingTable({ rows, study, live }: { rows: PaperRank[]; study: boolean; live: LiveAnalysisResponse }) {
   return (
     <>
@@ -339,6 +347,7 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
   const [saving, setSaving] = useState(false);
   const [addSymbol, setAddSymbol] = useState('');
   const [showAll, setShowAll] = useState(false);
+  const [rulesTab, setRulesTab] = useState<RulesTab>('LIVE');
   const [fnoBusy, setFnoBusy] = useState(false);
   const narrow = useNarrow();
   const serverDraft = useRef<Draft | null>(null);
@@ -487,6 +496,21 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
   const eligible = live.setups.filter((s) => s.eligible);
   const liveApproved = live.strategies.filter((st) => st.approved).map((st) => st.name);
   const shown = showAll ? live.setups : live.setups.slice(0, 12);
+  const numberFields = (list: ReadonlyArray<readonly [NumberKey, string, number, number, number, string]>) => list.map(([key, label, min, max, step, hint]) => (
+    <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}>
+      {label}
+      <input
+        type="number" min={min} max={max} step={step} value={draft[key]}
+        onChange={(e) => {
+          const v = Number(e.target.value);
+          if (Number.isFinite(v)) setDraft({ ...draft, [key]: v });
+        }}
+        style={inputStyle}
+      />
+      <span style={{ fontWeight: 400, fontSize: 10.5 }}>{hint}</span>
+    </label>
+  ));
+
   const toggleStrategy = (id: string) => setDraft((d) => d && ({
     ...d, strategies: d.strategies.includes(id) ? d.strategies.filter((x) => x !== id) : [...d.strategies, id],
   }));
@@ -586,181 +610,205 @@ export default function AutoPilot({ onToast }: { onToast: (msg: string, kind?: '
           </button>
         }
       >
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
-          {([
-            ['paperMaxEntriesPerDay', 'PAPER: max entries per day', 1, 500, 1, 'paper builds the ranking, so it trades far more than LIVE'],
-            ['paperMaxOpenPositions', 'PAPER: max open positions', 1, 50, 1, 'also the per-strategy, per-side and per-sector cap in paper'],
-            ['paperCapital', 'PAPER: capital (₹)', 10000, 10000000, 10000, 'virtual capital used for PAPER sizing; no ₹10k spend or deployed cap in paper'],
-            ['liveTopStrategies', 'LIVE: top paper strategies', 1, 24, 1, 'how many of the best paper strategies may trade LIVE'],
-            ['liveMinPaperTrades', 'LIVE: min paper trades', 5, 500, 1, 'paper trades a strategy needs before it can trade LIVE'],
-            ['liveMinPaperExpectancyR', 'LIVE: min paper avg (R)', 0, 2, 0.05, 'average paper result after charges needed for LIVE'],
-            ['liveStrongMinQuality', 'LIVE strong setup: min quality', 0, 100, 1, 'a setup this good, with the agreement below and none against, trades LIVE even outside the top N'],
-            ['liveStrongMinAgreeing', 'LIVE strong setup: strategies agreeing', 0, 10, 1, 'other strategies that must agree for a strong setup (none may disagree)'],
-            ['rankPriorTrades', 'Ranking: 12-month study weight (trades)', 0, 500, 1, 'the study counts as this many trades in the ranking, so a few lucky paper trades cannot outrank a year of evidence; 0 = paper only'],
-            ['offWindowMinQuality', 'LIVE off-window: min quality', 0, 100, 1, 'between the entry sessions (09:20–09:29, 11:30–13:29) only setups at least this good'],
-            ['offWindowMinAgreeing', 'LIVE off-window: strategies agreeing', 0, 10, 1, 'other strategies that must agree with the lead between the entry sessions (none may disagree)'],
-            ['minQuality', 'Min setup quality', 40, 100, 1, '0–100 ensemble score'],
-            ['minRewardRisk', 'Min reward : risk', 1, 10, 0.1, 'strategy levels, at the live price'],
-            ['minNetRewardRisk', 'Min R:R after charges', 0.5, 10, 0.05, 'brokerage, STT, fees, GST, stamp'],
-            ['minStopPct', 'Min intraday stop (%)', 0, 5, 0.05, 'tighter stops lose the edge to charges; 0 = off'],
-            ['maxCostPctOfRisk', 'Max fee % of 1R risk', 0, 100, 5, 'reject if charges exceed this % of initial stop risk; 0 = off'],
-            ['marketFlatRsPct', 'Strong stock, flat NIFTY (% vs NIFTY)', 0, 10, 0.25, 'when NIFTY has no clear direction, still trade a stock at least this % ahead of it (behind, for shorts); 0 = off'],
-            ['marketAgainstRsPct', 'Strong stock, NIFTY against (% vs NIFTY)', 0, 10, 0.25, 'the same when NIFTY clearly moves the other way; 0 = off'],
-            ['targetR', 'Trend target (× risk)', 0, 6, 0.25, "winners must carry charges; 0 = strategy's own"],
-            ['maxTargetDailyAtr', 'Max daily ADR target (× ATR)', 0, 5, 0.25, 'caps intraday target within prior 14d Daily ATR from open'],
-            ['minRoomDailyAtr', 'Min day range left (× ATR)', 0, 2, 0.25, "skip if the day's normal move is already spent; 0 = off"],
-            ['maxEntryChaseAtr', 'Max entry chase (× ATR)', 0, 5, 0.1, 'reject LTP drift past signal bar close / breakout trigger'],
-            ['confirmSeconds', 'Hold before entry (s)', 2, 300, 1, 'setup must stay unchanged'],
-            ['maxSetupAgeMin', 'Max setup age (min)', 0, 120, 1, 'older signals are stale — not taken when a slot frees; 0 = off'],
-            ['maxEntriesPerDay', 'LIVE: max entries per day', 0, 50, 1, '0 pauses LIVE entries; PAPER uses its own cap'],
-            ['maxEntriesMorning', 'LIVE: max morning entries', 0, 50, 1, '09:30–11:30 IST (no session caps in PAPER)'],
-            ['maxEntriesAfternoon', 'LIVE: max afternoon entries', 0, 50, 1, '13:30–14:45 IST (no session caps in PAPER)'],
-            ['maxPerSector', 'LIVE: max per sector', 1, 50, 1, 'open positions in one NSE industry'],
-            ['reentryCooldownMin', 'Re-entry cooldown (min)', 0, 120, 1, 'after a position in the symbol closes'],
-            ['maxOpenPositions', 'LIVE: max open positions', 1, 50, 1, 'across all strategies; PAPER uses its own cap'],
-            ['maxLeverage', 'Max intraday leverage (×)', 1, 5, 0.5, 'open MIS exposure ÷ capital; risk stays a % of capital'],
-            ['maxVwapStretchAtr', 'Max distance from VWAP (ATR)', 0, 20, 0.5, "don't chase a move already this far from VWAP; 0 = off"],
-            ['maxPerStrategy', 'LIVE: max per strategy', 1, 50, 1, 'open positions one strategy may lead'],
-            ['maxSameSide', 'LIVE: max same direction', 1, 50, 1, 'open longs, or open shorts'],
-            ['autoUniverseSize', 'Auto-picked stocks', 1, 300, 1, "today's movers added to the watchlist (a wide list is analysed in turns, each stock every few seconds)"],
-            ['autoUniverseMinTurnoverCr', 'Pick min turnover (₹ Cr)', 1, 5000, 1, 'day turnover of an auto-picked stock'],
-            ['maxSpreadPct', 'Pick max spread (%)', 0, 2, 0.05, 'bid-ask spread of an auto-picked stock; 0 = off'],
-            ['stallBars', 'No-follow-through bars', 1, 24, 1, "strategy-timeframe bars before a trade that hasn't moved is cut"],
-            ['stallMinR', 'No-follow-through min move (R)', 0, 1.5, 0.05, 'favourable move a trade needs by then to be kept'],
-            ['retestAtr', 'Retest depth (× ATR)', 0.05, 2, 0.05, 'how far back toward the breakout the resting entry sits'],
-            ['retestBars', 'Retest wait (bars)', 1, 12, 1, 'strategy-timeframe bars before an unfilled retest order is cancelled'],
-          ] as const).map(([key, label, min, max, step, hint]) => (
-            <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}>
-              {label}
-              <input
-                type="number" min={min} max={max} step={step} value={draft[key]}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (Number.isFinite(v)) setDraft({ ...draft, [key]: v });
-                }}
-                style={inputStyle}
-              />
-              <span style={{ fontWeight: 400, fontSize: 10.5 }}>{hint}</span>
-            </label>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {RULES_TABS.map(([id, label, hint]) => (
+            <Chip key={id} on={rulesTab === id} onClick={() => setRulesTab(id)} title={hint}>{label}</Chip>
           ))}
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Risk management:</span>
-          <Chip on={draft.stopClusterGuard} onClick={() => setDraft({ ...draft, stopClusterGuard: !draft.stopClusterGuard })}
-            title="Move a stop that sits on a stop cluster (previous-day high/low, opening range, equal highs/lows, round number) just beyond the sweep zone, when that is a small move">
-            Stop-hunt guard {draft.stopClusterGuard ? 'on' : 'off'}
-          </Chip>
-          <Chip on={draft.stagedTrail} onClick={() => setDraft({ ...draft, stagedTrail: !draft.stagedTrail })}
-            title="Locks +0.35R once +1.2R MFE is hit (covering charges), then trails 1.25 ATR from +1.6R MFE without noisy bar-0 exits">
-            Staged profit trail {draft.stagedTrail ? 'on' : 'off'}
-          </Chip>
-          <Chip on={draft.liveFromPaper} onClick={() => setDraft({ ...draft, liveFromPaper: !draft.liveFromPaper })}
-            title="Let the top paper strategies (by their own recent paper results) trade LIVE, besides approved ones, once they have enough paper trades at a good enough average">
-            LIVE from paper ranking {draft.liveFromPaper ? 'on' : 'off'}
-          </Chip>
-          <Chip on={draft.paperAggressive} onClick={() => setDraft({ ...draft, paperAggressive: !draft.paperAggressive })}
-            title="PAPER skips the market-context filters (NIFTY direction, relative strength, 15-min trend, VWAP stretch, price range) so every strategy trades as often as it signals; quality, R:R, stop, chase and staleness gates still apply. Each paper trade records the filters it skipped, for the filter study">
-            Aggressive PAPER {draft.paperAggressive ? 'on' : 'off'}
-          </Chip>
-          <Chip on={draft.liveTopUnconditional} onClick={() => setDraft({ ...draft, liveTopUnconditional: !draft.liveTopUnconditional })}
-            title="On: whatever ranks in the top N trades LIVE, even with few paper trades or a losing paper record. Off: a strategy needs the minimum paper trades, average and profit factor first">
-            LIVE top {draft.liveTopStrategies}: {draft.liveTopUnconditional ? 'no conditions' : 'qualified only'}
-          </Chip>
-          <Chip on={draft.liveStrongOverride} onClick={() => setDraft({ ...draft, liveStrongOverride: !draft.liveStrongOverride })}
-            title="On: a strong setup (min quality and agreeing strategies below, none against) trades LIVE even if its strategy is outside the top N. Every other LIVE rule still applies">
-            LIVE strong setups: {draft.liveStrongOverride ? 'trade outside the top' : 'top only'}
-          </Chip>
-          <Chip on={draft.offWindowQuality} onClick={() => setDraft({ ...draft, offWindowQuality: !draft.offWindowQuality })}
-            title="LIVE entry sessions are 09:30–11:30 and 13:30–14:45. On: between them (09:20–09:29, 11:30–13:29) only high-quality setups are taken (min quality, strategies agreeing, none disagreeing). Off: no entries between the sessions. After 14:45 never">
-            LIVE off-window: {draft.offWindowQuality ? 'quality setups only' : 'blocked'}
-          </Chip>
-          <Chip on={draft.retestEntry} onClick={() => setDraft({ ...draft, retestEntry: !draft.retestEntry })}
-            title="Instead of buying at market when a breakout bar closes, rest the entry a little back toward the breakout and fill only if price returns within the set bars">
-            Retest entry {draft.retestEntry ? 'on' : 'off'}
-          </Chip>
-          <Chip on={draft.stallExit} onClick={() => setDraft({ ...draft, stallExit: !draft.stallExit })}
-            title="Close an intraday trade that is flat or losing after the set bars without the set favourable move. Backtest Aug–Nov 2026: stop-outs 32% → 18% of trades, expectancy unchanged">
-            No-follow-through exit {draft.stallExit ? 'on' : 'off'}
-          </Chip>
-          <Chip on={draft.trailStop} onClick={() => setDraft({ ...draft, trailStop: !draft.trailStop })}
-            title="Legacy exchange-side trailing GTT from bar 0. Prefer Staged profit trail for intraday.">
-            Exchange GTT trail {draft.trailStop ? 'on' : 'off'}
-          </Chip>
-          <Chip on={draft.pauseLosingStrategies} onClick={() => setDraft({ ...draft, pauseLosingStrategies: !draft.pauseLosingStrategies })}
-            title="A strategy whose own last 20+ recorded trades in this mode have negative expectancy after costs stops leading new entries">
-            Pause losing strategies {draft.pauseLosingStrategies ? 'on' : 'off'}
-          </Chip>
-          <Chip on={draft.skipFailedStrategies} onClick={() => setDraft({ ...draft, skipFailedStrategies: !draft.skipFailedStrategies })}
-            title="A strategy whose parameters in use FAILED validation in the Strategy Lab does not lead entries in any mode, paper included">
-            Skip failed strategies {draft.skipFailedStrategies ? 'on' : 'off'}
-          </Chip>
-          <Note>Each entry is re-checked at its real size: R:R after round-trip charges must clear the floor above.</Note>
-        </div>
-
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Entry timing:</span>
-          <Chip on={draft.closedBarEntries} onClick={() => setDraft({ ...draft, closedBarEntries: !draft.closedBarEntries })}
-            title="Intraday setups are read off closed 5-minute bars only, never the bar still forming">
-            Closed-bar entries {draft.closedBarEntries ? 'on' : 'off'}
-          </Chip>
-          <Chip on={draft.htfBias} onClick={() => setDraft({ ...draft, htfBias: !draft.htfBias })}
-            title="Intraday entries only in the direction of the 15-minute trend: close vs VWAP, EMA20 vs EMA50, ADX ≥ 20">
-            15-min trend filter {draft.htfBias ? 'on' : 'off'}
-          </Chip>
-          {draft.htfBias && (
-            <Chip on={draft.htfBiasStrict} onClick={() => setDraft({ ...draft, htfBiasStrict: !draft.htfBiasStrict })}
-              title="Strict: VWAP side, EMA20/50 and ADX must all agree. Off: price on the trade's side of 15-min VWAP and no full 15-min trend against it">
-              {draft.htfBiasStrict ? 'Strict: full alignment' : 'VWAP side, no trend against'}
-            </Chip>
-          )}
-          <Chip on={draft.marketFilter} onClick={() => setDraft({ ...draft, marketFilter: !draft.marketFilter })}
-            title="Trend entries only with the NIFTY: buy when its 15-min EMA20 is above EMA50; short on the mirror">
-            With the NIFTY {draft.marketFilter ? 'on' : 'off'}
-          </Chip>
-          <Chip on={draft.marketAboveOpen} onClick={() => setDraft({ ...draft, marketAboveOpen: !draft.marketAboveOpen })}
-            title="Also require the NIFTY above today's open for longs (below for shorts). On by default: over 20 months it did better in 3 of 4 periods, though it blocks more entries as 'no clear direction'">
-            NIFTY above open {draft.marketAboveOpen ? 'on' : 'off'}
-          </Chip>
-          <Chip on={draft.relativeStrength} onClick={() => setDraft({ ...draft, relativeStrength: !draft.relativeStrength })}
-            title="Buy only stocks up more than the NIFTY today; short only those doing worse">
-            Relative strength {draft.relativeStrength ? 'on' : 'off'}
-          </Chip>
-          <Note>Entries only 09:30–11:30 and 13:30–14:45 IST. Pending entries cancel at 15:00; intraday positions square off at 15:05.</Note>
-        </div>
-
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Stock selection:</span>
-          <Chip on={draft.autoUniverse} onClick={() => setDraft({ ...draft, autoUniverse: !draft.autoUniverse })}
-            title="Every 5 minutes from 09:20, pick the day's most liquid stocks that are up and holding their gains, and analyse them with the watchlist">
-            Auto-pick today&apos;s movers {draft.autoUniverse ? 'on' : 'off'}
-          </Chip>
-        </div>
-
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Segments:</span>
-          <Pill color={a.segments.intraday ? 'var(--ok)' : 'var(--muted)'}>Intraday {a.segments.intraday ? 'on' : 'off'}</Pill>
-          <Pill color={a.segments.swing ? 'var(--ok)' : 'var(--muted)'}>Swing {a.segments.swing ? 'on' : 'off'}</Pill>
-          <Pill color={a.segments.fno ? 'var(--ok)' : 'var(--muted)'}>F&O {a.segments.fno ? 'on' : 'off'}</Pill>
-          <Note>Intraday / Swing follow the Strategy mode in the filter form; F&O has its own switch above.</Note>
-        </div>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>
-            Strategies allowed to lead an entry {draft.strategies.length === 0 ? '— all' : `— ${draft.strategies.length} selected`}
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            <Chip on={draft.strategies.length === 0} onClick={() => setDraft({ ...draft, strategies: [] })}>All strategies</Chip>
-            {live.strategies.map((st) => (
-              <Chip key={st.id} on={draft.strategies.includes(st.id)} onClick={() => toggleStrategy(st.id)}
-                title={`${st.style}${st.approved ? ' · has an APPROVED version (eligible in LIVE)' : ' · no APPROVED version — paper only'}${st.verdict ? ` · validation ${st.verdict.status}${st.verdict.oosExpectancyR !== null ? ` (${st.verdict.oosExpectancyR.toFixed(2)}R out-of-sample)` : ''}` : ' · not validated'}`}>
-                {st.name} <span style={{ opacity: 0.7 }}>· {st.style === 'SWING' ? 'D' : st.timeframe ?? '5m'}</span>{st.approved ? ' ✓' : ''}
-                {st.verdict?.status === 'REJECTED' && <span style={{ color: 'var(--danger)' }}> ✗</span>}
+        {rulesTab === 'LIVE' && (
+          <>
+            <Note>Real money only. With Aggressive PAPER on, paper skips the market filters below, so they decide LIVE alone.</Note>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
+              {numberFields([
+                ['maxOpenPositions', 'LIVE: max open positions', 1, 50, 1, 'across all strategies; PAPER uses its own cap'],
+                ['maxSameSide', 'LIVE: max same direction', 1, 50, 1, 'open longs, or open shorts'],
+                ['maxPerStrategy', 'LIVE: max per strategy', 1, 50, 1, 'open positions one strategy may lead'],
+                ['maxPerSector', 'LIVE: max per sector', 1, 50, 1, 'open positions in one NSE industry'],
+                ['maxEntriesPerDay', 'LIVE: max entries per day', 0, 50, 1, '0 pauses LIVE entries; PAPER uses its own cap'],
+                ['maxEntriesMorning', 'LIVE: max morning entries', 0, 50, 1, '09:30–11:30 IST (no session caps in PAPER)'],
+                ['maxEntriesAfternoon', 'LIVE: max afternoon entries', 0, 50, 1, '13:30–14:45 IST (no session caps in PAPER)'],
+                ['liveTopStrategies', 'LIVE: top paper strategies', 1, 24, 1, 'how many of the best paper strategies may trade LIVE'],
+                ['liveMinPaperTrades', 'LIVE: min paper trades', 5, 500, 1, 'paper trades a strategy needs before it can trade LIVE'],
+                ['liveMinPaperExpectancyR', 'LIVE: min paper avg (R)', 0, 2, 0.05, 'average paper result after charges needed for LIVE'],
+                ['rankPriorTrades', 'Ranking: 12-month study weight (trades)', 0, 500, 1, 'the study counts as this many trades in the ranking, so a few lucky paper trades cannot outrank a year of evidence; 0 = paper only'],
+                ['liveStrongMinQuality', 'LIVE strong setup: min quality', 0, 100, 1, 'a setup this good, with the agreement below and none against, trades LIVE even outside the top N'],
+                ['liveStrongMinAgreeing', 'LIVE strong setup: strategies agreeing', 0, 10, 1, 'other strategies that must agree for a strong setup (none may disagree)'],
+                ['offWindowMinQuality', 'LIVE off-window: min quality', 0, 100, 1, 'between the entry sessions (09:20–09:29, 11:30–13:29) only setups at least this good'],
+                ['offWindowMinAgreeing', 'LIVE off-window: strategies agreeing', 0, 10, 1, 'other strategies that must agree with the lead between the entry sessions (none may disagree)'],
+                ['marketFlatRsPct', 'Strong stock, flat NIFTY (% vs NIFTY)', 0, 10, 0.25, 'when NIFTY has no clear direction, still trade a stock at least this % ahead of it (behind, for shorts); 0 = off'],
+                ['marketAgainstRsPct', 'Strong stock, NIFTY against (% vs NIFTY)', 0, 10, 0.25, 'the same when NIFTY clearly moves the other way; 0 = off'],
+                ['maxVwapStretchAtr', 'Max distance from VWAP (ATR)', 0, 20, 0.5, "don't chase a move already this far from VWAP; 0 = off"],
+              ] as const)}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Ranking → LIVE:</span>
+              <Chip on={draft.liveFromPaper} onClick={() => setDraft({ ...draft, liveFromPaper: !draft.liveFromPaper })}
+                title="Let the top paper strategies (by their own recent paper results) trade LIVE, besides approved ones, once they have enough paper trades at a good enough average">
+                LIVE from paper ranking {draft.liveFromPaper ? 'on' : 'off'}
               </Chip>
-            ))}
-          </div>
-          <Note>Every strategy still votes on every stock — this list only limits which one may <em>lead</em> an entry. ✓ = human-approved, required for LIVE. ✗ = failed validation, skipped while “Skip failed strategies” is on.</Note>
-        </div>
+              <Chip on={draft.liveTopUnconditional} onClick={() => setDraft({ ...draft, liveTopUnconditional: !draft.liveTopUnconditional })}
+                title="On: whatever ranks in the top N trades LIVE, even with few paper trades or a losing paper record. Off: a strategy needs the minimum paper trades, average and profit factor first">
+                LIVE top {draft.liveTopStrategies}: {draft.liveTopUnconditional ? 'no conditions' : 'qualified only'}
+              </Chip>
+              <Chip on={draft.liveStrongOverride} onClick={() => setDraft({ ...draft, liveStrongOverride: !draft.liveStrongOverride })}
+                title="On: a strong setup (min quality and agreeing strategies below, none against) trades LIVE even if its strategy is outside the top N. Every other LIVE rule still applies">
+                LIVE strong setups: {draft.liveStrongOverride ? 'trade outside the top' : 'top only'}
+              </Chip>
+              <Chip on={draft.offWindowQuality} onClick={() => setDraft({ ...draft, offWindowQuality: !draft.offWindowQuality })}
+                title="LIVE entry sessions are 09:30–11:30 and 13:30–14:45. On: between them (09:20–09:29, 11:30–13:29) only high-quality setups are taken (min quality, strategies agreeing, none disagreeing). Off: no entries between the sessions. After 14:45 never">
+                LIVE off-window: {draft.offWindowQuality ? 'quality setups only' : 'blocked'}
+              </Chip>
+              <Chip on={draft.pauseLosingStrategies} onClick={() => setDraft({ ...draft, pauseLosingStrategies: !draft.pauseLosingStrategies })}
+                title="A strategy whose own last 20+ recorded trades in this mode have negative expectancy after costs stops leading new entries">
+                Pause losing strategies {draft.pauseLosingStrategies ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.skipFailedStrategies} onClick={() => setDraft({ ...draft, skipFailedStrategies: !draft.skipFailedStrategies })}
+                title="LIVE: a strategy whose parameters in use FAILED validation in the Strategy Lab does not lead entries (paper still trades it, for the ranking)">
+                Skip failed strategies {draft.skipFailedStrategies ? 'on' : 'off'}
+              </Chip>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Market filters:</span>
+              <Chip on={draft.htfBias} onClick={() => setDraft({ ...draft, htfBias: !draft.htfBias })}
+                title="Intraday entries only in the direction of the 15-minute trend: close vs VWAP, EMA20 vs EMA50, ADX ≥ 20">
+                15-min trend filter {draft.htfBias ? 'on' : 'off'}
+              </Chip>
+              {draft.htfBias && (
+                <Chip on={draft.htfBiasStrict} onClick={() => setDraft({ ...draft, htfBiasStrict: !draft.htfBiasStrict })}
+                  title="Strict: VWAP side, EMA20/50 and ADX must all agree. Off: price on the trade's side of 15-min VWAP and no full 15-min trend against it">
+                  {draft.htfBiasStrict ? 'Strict: full alignment' : 'VWAP side, no trend against'}
+                </Chip>
+              )}
+              <Chip on={draft.marketFilter} onClick={() => setDraft({ ...draft, marketFilter: !draft.marketFilter })}
+                title="Trend entries only with the NIFTY: buy when its 15-min EMA20 is above EMA50; short on the mirror">
+                With the NIFTY {draft.marketFilter ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.marketAboveOpen} onClick={() => setDraft({ ...draft, marketAboveOpen: !draft.marketAboveOpen })}
+                title="Also require the NIFTY above today's open for longs (below for shorts). On by default: over 20 months it did better in 3 of 4 periods, though it blocks more entries as 'no clear direction'">
+                NIFTY above open {draft.marketAboveOpen ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.relativeStrength} onClick={() => setDraft({ ...draft, relativeStrength: !draft.relativeStrength })}
+                title="Buy only stocks up more than the NIFTY today; short only those doing worse">
+                Relative strength {draft.relativeStrength ? 'on' : 'off'}
+              </Chip>
+            </div>
+          </>
+        )}
+
+        {rulesTab === 'PAPER' && (
+          <>
+            <Note>Paper builds the strategy ranking, so it trades far more freely than LIVE: no session caps, no losing-streak or daily-loss stop.</Note>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
+              {numberFields([
+                ['paperMaxEntriesPerDay', 'PAPER: max entries per day', 1, 500, 1, 'paper builds the ranking, so it trades far more than LIVE'],
+                ['paperMaxOpenPositions', 'PAPER: max open positions', 1, 50, 1, 'also the per-strategy, per-side and per-sector cap in paper'],
+                ['paperCapital', 'PAPER: capital (₹)', 10000, 10000000, 10000, 'virtual capital used for PAPER sizing; no ₹10k spend or deployed cap in paper'],
+              ] as const)}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Paper:</span>
+              <Chip on={draft.paperAggressive} onClick={() => setDraft({ ...draft, paperAggressive: !draft.paperAggressive })}
+                title="PAPER skips the market-context filters (NIFTY direction, relative strength, 15-min trend, VWAP stretch, price range) so every strategy trades as often as it signals; quality, R:R, stop, chase and staleness gates still apply. Each paper trade records the filters it skipped, for the filter study">
+                Aggressive PAPER {draft.paperAggressive ? 'on' : 'off'}
+              </Chip>
+            </div>
+          </>
+        )}
+
+        {rulesTab === 'COMMON' && (
+          <>
+            <Note>Applies to both LIVE and PAPER.</Note>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
+              {numberFields([
+                ['minQuality', 'Min setup quality', 40, 100, 1, '0–100 ensemble score'],
+                ['minRewardRisk', 'Min reward : risk', 1, 10, 0.1, 'strategy levels, at the live price'],
+                ['minNetRewardRisk', 'Min R:R after charges', 0.5, 10, 0.05, 'brokerage, STT, fees, GST, stamp'],
+                ['minStopPct', 'Min intraday stop (%)', 0, 5, 0.05, 'tighter stops lose the edge to charges; 0 = off'],
+                ['maxCostPctOfRisk', 'Max fee % of 1R risk', 0, 100, 5, 'reject if charges exceed this % of initial stop risk; 0 = off'],
+                ['targetR', 'Trend target (× risk)', 0, 6, 0.25, "winners must carry charges; 0 = strategy's own"],
+                ['maxTargetDailyAtr', 'Max daily ADR target (× ATR)', 0, 5, 0.25, 'caps intraday target within prior 14d Daily ATR from open'],
+                ['minRoomDailyAtr', 'Min day range left (× ATR)', 0, 2, 0.25, "skip if the day's normal move is already spent; 0 = off"],
+                ['maxEntryChaseAtr', 'Max entry chase (× ATR)', 0, 5, 0.1, 'reject LTP drift past signal bar close / breakout trigger'],
+                ['confirmSeconds', 'Hold before entry (s)', 2, 300, 1, 'setup must stay unchanged'],
+                ['maxSetupAgeMin', 'Max setup age (min)', 0, 120, 1, 'older signals are stale — not taken when a slot frees; 0 = off'],
+                ['reentryCooldownMin', 'Re-entry cooldown (min)', 0, 120, 1, 'after a position in the symbol closes'],
+                ['maxLeverage', 'Max intraday leverage (×)', 1, 5, 0.5, 'open MIS exposure ÷ capital; risk stays a % of capital'],
+                ['autoUniverseSize', 'Auto-picked stocks', 1, 300, 1, "today's movers added to the watchlist (a wide list is analysed in turns, each stock every few seconds)"],
+                ['autoUniverseMinTurnoverCr', 'Pick min turnover (₹ Cr)', 1, 5000, 1, 'day turnover of an auto-picked stock'],
+                ['maxSpreadPct', 'Pick max spread (%)', 0, 2, 0.05, 'bid-ask spread of an auto-picked stock; 0 = off'],
+                ['stallBars', 'No-follow-through bars', 1, 24, 1, "strategy-timeframe bars before a trade that hasn't moved is cut"],
+                ['stallMinR', 'No-follow-through min move (R)', 0, 1.5, 0.05, 'favourable move a trade needs by then to be kept'],
+                ['retestAtr', 'Retest depth (× ATR)', 0.05, 2, 0.05, 'how far back toward the breakout the resting entry sits'],
+                ['retestBars', 'Retest wait (bars)', 1, 12, 1, 'strategy-timeframe bars before an unfilled retest order is cancelled'],
+              ] as const)}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Exits & stops:</span>
+              <Chip on={draft.stopClusterGuard} onClick={() => setDraft({ ...draft, stopClusterGuard: !draft.stopClusterGuard })}
+                title="Move a stop that sits on a stop cluster (previous-day high/low, opening range, equal highs/lows, round number) just beyond the sweep zone, when that is a small move">
+                Stop-hunt guard {draft.stopClusterGuard ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.stagedTrail} onClick={() => setDraft({ ...draft, stagedTrail: !draft.stagedTrail })}
+                title="At +1R locks +0.4R (covering charges); at +1.4R locks +0.75R and trails 0.85 ATR behind the best price">
+                Staged profit trail {draft.stagedTrail ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.stallExit} onClick={() => setDraft({ ...draft, stallExit: !draft.stallExit })}
+                title="Close an intraday trade that is flat or losing after the set bars without the set favourable move. Backtest Aug–Nov 2026: stop-outs 32% → 18% of trades, expectancy unchanged">
+                No-follow-through exit {draft.stallExit ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.trailStop} onClick={() => setDraft({ ...draft, trailStop: !draft.trailStop })}
+                title="Legacy exchange-side trailing GTT from bar 0. Prefer Staged profit trail for intraday.">
+                Exchange GTT trail {draft.trailStop ? 'on' : 'off'}
+              </Chip>
+              <Note>Each entry is re-checked at its real size: R:R after round-trip charges must clear the floor above.</Note>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Entry timing:</span>
+              <Chip on={draft.closedBarEntries} onClick={() => setDraft({ ...draft, closedBarEntries: !draft.closedBarEntries })}
+                title="Intraday setups are read off closed 5-minute bars only, never the bar still forming">
+                Closed-bar entries {draft.closedBarEntries ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.retestEntry} onClick={() => setDraft({ ...draft, retestEntry: !draft.retestEntry })}
+                title="Instead of buying at market when a breakout bar closes, rest the entry a little back toward the breakout and fill only if price returns within the set bars">
+                Retest entry {draft.retestEntry ? 'on' : 'off'}
+              </Chip>
+              <Note>LIVE entries 09:30–11:30 and 13:30–14:45 IST (PAPER all session). Pending entries cancel at 15:00; intraday positions square off at 15:05.</Note>
+            </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Stock selection:</span>
+                <Chip on={draft.autoUniverse} onClick={() => setDraft({ ...draft, autoUniverse: !draft.autoUniverse })}
+                  title="Every 5 minutes from 09:20, pick the day's most liquid stocks that are up and holding their gains, and analyse them with the watchlist">
+                  Auto-pick today&apos;s movers {draft.autoUniverse ? 'on' : 'off'}
+                </Chip>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Segments:</span>
+                <Pill color={a.segments.intraday ? 'var(--ok)' : 'var(--muted)'}>Intraday {a.segments.intraday ? 'on' : 'off'}</Pill>
+                <Pill color={a.segments.swing ? 'var(--ok)' : 'var(--muted)'}>Swing {a.segments.swing ? 'on' : 'off'}</Pill>
+                <Pill color={a.segments.fno ? 'var(--ok)' : 'var(--muted)'}>F&O {a.segments.fno ? 'on' : 'off'}</Pill>
+                <Note>Intraday / Swing follow the Strategy mode in the filter form; F&O has its own switch above.</Note>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>
+                  Strategies allowed to lead an entry {draft.strategies.length === 0 ? '— all' : `— ${draft.strategies.length} selected`}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  <Chip on={draft.strategies.length === 0} onClick={() => setDraft({ ...draft, strategies: [] })}>All strategies</Chip>
+                  {live.strategies.map((st) => (
+                    <Chip key={st.id} on={draft.strategies.includes(st.id)} onClick={() => toggleStrategy(st.id)}
+                      title={`${st.style}${st.approved ? ' · has an APPROVED version (eligible in LIVE)' : ' · no APPROVED version — paper only'}${st.verdict ? ` · validation ${st.verdict.status}${st.verdict.oosExpectancyR !== null ? ` (${st.verdict.oosExpectancyR.toFixed(2)}R out-of-sample)` : ''}` : ' · not validated'}`}>
+                      {st.name} <span style={{ opacity: 0.7 }}>· {st.style === 'SWING' ? 'D' : st.timeframe ?? '5m'}</span>{st.approved ? ' ✓' : ''}
+                      {st.verdict?.status === 'REJECTED' && <span style={{ color: 'var(--danger)' }}> ✗</span>}
+                    </Chip>
+                  ))}
+                </div>
+                <Note>Every strategy still votes on every stock — this list only limits which one may <em>lead</em> an entry. ✓ = human-approved, required for LIVE. ✗ = failed validation, skipped while “Skip failed strategies” is on.</Note>
+              </div>
+          </>
+        )}
       </Panel>
 
       <Panel
