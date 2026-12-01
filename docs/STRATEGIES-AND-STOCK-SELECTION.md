@@ -371,6 +371,7 @@ entry-window breakers apply to both.
 
 | Breaker | Trips at |
 |---|---|
+| Open positions (LIVE) | the dashboard's **LIVE: max open positions** (5); before 1 Dec a hidden cap of 3 tripped first |
 | Daily loss | **2%** of capital (₹1,000 on ₹50,000), realised + open |
 | Losing streak | **3** losses in a row |
 | Orders | 40 per day, 6 per minute |

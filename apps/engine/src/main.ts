@@ -502,14 +502,18 @@ function snapshot(): RiskSnapshot {
 }
 
 /**
- * Limits for the broker in use. LIVE keeps the configured limits. PAPER is
+ * Limits for the broker in use. LIVE keeps the configured limits, except the
+ * open-position cap, which follows the dashboard's "LIVE: max open positions"
+ * — a second, hidden cap of 3 used to trip first (1 Dec). PAPER is
  * where the strategy ranking is built, so it may take many more positions and
  * is not stopped for the day by a losing streak or the daily-loss limit —
  * paper money; the records are what matter. Feed, divergence and maintenance
  * breakers apply to both.
  */
 function limitsNow(): typeof cfg.limits {
-  if (trader.activeBroker !== 'PAPER') return { ...cfg.limits, qualityOffWindow: state.auto.offWindowQuality };
+  if (trader.activeBroker !== 'PAPER') {
+    return { ...cfg.limits, maxConcurrentPositions: state.auto.maxOpenPositions, qualityOffWindow: state.auto.offWindowQuality };
+  }
   const open = state.auto.paperMaxOpenPositions;
   return {
     ...cfg.limits,
