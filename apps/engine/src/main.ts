@@ -1651,6 +1651,12 @@ function summarizeStrategyTrades(entries: readonly TradeLogEntry[]): StrategyRec
   const n = entries.length;
   const rs = entries.map((t) => t.rMultiple!);
   const expectancyR = Math.round((rs.reduce((a, r) => a + r, 0) / n) * 1000) / 1000;
+  // Spread, worst trade and recent form feed the composite rank score (SQN, tail risk, form).
+  const mean = rs.reduce((a, r) => a + r, 0) / n;
+  const stdR = n > 1 ? Math.round(Math.sqrt(rs.reduce((a, r) => a + (r - mean) ** 2, 0) / (n - 1)) * 1000) / 1000 : null;
+  const worstR = Math.round(Math.min(...rs) * 100) / 100;
+  const recent = rs.slice(0, 10); // newest first
+  const recentExpectancyR = Math.round((recent.reduce((a, r) => a + r, 0) / recent.length) * 1000) / 1000;
   let wins = 0;
   let grossWinR = 0;
   let grossLossR = 0;
@@ -1701,6 +1707,9 @@ function summarizeStrategyTrades(entries: readonly TradeLogEntry[]): StrategyRec
     targetHitRatePct: Math.round((targetHits / n) * 1000) / 10,
     topFinding,
     learnedTargetR: learnTarget(entries),
+    stdR,
+    worstR,
+    recentExpectancyR,
   };
 }
 

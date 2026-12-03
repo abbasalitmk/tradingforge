@@ -143,6 +143,15 @@ So the direction matches the study. Two gaps:
    `rankLiveEligibleOnly` (default on) a PAPER trade tagged with a filter LIVE
    enforces no longer counts toward the LIVE ranking.
 
+**3 Dec update (owner's choices):** warm-up LIVE promotion needs
+`liveTopMinTrades` = 5 closed trades (net-profitable, PF ≥ 1), and the ranking
+is ordered by a professional composite score instead of net R alone — edge 35
+(blended net R), recent form 10 (last 10 trades), profit factor 15,
+consistency 15 (SQN = mean ÷ spread × √n), win rate 5, drawdown 10, tail risk 5
+(worst trade), execution 5 — damped for short records. It refreshes every
+minute and on every close. On 3 Dec data only HOLY_GRAIL_15M and
+INSIDE_BAR_15M qualify; the other six slots fill as PAPER trades accumulate.
+
 Older results were earned under the fixed-target exits; as trades close under
 the R trail the 50-trade window replaces them.
 

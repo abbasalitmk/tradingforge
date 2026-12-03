@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, paperLiveRanking, strategyRankScore, tradePriorityScore, learnedTargetR, filterStudy, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 
@@ -748,6 +748,29 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
     const live = (minTrades: number) => paperLiveRanking(records, { ...cfg, liveTopMinTrades: minTrades }).filter((r) => r.live).map((r) => r.strategyId);
     expect(live(10)).toEqual(['PROVEN']);
     expect(live(0).sort()).toEqual(['PROVEN', 'THIN']);
+  });
+
+  it('ranks on the professional composite: consistency, recent form and tail risk all count', () => {
+    const cfg = { liveTopStrategies: 8, liveMinPaperTrades: 30, liveMinPaperExpectancyR: 0.1, liveTopUnconditional: true, liveTopMinTrades: 5, rankPriorTrades: 0 };
+    const base = { trades: 30, expectancyR: 0.3, profitFactor: 1.6, winRatePct: 50, maxDrawdownR: 3 };
+    const order = (recs: Record<string, object>) => paperLiveRanking(new Map(Object.entries(recs)) as never, cfg).map((r) => r.strategyId);
+    // Same average: the steadier one (higher SQN) ranks first.
+    expect(order({ WILD: { ...base, stdR: 2.0 }, STEADY: { ...base, stdR: 0.8 } })).toEqual(['STEADY', 'WILD']);
+    // Same record: the one still performing lately ranks above the one fading.
+    expect(order({ FADING: { ...base, recentExpectancyR: -0.4 }, HOT: { ...base, recentExpectancyR: 0.6 } })).toEqual(['HOT', 'FADING']);
+    // Same record: a −2.5R slipped stop counts against it.
+    expect(order({ GAPPED: { ...base, worstR: -2.5 }, CLEAN: { ...base, worstR: -1.05 } })).toEqual(['CLEAN', 'GAPPED']);
+    // A deep record beats the same average on a handful of trades.
+    expect(order({ FEW: { ...base, trades: 6 }, MANY: { ...base, trades: 40 } })).toEqual(['MANY', 'FEW']);
+    expect(systemQualityNumber({ trades: 25, expectancyR: 0.3, stdR: 1.5 })).toBeCloseTo(1, 5);
+    expect(systemQualityNumber({ trades: 1, expectancyR: 0.3, stdR: 1.5 })).toBeNull();
+  });
+
+  it('warm-up LIVE promotion needs 5 closed trades by default', () => {
+    expect(DEFAULT_AUTO.liveTopMinTrades).toBe(5);
+    const rec = (trades: number) => ({ trades, expectancyR: 0.4, winRatePct: 55, profitFactor: 1.8 });
+    const ranked = paperLiveRanking(new Map([['FOUR', rec(4)], ['FIVE', rec(5)]]), { ...DEFAULT_AUTO, liveTopUnconditional: true });
+    expect(ranked.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['FIVE']);
   });
 
   it('defaults intraday exits to the R trail', () => {

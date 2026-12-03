@@ -277,10 +277,9 @@ export const AutoConfigSchema = z.object({
   liveTopUnconditional: z.boolean().default(false),
   /**
    * Even in warm-up (`liveTopUnconditional`) mode a strategy needs this many
-   * closed trades before it may lead LIVE: on 3 Dec 2026 four of the top 8
-   * held their LIVE slot on 2–3 trades.
+   * closed trades before it may lead LIVE (owner's choice, 3 Dec 2026: 5).
    */
-  liveTopMinTrades: z.number().int().min(0).max(500).default(10),
+  liveTopMinTrades: z.number().int().min(0).max(500).default(5),
   /**
    * How many trades the empirical study (`STUDY_PRIOR`) counts for when ranking:
    * a strategy's forward average is blended with its studied average as if the
@@ -414,7 +413,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   liveMinPaperTrades: 30,
   liveMinPaperExpectancyR: 0.1,
   liveTopUnconditional: false,
-  liveTopMinTrades: 10,
+  liveTopMinTrades: 5,
   rankPriorTrades: 15,
   liveStrongOverride: true,
   liveStrongMinQuality: 95,
@@ -455,8 +454,12 @@ export interface PaperRank {
   readonly learnedTargetR: number | null;
   /** What the 12-month study says it earns per trade (thin studies pulled toward the pool). */
   readonly priorR: number;
-  /** The ranking key: paper expectancy blended with `priorR` (see `rankPriorTrades`). */
+  /** Net R per trade blended with `priorR` (see `rankPriorTrades`): the edge term of `score`. */
   readonly rankR: number;
+  /** System Quality Number; null below 2 trades. */
+  readonly sqn: number | null;
+  readonly recentExpectancyR: number | null;
+  readonly worstR: number | null;
   /** Enough paper trades at a positive expectancy and profit factor to qualify for LIVE. */
   readonly qualified: boolean;
   /** Qualified and inside the top `liveTopStrategies` (top 5): may lead LIVE entries. */
@@ -482,26 +485,53 @@ export function tradePriorityScore(
   return Math.round((setup.quality + profitAdj + rankBonus + rrBonus) * 100) / 100;
 }
 
+const clamp01 = (x: number): number => Math.max(0, Math.min(1, x));
+/** 0 at `lo`, 1 at `hi`, linear between. */
+const scale = (x: number, lo: number, hi: number): number => clamp01((x - lo) / (hi - lo));
+
 /**
- * Composite ranking score (0–100) from closed PAPER trade diagnostics:
- * net expectancy (45 pts), profit factor (20 pts), win rate (15 pts),
- * MFE/target capture efficiency (10 pts), and low drawdown (10 pts),
- * damped when sample size is below `minTrades`.
+ * System Quality Number (Van Tharp): mean R ÷ standard deviation of R ×
+ * √trades, the trade count capped at 100 so a long record measures
+ * consistency, not just size. Null without a spread to measure.
  */
-export function strategyRankScore(r: StrategyRecord, minTrades = 30): number {
+export function systemQualityNumber(r: Pick<StrategyRecord, 'trades' | 'expectancyR' | 'stdR'>): number | null {
+  if (r.trades < 2 || r.stdR === undefined || r.stdR === null || !(r.stdR > 0)) return null;
+  return (r.expectancyR / r.stdR) * Math.sqrt(Math.min(r.trades, 100));
+}
+
+/**
+ * Professional composite ranking score (0–100) — this is what orders the
+ * ranking. Profitability carries the most weight, but a strategy also has to
+ * be consistent, hold its form and keep its losses contained:
+ *
+ *   edge          35  net R per trade after charges (`edgeR`: blended with the study for thin records)
+ *   recent form   10  net R over the last 10 trades
+ *   profit factor 15  gross wins ÷ gross losses
+ *   consistency   15  System Quality Number (mean ÷ spread × √n)
+ *   win rate       5  (already inside expectancy and profit factor, so lightly weighted)
+ *   drawdown      10  worst peak-to-trough run, in R
+ *   tail risk      5  worst single trade (a stop that slipped badly)
+ *   execution      5  share of the move captured and target hit rate
+ *
+ * The total is damped for a short record (×0.6 at one trade, full at
+ * `minTrades`), so a handful of lucky trades cannot outrank a deep record.
+ */
+export function strategyRankScore(r: StrategyRecord, minTrades = 30, edgeR: number = r.expectancyR): number {
   if (r.trades <= 0) return 0;
-  const expPts = Math.max(0, Math.min(45, ((r.expectancyR + 0.5) / 1.5) * 45));
   const pf = r.profitFactor ?? (r.expectancyR > 0 ? 1.5 : 0.7);
-  const pfPts = Math.max(0, Math.min(20, ((pf - 0.5) / 2.0) * 20));
   const wr = r.winRatePct ?? (r.expectancyR > 0 ? 50 : 30);
-  const wrPts = Math.max(0, Math.min(15, (wr / 70) * 15));
+  const sqn = systemQualityNumber(r);
+  const edge = 35 * scale(edgeR, -0.3, 0.6);
+  const recent = 10 * scale(r.recentExpectancyR ?? r.expectancyR, -0.5, 0.8);
+  const pfPts = 15 * scale(pf, 0.8, 2.5);
+  const consistency = sqn !== null ? 15 * scale(sqn, -1, 3) : r.expectancyR > 0 ? 7.5 : 2.5;
+  const wrPts = 5 * scale(wr, 30, 70);
+  const ddPts = 10 * (1 - scale(r.maxDrawdownR ?? 0, 0, 6));
+  const tail = r.worstR !== undefined && r.worstR !== null ? 5 * (1 - scale(-r.worstR, 1.1, 2.0)) : 2.5;
   const cap = r.avgCaptureRatio !== undefined && r.avgCaptureRatio !== null ? Math.max(0, r.avgCaptureRatio) : 0.5;
-  const hit = r.targetHitRatePct ?? 0;
-  const execPts = Math.max(0, Math.min(10, cap * 6 + (hit / 100) * 4));
-  const dd = r.maxDrawdownR ?? 0;
-  const ddPts = Math.max(0, Math.min(10, 10 * (1 - dd / 6)));
+  const exec = 5 * clamp01(cap * 0.6 + ((r.targetHitRatePct ?? 0) / 100) * 0.4);
   const maturity = Math.min(1, r.trades / Math.max(5, minTrades));
-  const raw = (expPts + pfPts + wrPts + execPts + ddPts) * (0.55 + 0.45 * maturity);
+  const raw = (edge + recent + pfPts + consistency + wrPts + ddPts + tail + exec) * (0.6 + 0.4 * maturity);
   return Math.round(raw * 10) / 10;
 }
 
@@ -545,10 +575,10 @@ export function studyPriorR(strategyId: string): number {
 }
 
 /**
- * Automated ranking from deeply analysed closed PAPER + LIVE trades, by profitability:
- * net result per trade after charges — blended with the empirical study until
- * the forward record is deep enough to stand alone — then composite score, profit factor,
- * and total R. Losing strategies (`expectancyR <= 0` or `profitFactor < 1.0`) never qualify
+ * Automated ranking from deeply analysed closed PAPER + LIVE trades, ordered by
+ * the professional composite `score` (edge, recent form, profit factor, SQN,
+ * win rate, drawdown, tail risk, execution — see `strategyRankScore`), then
+ * blended net R, profit factor and total R. Losing strategies (`expectancyR <= 0` or `profitFactor < 1.0`) never qualify
  * for LIVE even in warm-up (`liveTopUnconditional`) mode, and the top `liveTopStrategies`
  * (default 8) qualified strategies promote to LIVE.
  */
@@ -567,8 +597,9 @@ export function paperLiveRanking(
     const avgMfeR = r.avgMfeR ?? 0;
     const avgCaptureRatio = r.avgCaptureRatio ?? null;
     const targetHitRatePct = r.targetHitRatePct ?? 0;
-    const score = strategyRankScore(r, cfg.liveMinPaperTrades);
     const priorR = priorOf(strategyId);
+    const rankR = k > 0 ? (r.trades * r.expectancyR + k * priorR) / (r.trades + k) : r.expectancyR;
+    const score = strategyRankScore(r, cfg.liveMinPaperTrades, rankR);
     const netProfitable = r.trades > 0 && r.expectancyR > 0 && profitFactor >= 1.0;
     const qualified = cfg.liveTopUnconditional
       ? netProfitable && r.trades >= (cfg.liveTopMinTrades ?? 0)
@@ -592,13 +623,16 @@ export function paperLiveRanking(
       topFinding: r.topFinding ?? null,
       learnedTargetR: r.learnedTargetR ?? null,
       priorR,
-      rankR: k > 0 ? (r.trades * r.expectancyR + k * priorR) / (r.trades + k) : r.expectancyR,
+      rankR,
+      sqn: systemQualityNumber(r),
+      recentExpectancyR: r.recentExpectancyR ?? null,
+      worstR: r.worstR ?? null,
       qualified,
     };
   }).sort((a, b) =>
     Number(b.qualified) - Number(a.qualified)
-    || b.rankR - a.rankR
     || b.score - a.score
+    || b.rankR - a.rankR
     || b.profitFactor - a.profitFactor
     || b.expectancyR * b.trades - a.expectancyR * a.trades
     || b.trades - a.trades,
@@ -629,6 +663,12 @@ export interface StrategyRecord {
   readonly targetHitRatePct?: number;
   readonly topFinding?: string | null;
   readonly learnedTargetR?: number | null;
+  /** Standard deviation of R across the window (for the SQN). */
+  readonly stdR?: number | null;
+  /** Worst single trade, R. */
+  readonly worstR?: number | null;
+  /** Average R of the most recent 10 trades. */
+  readonly recentExpectancyR?: number | null;
 }
 
 /** A closed trade as the target learner sees it: net R, peak favourable R, and charges in R. */
