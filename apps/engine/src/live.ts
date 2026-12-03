@@ -276,6 +276,12 @@ export const AutoConfigSchema = z.object({
    */
   liveTopUnconditional: z.boolean().default(false),
   /**
+   * Even in warm-up (`liveTopUnconditional`) mode a strategy needs this many
+   * closed trades before it may lead LIVE: on 3 Dec 2026 four of the top 8
+   * held their LIVE slot on 2–3 trades.
+   */
+  liveTopMinTrades: z.number().int().min(0).max(500).default(10),
+  /**
    * How many trades the empirical study (`STUDY_PRIOR`) counts for when ranking:
    * a strategy's forward average is blended with its studied average as if the
    * study were this many extra trades, preventing 1-trade outliers from outranking
@@ -408,6 +414,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   liveMinPaperTrades: 30,
   liveMinPaperExpectancyR: 0.1,
   liveTopUnconditional: false,
+  liveTopMinTrades: 10,
   rankPriorTrades: 15,
   liveStrongOverride: true,
   liveStrongMinQuality: 95,
@@ -547,7 +554,7 @@ export function studyPriorR(strategyId: string): number {
  */
 export function paperLiveRanking(
   records: ReadonlyMap<string, StrategyRecord>,
-  cfg: Pick<AutoConfig, 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'> & Partial<Pick<AutoConfig, 'liveTopUnconditional' | 'rankPriorTrades'>>
+  cfg: Pick<AutoConfig, 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'> & Partial<Pick<AutoConfig, 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades'>>
     & { readonly priorOf?: (strategyId: string) => number },
 ): PaperRank[] {
   const k = cfg.rankPriorTrades ?? 0;
@@ -564,7 +571,7 @@ export function paperLiveRanking(
     const priorR = priorOf(strategyId);
     const netProfitable = r.trades > 0 && r.expectancyR > 0 && profitFactor >= 1.0;
     const qualified = cfg.liveTopUnconditional
-      ? netProfitable
+      ? netProfitable && r.trades >= (cfg.liveTopMinTrades ?? 0)
       : netProfitable
         && r.trades >= cfg.liveMinPaperTrades
         && r.expectancyR >= cfg.liveMinPaperExpectancyR;

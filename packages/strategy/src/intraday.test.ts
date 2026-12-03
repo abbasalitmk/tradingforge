@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { FixedClock, type Candle, type Paise, paiseToRupees } from '@tradeforger/core';
 import { IntradayProfile, DEFAULT_INTRADAY, trailStop } from './intraday.ts';
+
+/**
+ * These tests exercise the profile's mechanics on fixtures built for the
+ * original thresholds; production defaults later tightened to freshBars 3 and
+ * minConfidence 70 (1 Dec 2026), which these synthetic breakouts do not clear.
+ */
+const MECHANICS = { ...DEFAULT_INTRADAY, freshBars: 5, minConfidence: 65 };
 import { scoreConfluence } from './profile.ts';
 
 /**
@@ -54,7 +61,7 @@ const ctx = (candles: Candle[], c = clock()) => ({
 
 describe('warmup', () => {
   it('emits nothing before enough bars exist', () => {
-    const p = new IntradayProfile();
+    const p = new IntradayProfile(MECHANICS);
     expect(p.evaluate(ctx(session({ bars: 10 })))).toBeNull();
   });
 });
@@ -67,12 +74,12 @@ describe('session windows are enforced before any computation', () => {
     ['14:46 IST — after entry window', '2026-09-14T09:16:00Z'],
     ['20:00 IST — market closed', '2026-09-14T14:30:00Z'],
   ])('refuses at %s', (_label, iso) => {
-    const p = new IntradayProfile();
+    const p = new IntradayProfile(MECHANICS);
     expect(p.evaluate(ctx(candles, new FixedClock(new Date(iso))))).toBeNull();
   });
 
   it('allows full market session (09:15–15:05 IST) when marketHoursEntry is enabled for PAPER', () => {
-    const p = new IntradayProfile();
+    const p = new IntradayProfile(MECHANICS);
     expect(p.evaluate({ ...ctx(candles, new FixedClock(new Date('2026-09-14T06:20:00Z'))), marketHoursEntry: true })).not.toBeNull(); // 11:50 IST
     expect(p.evaluate({ ...ctx(candles, new FixedClock(new Date('2026-09-14T09:25:00Z'))), marketHoursEntry: true })).not.toBeNull(); // 14:55 IST
     expect(p.evaluate({ ...ctx(candles, new FixedClock(new Date('2026-09-14T03:44:00Z'))), marketHoursEntry: true })).toBeNull();     // 09:14 IST
@@ -82,21 +89,21 @@ describe('session windows are enforced before any computation', () => {
 
 describe('opening range gating', () => {
   it('emits a long on a clean upside breakout with volume', () => {
-    const p = new IntradayProfile();
+    const p = new IntradayProfile(MECHANICS);
     const s = p.evaluate(ctx(session({ bars: 60, direction: 1 })));
     expect(s).not.toBeNull();
     expect(s!.side).toBe('BUY');
   });
 
   it('emits a short on a downside breakout', () => {
-    const p = new IntradayProfile();
+    const p = new IntradayProfile(MECHANICS);
     const s = p.evaluate(ctx(session({ bars: 60, direction: -1 })));
     expect(s).not.toBeNull();
     expect(s!.side).toBe('SELL');
   });
 
   it('emits nothing while price stays inside the range', () => {
-    const p = new IntradayProfile();
+    const p = new IntradayProfile(MECHANICS);
     // breakoutFrom beyond the series → never leaves the range
     expect(p.evaluate(ctx(session({ bars: 60, breakoutFrom: 999 })))).toBeNull();
   });
@@ -104,7 +111,7 @@ describe('opening range gating', () => {
 
 describe('confluence requirements', () => {
   it('blocks stale breakouts, overbought RSI chases, and low-RVOL pokes as hard gates', () => {
-    const p = new IntradayProfile();
+    const p = new IntradayProfile(MECHANICS);
     // Stale: 10+ bars past breakout (> freshBars = 5)
     expect(p.evaluate(ctx(session({ bars: 60, breakoutFrom: 48, stepPct: 0.0015 })))).toBeNull();
     // Low RVOL: volumeMultiple = 1 < 1.5
@@ -140,7 +147,7 @@ describe('confluence requirements', () => {
   });
 
   it('records which checks fired, so a trade can be explained later', () => {
-    const s = new IntradayProfile().evaluate(ctx(session({ bars: 60 })))!;
+    const s = new IntradayProfile(MECHANICS).evaluate(ctx(session({ bars: 60 })))!;
     expect(s.reasons.length).toBeGreaterThan(0);
     expect(s.reasons.some((r) => r.startsWith('ORB'))).toBe(true);
   });
@@ -148,7 +155,7 @@ describe('confluence requirements', () => {
 
 describe('risk geometry', () => {
   it('places the stop an ATR multiple away and the target at the configured R:R', () => {
-    const p = new IntradayProfile({ ...DEFAULT_INTRADAY, stopAtrMultiple: 1.5, targetRR: 2 });
+    const p = new IntradayProfile({ ...MECHANICS, stopAtrMultiple: 1.5, targetRR: 2 });
     const s = p.evaluate(ctx(session({ bars: 60 })))!;
 
     const risk = Math.abs(paiseToRupees(s.entry) - paiseToRupees(s.stopLoss));
@@ -158,13 +165,13 @@ describe('risk geometry', () => {
   });
 
   it('orders stop below and target above for a long', () => {
-    const s = new IntradayProfile().evaluate(ctx(session({ bars: 60, direction: 1 })))!;
+    const s = new IntradayProfile(MECHANICS).evaluate(ctx(session({ bars: 60, direction: 1 })))!;
     expect(s.stopLoss).toBeLessThan(s.entry);
     expect(s.target).toBeGreaterThan(s.entry);
   });
 
   it('inverts the geometry for a short', () => {
-    const s = new IntradayProfile().evaluate(ctx(session({ bars: 60, direction: -1 })))!;
+    const s = new IntradayProfile(MECHANICS).evaluate(ctx(session({ bars: 60, direction: -1 })))!;
     expect(s.stopLoss).toBeGreaterThan(s.entry);
     expect(s.target).toBeLessThan(s.entry);
   });
@@ -173,7 +180,7 @@ describe('risk geometry', () => {
 describe('determinism', () => {
   it('identical input produces an identical decision', () => {
     const candles = session({ bars: 60 });
-    const p = new IntradayProfile();
+    const p = new IntradayProfile(MECHANICS);
     const a = p.evaluate(ctx(candles))!;
     const b = p.evaluate(ctx(candles))!;
     // Ignore the ULID, which is time-seeded by design.

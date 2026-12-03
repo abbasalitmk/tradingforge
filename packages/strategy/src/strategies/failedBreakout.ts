@@ -23,6 +23,8 @@ export interface FailedBreakoutParams {
   readonly maxStopAtr: number;
   readonly targetRR: number;
   readonly minConfidence: number;
+  /** Refuse to fade a day whose ADX before the break is at least this — a trend day, not a trap. */
+  readonly maxFadeAdx: number;
 }
 
 export const DEFAULT_FAILED_BREAKOUT: FailedBreakoutParams = {
@@ -36,6 +38,7 @@ export const DEFAULT_FAILED_BREAKOUT: FailedBreakoutParams = {
   maxStopAtr: 2.5,
   targetRR: 2,
   minConfidence: 70,
+  maxFadeAdx: 30,
 };
 
 interface Level { readonly name: string; readonly price: number; readonly fade: Side }
@@ -115,7 +118,7 @@ export class FailedBreakoutProfile implements StrategyProfile {
     // Require an actual reversal reclaim bar; refuse fading strong directional trend days (ADX >= 30).
     const adxSeries = adx(candles, 14).adx;
     const adxPre = adxSeries[Math.max(0, candles.length - 1 - barsOutside - 1)] ?? null;
-    if (adxPre !== null && adxPre >= 30) return null;
+    if (adxPre !== null && adxPre >= p.maxFadeAdx) return null;
     if ((last.close - last.open) * dir <= 0) return null;
     if (closeLocation(last, side) < 0.5) return null;
 
@@ -161,6 +164,7 @@ export const FAILED_BREAKOUT_TRAP: StrategyDefinition = {
     maxStopAtr: { min: 1.5, max: 4, step: 0.25 },
     targetRR: { min: 1.2, max: 4, step: 0.25 },
     minConfidence: { min: 40, max: 90, step: 5 },
+    maxFadeAdx: { min: 20, max: 100, step: 5 },
   },
   create(params) {
     return tagged('FAILED_BREAKOUT_TRAP', new FailedBreakoutProfile(clampParams(FAILED_BREAKOUT_TRAP, params) as unknown as FailedBreakoutParams));

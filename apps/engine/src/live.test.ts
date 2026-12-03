@@ -741,6 +741,15 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
     expect(rankEligible(['HTF_BIAS'], { ...cfg, rankLiveEligibleOnly: false })).toBe(true);
   });
 
+  it('warm-up LIVE promotion still needs liveTopMinTrades closed trades', () => {
+    const rec = (trades: number) => ({ trades, expectancyR: 0.5, winRatePct: 60, profitFactor: 2 });
+    const records = new Map([['THIN', rec(3)], ['PROVEN', rec(12)]]);
+    const cfg = { liveTopStrategies: 8, liveMinPaperTrades: 30, liveMinPaperExpectancyR: 0.1, liveTopUnconditional: true, rankPriorTrades: 0 };
+    const live = (minTrades: number) => paperLiveRanking(records, { ...cfg, liveTopMinTrades: minTrades }).filter((r) => r.live).map((r) => r.strategyId);
+    expect(live(10)).toEqual(['PROVEN']);
+    expect(live(0).sort()).toEqual(['PROVEN', 'THIN']);
+  });
+
   it('defaults intraday exits to the R trail', () => {
     expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 1, trailGapR: 0.75, runnerTargetR: 4, minStopDailyAtr: 0.2, entryLocationFilter: true });
     expect(AutoConfigSchema.parse({ ...DEFAULT_AUTO, exitMode: undefined }).exitMode).toBe('TRAIL_R');

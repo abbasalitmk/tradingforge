@@ -24,9 +24,9 @@ const quiet = (n: number, px: number, volume = 1000, step = 0.1): Bar[] =>
   });
 
 /** Evaluate at the close of the last bar, as the live loop and backtester do. */
-function run(def: StrategyDefinition, candles: readonly Candle[], options?: OptionWalls) {
+function run(def: StrategyDefinition, candles: readonly Candle[], options?: OptionWalls, params?: Parameters<StrategyDefinition['create']>[0]) {
   const clock = new FixedClock(new Date(candles[candles.length - 1]!.ts + 300_000));
-  return def.create().evaluate({ instrumentKey: 'K', symbol: 'S', candles, higherTf: [], clock, ...(options ? { options } : {}) });
+  return def.create(params).evaluate({ instrumentKey: 'K', symbol: 'S', candles, higherTf: [], clock, ...(options ? { options } : {}) });
 }
 
 const history = (px: number, volume = 1000): Candle[] => [
@@ -121,7 +121,11 @@ describe('Failed breakout trap', () => {
   const reclaim: Bar = [100.75, 100.85, 100.3, 100.35, 1000];
 
   it('fades a thin break of the opening-range high that closes back inside', () => {
-    const s = run(FAILED_BREAKOUT_TRAP, [...history(100.2), ...day('2026-01-07', [...opening, ...inside, [100.3, 100.9, 100.25, 100.8, 900], reclaim])]);
+    // The flat synthetic session reads ADX ≈ 56 and a confidence between the
+    // original 60 floor and today's 70, so relax both to test the fade itself.
+    const bars = [...history(100.2), ...day('2026-01-07', [...opening, ...inside, [100.3, 100.9, 100.25, 100.8, 900], reclaim])];
+    expect(run(FAILED_BREAKOUT_TRAP, bars)).toBeNull(); // the default refuses to fade a trend day (ADX ≥ 30)
+    const s = run(FAILED_BREAKOUT_TRAP, bars, undefined, { minConfidence: 60, maxFadeAdx: 100 });
     expect(s?.side).toBe('SELL');
     expect(s!.indicators?.['level']).toBe(100.6);
     expect(s!.stopLoss).toBeGreaterThan(100.85);
