@@ -102,7 +102,7 @@ Holds of 45–120 minutes −8.4R (39). Noisy at this size; not acted on.
 
 | Setting | Default | Applies | What it does |
 |---|---|---|---|
-| `exitMode` | `TRAIL_R` | Intraday cash, PAPER + LIVE | No fixed target: from +`trailStartR` (1R) the stop trails `trailGapR` (0.75R) behind the best price; the bracket target sits at `runnerTargetR` (4R) as a backstop. The planned target still gates R:R and costs. `TARGET` restores the old behaviour. |
+| `exitMode` | `TRAIL_R` | Intraday cash, PAPER + LIVE | From +`trailStartR` (1R) the stop trails `trailGapR` (0.75R) behind the best price. The order target is the strategy's realistic target (R-multiple capped by the day's range and structure; median 1.75R). `runnerTargetR` > 0 swaps it for a far ceiling (a 4R ceiling did no better and was reached 2 times in 129 trades, vs 19 for the realistic target). `TARGET` restores the old behaviour. |
 | `minStopDailyAtr` | 0.2 | Intraday cash, PAPER + LIVE | Refuses stops closer than 0.2× the stock's daily ATR. |
 | `entryLocationFilter` | on | Blocks in LIVE, tagged in PAPER | No trend long below the session VWAP or in the lower half of today's range (shorts mirrored). Counter-trend strategies exempt. |
 | `rankLiveEligibleOnly` | on | LIVE ranking | Ranks strategies for LIVE only on trades its enforced filters would have taken. |

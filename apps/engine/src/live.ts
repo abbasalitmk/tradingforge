@@ -326,18 +326,21 @@ export const AutoConfigSchema = z.object({
   /** Consult external LLMs (Gemini/Grok/Groq) on PAPER entries too (otherwise local models only in PAPER). */
   aiLlmInPaper: z.boolean().default(false),
   /**
-   * Intraday cash exits. TRAIL_R (trade study, 20 Nov – 3 Dec 2026): no fixed
-   * target — once a trade reaches +`trailStartR` the stop trails `trailGapR`
-   * behind its best price, and a far `runnerTargetR` bracket leg is only a
-   * backstop. Fixed 1.8R targets left a median +2.6R on the table after the
-   * exit; on the same 120 trades and real 1-minute paths the trail added
-   * +0.07–0.11R a trade with any single day left out. TARGET: the fixed
-   * target (plus `stagedTrail`, when on).
+   * Intraday cash exits. TRAIL_R (trade study, 20 Nov – 3 Dec 2026): once a
+   * trade reaches +`trailStartR` the stop trails `trailGapR` behind its best
+   * price, protecting the run toward the target; on 120 trades and real
+   * 1-minute paths the trail added +0.07–0.11R a trade with any single day
+   * left out. The order target is the strategy's realistic target (R-multiple
+   * capped by the day's range and structure) unless `runnerTargetR` > 0 sets a
+   * far ceiling instead — on 129 trades a 4R ceiling did no better (+0.235R vs
+   * +0.223R a trade, LIVE-eligible) and was reached twice, against 19 times
+   * for the realistic target (owner's choice, 3 Dec 2026: realistic).
+   * TARGET: the fixed target with `stagedTrail`, when on.
    */
   exitMode: z.enum(['TRAIL_R', 'TARGET']).default('TRAIL_R'),
   trailStartR: z.number().min(0.25).max(5).default(1),
   trailGapR: z.number().min(0.1).max(3).default(0.75),
-  runnerTargetR: z.number().min(1).max(20).default(4),
+  runnerTargetR: z.number().min(0).max(20).default(0),
   /**
    * Minimum intraday stop distance as a share of the stock's average daily
    * range (ATR-14): stops under 0.15 ATR averaged −0.59R in the study — noise
@@ -450,7 +453,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   exitMode: 'TRAIL_R',
   trailStartR: 1,
   trailGapR: 0.75,
-  runnerTargetR: 4,
+  runnerTargetR: 0,
   minStopDailyAtr: 0.2,
   entryLocationFilter: true,
   rankLiveEligibleOnly: true,

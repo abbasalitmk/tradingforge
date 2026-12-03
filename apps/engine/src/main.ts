@@ -797,12 +797,13 @@ async function enterEquity(
   if (lastLtp.get(key) === undefined) await primePrice(key);
   const estSlippageRs = entryRs * qty * 0.001; // 5 bps entry + 5 bps exit
   const costR = riskRupees > 0 ? (costAtStop + estSlippageRs) / riskRupees : 0.2;
-  // TRAIL_R: the planned target above only gates the entry (R:R, costs). The
-  // order gets a far runner leg and the stop trails trailGapR behind the best
-  // price from +trailStartR — winners are no longer capped at the target.
+  // TRAIL_R: the stop trails trailGapR behind the best price from +trailStartR.
+  // The order keeps the strategy's realistic target unless runnerTargetR > 0
+  // asks for a far ceiling instead (then the planned target is kept for display).
   const riskPaise = Math.abs(signal.entry - signal.stopLoss);
   const trailR = signal.style === 'INTRADAY' && auto.exitMode === 'TRAIL_R' && riskPaise > 0;
-  const orderTarget = trailR
+  const runner = trailR && auto.runnerTargetR > 0;
+  const orderTarget = runner
     ? (signal.entry + (long ? 1 : -1) * Math.round(Math.max(auto.runnerTargetR * riskPaise, Math.abs(signal.target - signal.entry)))) as Paise
     : signal.target;
   const stagedTrail = trailR
@@ -834,7 +835,7 @@ async function enterEquity(
     entry: signal.entry,
     stopLoss: signal.stopLoss,
     target: orderTarget,
-    ...(trailR ? { plannedTarget: signal.target } : {}),
+    ...(runner ? { plannedTarget: signal.target } : {}),
     // Keep native exchange GTT trailing optional; stagedTrail runs the cost-buffered breakeven, profit lock and 0.85 ATR trail in manage().
     trailingGap: auto.trailStop ? (Math.abs(signal.entry - signal.stopLoss) as Paise) : null,
     stagedTrail,

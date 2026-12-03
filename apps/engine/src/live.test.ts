@@ -774,7 +774,7 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
   });
 
   it('defaults intraday exits to the R trail', () => {
-    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 1, trailGapR: 0.75, runnerTargetR: 4, minStopDailyAtr: 0.2, entryLocationFilter: true });
+    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 1, trailGapR: 0.75, runnerTargetR: 0, minStopDailyAtr: 0.2, entryLocationFilter: true });
     expect(AutoConfigSchema.parse({ ...DEFAULT_AUTO, exitMode: undefined }).exitMode).toBe('TRAIL_R');
   });
 });
