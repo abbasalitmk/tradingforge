@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Note, inputStyle, buttonStyle, api } from './ui.tsx';
 
 export interface OrphanTarget {
@@ -16,8 +16,8 @@ export interface OrphanTarget {
 
 /**
  * An ORPHANED position is one the engine cannot account for — it halts new
- * entries until a person checks the broker and says what is true. This is the
- * only way to clear it, and every resolution is audited with the note.
+ * entries for that engine until a person checks the broker and says what is
+ * true. Uses a native modal `<dialog>` for accessible focus containment.
  */
 export default function OrphanResolver({ position, onClose, onDone }: {
   position: OrphanTarget;
@@ -29,8 +29,15 @@ export default function OrphanResolver({ position, onClose, onDone }: {
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleId = useId();
   const live = position.broker === 'UPSTOX';
   const filled = position.filledQuantity > 0 && position.avgEntry !== null;
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (dlg && !dlg.open) dlg.showModal();
+  }, []);
 
   const submit = async () => {
     setBusy(true);
@@ -60,13 +67,16 @@ export default function OrphanResolver({ position, onClose, onDone }: {
   );
 
   return (
-    <div role="dialog" aria-modal="true" aria-labelledby="orphan-title" onClick={onClose}
-      style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 16 }}>
-      <div onClick={(e) => e.stopPropagation()}
-        style={{ background: 'var(--panel)', border: '1px solid var(--danger)', borderRadius: 12, padding: 20, width: 'min(520px, 100%)', display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div id="orphan-title" style={{ fontWeight: 800, fontSize: 15, color: 'var(--danger)' }}>
+    <dialog
+      ref={dialogRef}
+      className="tf-dialog tf-dialog--danger"
+      aria-labelledby={titleId}
+      onClose={onClose}
+    >
+      <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <h1 id={titleId} style={{ margin: 0, fontWeight: 800, fontSize: 15.5, color: 'var(--danger)' }}>
           Resolve orphaned position — {position.symbol}
-        </div>
+        </h1>
         <Note kind="warn">
           {position.side} {position.filledQuantity} @ ₹{(position.avgEntry ?? position.entry).toFixed(2)} on {live ? 'UPSTOX (real money)' : 'PAPER'}.
           {position.exitReason ? ` Reason: ${position.exitReason}` : ''}
@@ -89,13 +99,24 @@ export default function OrphanResolver({ position, onClose, onDone }: {
 
         {error && <Note kind="danger">{error}</Note>}
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-          <button type="button" onClick={onClose} style={{ ...buttonStyle, background: 'var(--panel-subtle)', color: 'var(--fg)', border: '1px solid var(--line)', boxShadow: 'none' }}>Cancel</button>
-          <button type="button" onClick={() => void submit()} disabled={busy || note.trim().length < 3}
-            style={{ ...buttonStyle, background: 'var(--danger)', opacity: busy || note.trim().length < 3 ? 0.5 : 1 }}>
+          <button
+            type="button"
+            autoFocus
+            onClick={onClose}
+            style={{ ...buttonStyle, background: 'var(--panel-subtle)', color: 'var(--fg)', border: '1px solid var(--line)', boxShadow: 'none' }}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void submit()}
+            disabled={busy || note.trim().length < 3}
+            style={{ ...buttonStyle, background: 'var(--danger)', opacity: busy || note.trim().length < 3 ? 0.5 : 1 }}
+          >
             {busy ? 'Resolving…' : 'Confirm resolution'}
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

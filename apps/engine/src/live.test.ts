@@ -168,28 +168,34 @@ describe('autonomous entry decision', () => {
     ]), { liveTopStrategies: 1, liveMinPaperTrades: 30, liveMinPaperExpectancyR: 0.1 });
     expect(byProfit.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['PROFIT']);
 
-    // No conditions: the top N by profit trade LIVE whatever their sample or sign.
+    // Warm-up mode (liveTopUnconditional): promotes net-profitable strategies without waiting for 30 trades,
+    // while strictly blocking losing strategies (expectancyR <= 0 or PF < 1.0) from LIVE.
     const loose = paperLiveRanking(new Map([
       ['ONE', { trades: 1, expectancyR: 1.1 }],
       ['TWO', { trades: 2, expectancyR: 0.4 }],
       ['LOSER', { trades: 6, expectancyR: -0.6, profitFactor: 0.07 }],
       ['WORST', { trades: 1, expectancyR: -1.3, profitFactor: 0 }],
     ]), { liveTopStrategies: 3, liveMinPaperTrades: 30, liveMinPaperExpectancyR: 0.1, liveTopUnconditional: true });
-    expect(loose.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['ONE', 'TWO', 'LOSER']);
+    expect(loose.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['ONE', 'TWO']);
+    expect(loose.find((r) => r.strategyId === 'LOSER')!.qualified).toBe(false);
+    expect(loose.find((r) => r.strategyId === 'WORST')!.live).toBe(false);
 
-    // Default top-5 promotion cleanly picks 5 qualified strategies and excludes the 6th.
-    expect(DEFAULT_AUTO.liveTopStrategies).toBe(5);
-    const six = new Map([
+    // Default top-8 promotion cleanly picks 8 qualified strategies and excludes the 9th.
+    expect(DEFAULT_AUTO.liveTopStrategies).toBe(8);
+    const nine = new Map([
       ['S1', { trades: 35, expectancyR: 0.45, profitFactor: 2.0, winRatePct: 60 }],
       ['S2', { trades: 35, expectancyR: 0.35, profitFactor: 1.8, winRatePct: 55 }],
       ['S3', { trades: 35, expectancyR: 0.25, profitFactor: 1.5, winRatePct: 52 }],
-      ['S4', { trades: 35, expectancyR: 0.18, profitFactor: 1.3, winRatePct: 48 }],
-      ['S5', { trades: 35, expectancyR: 0.12, profitFactor: 1.15, winRatePct: 45 }],
-      ['S6', { trades: 35, expectancyR: 0.11, profitFactor: 1.1, winRatePct: 42 }],
+      ['S4', { trades: 35, expectancyR: 0.20, profitFactor: 1.4, winRatePct: 50 }],
+      ['S5', { trades: 35, expectancyR: 0.18, profitFactor: 1.3, winRatePct: 48 }],
+      ['S6', { trades: 35, expectancyR: 0.15, profitFactor: 1.25, winRatePct: 47 }],
+      ['S7', { trades: 35, expectancyR: 0.13, profitFactor: 1.2, winRatePct: 46 }],
+      ['S8', { trades: 35, expectancyR: 0.12, profitFactor: 1.15, winRatePct: 45 }],
+      ['S9', { trades: 35, expectancyR: 0.11, profitFactor: 1.1, winRatePct: 42 }],
     ]);
-    const top5 = paperLiveRanking(six, DEFAULT_AUTO);
-    expect(top5.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['S1', 'S2', 'S3', 'S4', 'S5']);
-    expect(top5.find((r) => r.strategyId === 'S6')!.live).toBe(false);
+    const top8 = paperLiveRanking(nine, DEFAULT_AUTO);
+    expect(top8.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8']);
+    expect(top8.find((r) => r.strategyId === 'S9')!.live).toBe(false);
 
     // Combined PAPER + LIVE breakdown is preserved for ranking rows.
     const mixed = paperLiveRanking(new Map([
@@ -199,27 +205,33 @@ describe('autonomous entry decision', () => {
     expect(mixed[0]!.liveTrades).toBe(10);
   });
 
-  it('weighs a thin paper record against the 12-month study', () => {
-    const cfg = { liveTopStrategies: 1, liveMinPaperTrades: 30, liveMinPaperExpectancyR: 0.1, liveTopUnconditional: true, rankPriorTrades: 30 };
-    // One lucky paper trade on a strategy that lost over the year vs two unlucky ones on the year's best.
+  it('weighs a thin paper record against the calibrated empirical study without promoting losers', () => {
+    const cfg = { liveTopStrategies: 2, liveMinPaperTrades: 30, liveMinPaperExpectancyR: 0.1, liveTopUnconditional: true, rankPriorTrades: 15 };
+    // Proven multi-trade compounder (INSIDE_BAR_15M) outranks a 1-trade outlier on a weaker-prior strategy,
+    // while a forward loser (PDH_PDL_CPR_15M at -0.58R) is disqualified from LIVE despite its positive prior.
     const thin = paperLiveRanking(new Map([
       ['TECHNICAL_COMPOSITE', { trades: 1, expectancyR: 0.9 }],
-      ['PDH_PDL_CPR_15M', { trades: 2, expectancyR: -1.0 }],
+      ['INSIDE_BAR_15M', { trades: 9, expectancyR: 0.304, profitFactor: 2.12, winRatePct: 77.8 }],
+      ['PDH_PDL_CPR_15M', { trades: 3, expectancyR: -0.578, profitFactor: 0.14, winRatePct: 33.3 }],
     ]), cfg);
-    expect(thin[0]!.strategyId).toBe('PDH_PDL_CPR_15M');
+    expect(thin[0]!.strategyId).toBe('INSIDE_BAR_15M');
     expect(thin[0]!.priorR).toBeGreaterThan(0);
-    // Paper wins out once it is deep: 120 trades at +0.3R beat the study's −0.29R.
+    expect(thin.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['INSIDE_BAR_15M', 'TECHNICAL_COMPOSITE']);
+    expect(thin.find((r) => r.strategyId === 'PDH_PDL_CPR_15M')!.live).toBe(false);
+    // Forward record wins out once it is deep: 120 trades at +0.3R beat +0.1R regardless of prior.
     const deep = paperLiveRanking(new Map([
       ['TECHNICAL_COMPOSITE', { trades: 120, expectancyR: 0.3 }],
-      ['PDH_PDL_CPR_15M', { trades: 120, expectancyR: 0.1 }],
+      ['ORB_SUPERTREND_15M', { trades: 120, expectancyR: 0.1 }],
     ]), cfg);
     expect(deep[0]!.strategyId).toBe('TECHNICAL_COMPOSITE');
-    // Off: paper alone, as before.
+    // Off: forward record alone.
     expect(paperLiveRanking(new Map([
       ['TECHNICAL_COMPOSITE', { trades: 1, expectancyR: 0.9 }],
-      ['PDH_PDL_CPR_15M', { trades: 2, expectancyR: -1.0 }],
+      ['INSIDE_BAR_15M', { trades: 9, expectancyR: 0.304 }],
     ]), { ...cfg, rankPriorTrades: 0 })[0]!.strategyId).toBe('TECHNICAL_COMPOSITE');
-    expect(studyPriorR('NOT_STUDIED')).toBe(STUDY_POOL_R);
+    // Unstudied strategies start neutral at 0R instead of a negative penalty.
+    expect(studyPriorR('NOT_STUDIED')).toBe(0);
+    expect(STUDY_POOL_R).toBe(0);
   });
 
   it('learns the target that would have banked the most from paper excursions', () => {
@@ -267,7 +279,7 @@ describe('autonomous entry decision', () => {
   it('in LIVE, a paper-ranked strategy may lead without approval; others still need it', () => {
     const live = { ...paper, mode: 'LIVE' as const, paperLive: (id: string) => id === 'GAP_AND_GO' };
     expect(decide(setup({ primaryStrategyId: 'GAP_AND_GO' }), equity, on, live).blockers).toEqual([]);
-    expect(decide(setup({ primaryStrategyId: 'GMMA_TREND' }), equity, on, live).blockers.join()).toMatch(/not in the top 5 intraday paper strategies/);
+    expect(decide(setup({ primaryStrategyId: 'GMMA_TREND' }), equity, on, live).blockers.join()).toMatch(/not in the top 8 intraday paper strategies/);
     expect(decide(setup({ primaryStrategyId: 'GAP_AND_GO' }), equity, { ...on, liveFromPaper: false }, live).blockers.join())
       .toMatch(/has no APPROVED version \(required in LIVE\)$/);
   });
@@ -275,7 +287,7 @@ describe('autonomous entry decision', () => {
   it('ranks intraday and swing separately, and lets a strong setup past the ranking', () => {
     // GAP_AND_GO is in the swing top N only: that does not open intraday LIVE to it.
     const swingOnly = { ...paper, mode: 'LIVE' as const, paperLive: (id: string, style: string) => id === 'GAP_AND_GO' && style === 'SWING' };
-    expect(decide(setup({ primaryStrategyId: 'GAP_AND_GO' }), equity, on, swingOnly).blockers.join()).toMatch(/top 5 intraday paper strategies/);
+    expect(decide(setup({ primaryStrategyId: 'GAP_AND_GO' }), equity, on, swingOnly).blockers.join()).toMatch(/top 8 intraday paper strategies/);
     // Outside the top N, a strong setup still goes; a merely good one does not.
     const unranked = { ...paper, mode: 'LIVE' as const, paperLive: () => false };
     const strong = { primaryStrategyId: 'GMMA_TREND', quality: 96, agreeing: ['ORB_SUPERTREND'], conflicting: [] as string[] };
@@ -283,7 +295,7 @@ describe('autonomous entry decision', () => {
     expect(decide(setup({ ...strong, agreeing: [] }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
     expect(decide(setup({ ...strong, conflicting: ['VWAP_PULLBACK'] }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
     expect(decide(setup({ ...strong, quality: 90 }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
-    expect(decide(setup(strong), equity, { ...on, liveStrongOverride: false }, unranked).blockers.join()).toMatch(/not in the top 5/);
+    expect(decide(setup(strong), equity, { ...on, liveStrongOverride: false }, unranked).blockers.join()).toMatch(/not in the top 8/);
   });
 
   it('lets a high-chance profitable non-top-5 setup lead and outrank weaker top-5 entries', () => {
@@ -337,7 +349,7 @@ describe('autonomous entry decision', () => {
       paperLive: (id: string, style: string) => id === 'OI_WALL_REVERSAL' && style === 'FNO',
     };
     const liveWithFnoOn = { ...on, segments: { ...on.segments, fno: true } };
-    expect(decide(setup({ primaryStrategyId: 'ORB_SUPERTREND' }), index, liveWithFnoOn, liveFnoOnly).blockers.join()).toMatch(/not in the top 5 f&o/);
+    expect(decide(setup({ primaryStrategyId: 'ORB_SUPERTREND' }), index, liveWithFnoOn, liveFnoOnly).blockers.join()).toMatch(/not in the top 8 f&o/);
     expect(decide(setup({ primaryStrategyId: 'OI_WALL_REVERSAL', entry: 25_000, stopLoss: 24_950, target: 25_100, rewardRisk: 2 }), index, liveWithFnoOn, liveFnoOnly)).toEqual({ route: 'FNO', blockers: [] });
   });
 
@@ -634,7 +646,7 @@ describe('session discipline', () => {
     const { paperCapital: _omit, ...legacy } = DEFAULT_AUTO;
     expect(DEFAULT_AUTO.paperCapital).toBe(200_000);
     expect(DEFAULT_AUTO.targetR).toBe(1.8);
-    expect(DEFAULT_AUTO.liveTopStrategies).toBe(5);
+    expect(DEFAULT_AUTO.liveTopStrategies).toBe(8);
     expect(AutoConfigSchema.parse(legacy).paperCapital).toBe(200_000);
     expect(AutoConfigSchema.parse({ ...legacy, paperCapital: 500_000 }).paperCapital).toBe(500_000);
   });

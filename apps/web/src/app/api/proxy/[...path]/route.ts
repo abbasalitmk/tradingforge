@@ -15,7 +15,22 @@ export const runtime = 'nodejs';
  *   - Only whitelisted subpaths are forwarded; everything else is 404.
  */
 
-const GET_PATHS = new Set(['/state', '/health', '/auth/status', '/fno/chain', '/analysis/live', '/auto/config', '/watchlist', '/memory/trades', '/research/strategies']);
+const GET_PATHS = new Set([
+  '/state',
+  '/health',
+  '/auth/status',
+  '/fno/chain',
+  '/fno/universe',
+  '/analysis/live',
+  '/auto/config',
+  '/watchlist',
+  '/memory/trades',
+  '/research/strategies',
+  '/engines/equity/analysis',
+  '/engines/fno/analysis',
+  '/engines/equity/auto/config',
+  '/engines/fno/auto/config',
+]);
 
 const POST_PATHS = new Set([
   '/auto/fno',
@@ -42,11 +57,49 @@ const POST_PATHS = new Set([
   '/mode/switch',
   '/mode/set',
   '/halt/reset',
+  // Engine-scoped Equity & F&O endpoints
+  '/engines/equity/mode/arm',
+  '/engines/equity/mode/disarm',
+  '/engines/equity/mode/switch',
+  '/engines/equity/mode/set',
+  '/engines/equity/strategy/autotrade',
+  '/engines/equity/strategy/target',
+  '/engines/equity/strategy/filters',
+  '/engines/equity/strategy/mode',
+  '/engines/equity/auto/config',
+  '/engines/equity/sizing',
+  '/engines/equity/limits',
+  '/engines/equity/positions/exit',
+  '/engines/equity/positions/resolve',
+  '/engines/equity/kill',
+  '/engines/equity/halt/reset',
+  '/engines/fno/mode/arm',
+  '/engines/fno/mode/disarm',
+  '/engines/fno/mode/switch',
+  '/engines/fno/mode/set',
+  '/engines/fno/strategy/autotrade',
+  '/engines/fno/strategy/target',
+  '/engines/fno/strategy/filters',
+  '/engines/fno/strategy/mode',
+  '/engines/fno/auto/config',
+  '/engines/fno/sizing',
+  '/engines/fno/limits',
+  '/engines/fno/settings',
+  '/engines/fno/positions/exit',
+  '/engines/fno/positions/resolve',
+  '/engines/fno/kill',
+  '/engines/fno/halt/reset',
+  // Transport failover controls
+  '/transport/retry-ws',
+  '/transport/force-http',
 ]);
 
 const GET_TIMEOUT_MS = 3_000;
+const FNO_CHAIN_TIMEOUT_MS = 8_000;
 // The kill switch cancels orders / GTTs and may flatten positions; give it room.
 const POST_TIMEOUT_MS = 10_000;
+// F&O settings/toggle/analyze may fetch the ~40MB instrument master or live chains.
+const FNO_POST_TIMEOUT_MS = 25_000;
 // A HARD/NUCLEAR kill against Upstox cancels GTTs, exits and re-syncs. Timing
 // out mid-kill would report failure for a kill that is still executing.
 const KILL_TIMEOUT_MS = 30_000;
@@ -102,10 +155,21 @@ async function forward(
 
   const target = `${engineUrl.replace(/\/+$/, '')}${subpath}${req.nextUrl.search}`;
   const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(),
-    method === 'GET' ? GET_TIMEOUT_MS : subpath === '/kill' ? KILL_TIMEOUT_MS : POST_TIMEOUT_MS,
-  );
+  const isKill = subpath === '/kill' || subpath.endsWith('/kill');
+  const isFnoHeavyPost =
+    subpath === '/engines/fno/settings' ||
+    subpath === '/fno/toggle' ||
+    subpath === '/fno/analyze' ||
+    subpath === '/auto/fno';
+  const timeoutMs =
+    method === 'GET'
+      ? (subpath === '/fno/chain' || subpath === '/fno/universe' ? FNO_CHAIN_TIMEOUT_MS : GET_TIMEOUT_MS)
+      : isKill
+        ? KILL_TIMEOUT_MS
+        : isFnoHeavyPost
+          ? FNO_POST_TIMEOUT_MS
+          : POST_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   let status: number;
   let text: string;

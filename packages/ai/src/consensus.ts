@@ -43,9 +43,9 @@ export function thinVolume(signal: Pick<Signal, 'style' | 'indicators'>): boolea
 }
 
 export class AiConsensusEngine {
-  private readonly quantModel: FreeRealtimeAnalyzer;
-  private readonly patternModel: BreakoutPatternAnalyzer;
-  private readonly mlModel: MlExpectancyAnalyzer;
+  readonly quantModel: FreeRealtimeAnalyzer;
+  readonly patternModel: BreakoutPatternAnalyzer;
+  readonly mlModel: MlExpectancyAnalyzer;
   private readonly clock: Clock;
 
   constructor(opts: ConsensusOptions = {}) {

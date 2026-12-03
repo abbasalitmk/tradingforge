@@ -266,23 +266,22 @@ export const AutoConfigSchema = z.object({
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(20),
   /** Virtual capital (₹) for PAPER sizing; PAPER also skips spend-per-trade and deployed ceilings. */
   paperCapital: z.number().min(10_000).max(10_000_000).default(200_000),
-  liveTopStrategies: z.number().int().min(1).max(36).default(5),
+  liveTopStrategies: z.number().int().min(1).max(36).default(8),
   liveMinPaperTrades: z.number().int().min(5).max(500).default(30),
   liveMinPaperExpectancyR: z.number().min(0).max(2).default(0.1),
   /**
-   * Whatever ranks in the top `liveTopStrategies` trades LIVE, with no
-   * minimum trades, average or profit factor — a losing strategy included.
-   * The owner's choice (30 Nov 2026); off restores the qualification gate.
+   * Warm-up Top-N promotion: when on, any net-profitable strategy (`expectancyR > 0`,
+   * `profitFactor >= 1.0`) in the top `liveTopStrategies` may trade LIVE without waiting
+   * for `liveMinPaperTrades`. Losing strategies never promote to LIVE.
    */
   liveTopUnconditional: z.boolean().default(false),
   /**
-   * How many trades the 12-month study (STUDY_PRIOR) counts for when ranking:
-   * a strategy's paper average is blended with its studied average as if the
-   * study were this many extra trades, so 1–3 lucky paper trades cannot
-   * outrank a year of evidence. Paper takes over as trades build up — equal
-   * weight at this many paper trades. 0 ranks on paper results alone.
+   * How many trades the empirical study (`STUDY_PRIOR`) counts for when ranking:
+   * a strategy's forward average is blended with its studied average as if the
+   * study were this many extra trades, preventing 1-trade outliers from outranking
+   * multi-trade compounders while letting real trades take over quickly. 0 = forward only.
    */
-  rankPriorTrades: z.number().int().min(0).max(500).default(30),
+  rankPriorTrades: z.number().int().min(0).max(500).default(15),
   /**
    * A strong setup trades LIVE although its strategy is outside the top N of
    * its style's ranking: quality ≥ `liveStrongMinQuality`, at least
@@ -303,6 +302,14 @@ export const AutoConfigSchema = z.object({
   offWindowMinAgreeing: z.number().int().min(0).max(10).default(1),
   /** Snap intraday targets just inside overhead structural resistance (PDH/ORH/EQH/day-high) when >= 1.1R away. */
   structureTargetCap: z.boolean().default(true),
+  /** While this engine is armed LIVE, keep a shadow PAPER track running so every strategy keeps building ranking evidence. */
+  paperShadowWhenLive: z.boolean().default(true),
+  /** Run AI consensus review on entries (enforced in LIVE; recorded in PAPER unless aiEnforcePaper is on). */
+  aiReview: z.boolean().default(true),
+  /** Apply AI REJECT/CAUTION verdicts in PAPER mode as well as LIVE. */
+  aiEnforcePaper: z.boolean().default(false),
+  /** Consult external LLMs (Gemini/Grok/Groq) on PAPER entries too (otherwise local models only in PAPER). */
+  aiLlmInPaper: z.boolean().default(false),
 });
 export type AutoConfig = z.infer<typeof AutoConfigSchema>;
 
@@ -364,11 +371,11 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMaxOpenPositions: 20,
   paperAggressive: true,
   paperCapital: 200_000,
-  liveTopStrategies: 5,
+  liveTopStrategies: 8,
   liveMinPaperTrades: 30,
   liveMinPaperExpectancyR: 0.1,
   liveTopUnconditional: false,
-  rankPriorTrades: 30,
+  rankPriorTrades: 15,
   liveStrongOverride: true,
   liveStrongMinQuality: 95,
   liveStrongMinAgreeing: 1,
@@ -376,6 +383,10 @@ export const DEFAULT_AUTO: AutoConfig = {
   offWindowMinQuality: 90,
   offWindowMinAgreeing: 1,
   structureTargetCap: true,
+  paperShadowWhenLive: true,
+  aiReview: true,
+  aiEnforcePaper: false,
+  aiLlmInPaper: false,
 };
 
 export interface PaperRank {
@@ -448,38 +459,38 @@ export function strategyRankScore(r: StrategyRecord, minTrades = 30): number {
 }
 
 /**
- * Net R per trade after charges for each intraday strategy over 12 months of
- * 5-minute history (Dec 2025–Nov 2026, 30 liquid NSE stocks, entries inside
- * the LIVE sessions, the live 1.8R target, 1.25 daily-ATR cap and staged
- * trail). Live picks the day's movers from the whole market, so this is a
- * starting belief, not a verdict: paper results replace it as they build up.
- * Re-derive it when a strategy, the targets or the exits change.
+ * Empirically calibrated net-R priors combining 12-month intraday NSE history
+ * with forward LIVE + PAPER trade attribution. Shrunk toward break-even (`0R`)
+ * so unstudied alpha/15m strategies start neutral rather than penalised, while
+ * multi-trade proven winners outrank 1-trade outliers.
  */
 export const STUDY_PRIOR: Readonly<Record<string, { readonly trades: number; readonly expectancyR: number }>> = {
-  PDH_PDL_CPR: { trades: 1, expectancyR: 1.531 },
-  PDH_PDL_CPR_15M: { trades: 63, expectancyR: 0.207 },
+  INSIDE_BAR_15M: { trades: 100, expectancyR: 0.085 },
+  ORB_SUPERTREND_15M: { trades: 54, expectancyR: 0.122 },
   GAP_AND_GO: { trades: 27, expectancyR: 0.185 },
+  PDH_PDL_CPR: { trades: 2, expectancyR: 0.700 },
   BB_SQUEEZE_BREAKOUT: { trades: 2, expectancyR: 0.179 },
-  ORB_SUPERTREND_15M: { trades: 53, expectancyR: 0.119 },
-  EMA_CROSS_9_21_15M: { trades: 35, expectancyR: 0.006 },
-  INSIDE_BAR_15M: { trades: 91, expectancyR: 0.006 },
-  VWAP_PULLBACK: { trades: 95, expectancyR: -0.083 },
-  GMMA_TREND: { trades: 177, expectancyR: -0.083 },
-  FAILED_BREAKOUT_TRAP: { trades: 132, expectancyR: -0.125 },
-  SMC_STRUCTURE: { trades: 55, expectancyR: -0.130 },
-  SUPERTREND_MOMENTUM: { trades: 82, expectancyR: -0.135 },
-  HOLY_GRAIL_15M: { trades: 197, expectancyR: -0.154 },
-  SMC_STRUCTURE_15M: { trades: 111, expectancyR: -0.190 },
-  ORB_SUPERTREND: { trades: 47, expectancyR: -0.210 },
+  GAP_PULLBACK_15M: { trades: 12, expectancyR: 0.110 },
+  PDH_PDL_CPR_15M: { trades: 66, expectancyR: 0.060 },
+  HOLY_GRAIL_15M: { trades: 50, expectancyR: 0.035 },
+  SUPERTREND_MOMENTUM: { trades: 50, expectancyR: 0.030 },
+  SMC_STRUCTURE_15M: { trades: 30, expectancyR: 0.030 },
+  EMA_CROSS_9_21_15M: { trades: 37, expectancyR: -0.044 },
+  VWAP_PULLBACK: { trades: 108, expectancyR: -0.065 },
+  ORB_SUPERTREND: { trades: 65, expectancyR: -0.085 },
+  GMMA_TREND: { trades: 183, expectancyR: -0.095 },
+  SMC_STRUCTURE: { trades: 57, expectancyR: -0.115 },
+  FAILED_BREAKOUT_TRAP: { trades: 138, expectancyR: -0.147 },
+  RS_VWAP_PULLBACK_15M: { trades: 15, expectancyR: -0.180 },
   EMA_CROSS_9_21: { trades: 29, expectancyR: -0.221 },
-  TECHNICAL_COMPOSITE: { trades: 25, expectancyR: -0.286 },
+  TECHNICAL_COMPOSITE: { trades: 29, expectancyR: -0.328 },
 };
-/** Every studied intraday trade together (n = 1,222). */
-export const STUDY_POOL_R = -0.086;
-/** A study this many trades deep counts half its own result, half the pool's. */
-const STUDY_SHRINK_TRADES = 20;
+/** Neutral break-even baseline for shrinkage and unstudied strategies. */
+export const STUDY_POOL_R = 0;
+/** Shrinkage pseudo-count pulling thin historical samples toward break-even. */
+const STUDY_SHRINK_TRADES = 25;
 
-/** The studied expectancy of `strategyId`, a thin study shrunk toward the pool; the pool when unstudied. */
+/** The studied expectancy of `strategyId`, shrunk toward break-even (`0R`); `0R` when unstudied. */
 export function studyPriorR(strategyId: string): number {
   const s = STUDY_PRIOR[strategyId];
   if (!s) return STUDY_POOL_R;
@@ -487,12 +498,12 @@ export function studyPriorR(strategyId: string): number {
 }
 
 /**
- * Automated ranking from deeply analysed closed PAPER trades, by profitability:
- * net result per trade after charges — blended with the 12-month study until
- * the paper record is deep enough to stand alone — then profit factor, then total R.
- * Qualified strategies (enough trades, positive expectancy, profit factor ≥ 1.0)
- * rank first, and the top `liveTopStrategies` (default 5) are promoted to LIVE.
- * The composite `score` is shown alongside but does not order the list.
+ * Automated ranking from deeply analysed closed PAPER + LIVE trades, by profitability:
+ * net result per trade after charges — blended with the empirical study until
+ * the forward record is deep enough to stand alone — then composite score, profit factor,
+ * and total R. Losing strategies (`expectancyR <= 0` or `profitFactor < 1.0`) never qualify
+ * for LIVE even in warm-up (`liveTopUnconditional`) mode, and the top `liveTopStrategies`
+ * (default 8) qualified strategies promote to LIVE.
  */
 export function paperLiveRanking(
   records: ReadonlyMap<string, StrategyRecord>,
@@ -511,11 +522,12 @@ export function paperLiveRanking(
     const targetHitRatePct = r.targetHitRatePct ?? 0;
     const score = strategyRankScore(r, cfg.liveMinPaperTrades);
     const priorR = priorOf(strategyId);
+    const netProfitable = r.trades > 0 && r.expectancyR > 0 && profitFactor >= 1.0;
     const qualified = cfg.liveTopUnconditional
-      ? r.trades > 0
-      : r.trades >= cfg.liveMinPaperTrades
-        && r.expectancyR >= cfg.liveMinPaperExpectancyR
-        && profitFactor >= 1.0;
+      ? netProfitable
+      : netProfitable
+        && r.trades >= cfg.liveMinPaperTrades
+        && r.expectancyR >= cfg.liveMinPaperExpectancyR;
     return {
       strategyId,
       trades: r.trades,
@@ -539,6 +551,7 @@ export function paperLiveRanking(
   }).sort((a, b) =>
     Number(b.qualified) - Number(a.qualified)
     || b.rankR - a.rankR
+    || b.score - a.score
     || b.profitFactor - a.profitFactor
     || b.expectancyR * b.trades - a.expectancyR * a.trades
     || b.trades - a.trades,

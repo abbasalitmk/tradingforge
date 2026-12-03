@@ -1,6 +1,6 @@
 import { type Clock, type Signal, type Side, istDateKey, paiseToRupees } from '@tradeforger/core';
 import type { UpstoxClient } from '@tradeforger/upstox';
-import { FnoUniverse, fetchMaster, type DerivativeContract } from './contracts.ts';
+import { FnoUniverse, fetchMaster, type DerivativeContract, type FnoUnderlyingInfo } from './contracts.ts';
 import { chainFromUpstox, analyzeChain, computeChainDelta, type OptionChain, type ChainAnalytics, type ChainDelta } from './chain.ts';
 import { pickExpiry } from './select.ts';
 import { planOption, planFuture, type FnoPlan, type OptionPlanParams, type PlanResult } from './plan.ts';
@@ -76,7 +76,7 @@ export class FnoDesk {
   private readonly history = new Map<string, Array<{ chain: OptionChain; analytics: ChainAnalytics }>>();
   private readonly client: UpstoxClient;
   private readonly clock: Clock;
-  private readonly settings: FnoSettings;
+  private settings: FnoSettings;
   private readonly ltpOf: (key: string) => number | null;
   private loadedDay = '';
   private seq = 0;
@@ -88,6 +88,63 @@ export class FnoDesk {
     this.clock = opts.clock;
     this.settings = opts.settings;
     this.ltpOf = opts.ltpOf;
+  }
+
+  getSettings(): FnoSettings {
+    return this.settings;
+  }
+
+  /** Full list of tradeable NSE F&O underlyings from today's Upstox master. */
+  availableUnderlyings(): FnoUnderlyingInfo[] {
+    return this.universe ? this.universe.underlyings(this.today()) : [];
+  }
+
+  /** Hot-reload F&O desk & option plan settings live without restarting the engine. */
+  updateSettings(patch: {
+    readonly symbols?: readonly string[];
+    readonly instrument?: 'OPTIONS' | 'FUTURES';
+    readonly minDte?: number;
+    readonly refreshMs?: number;
+    readonly plan?: Partial<Omit<OptionPlanParams, 'strike'>> & {
+      readonly strike?: Partial<OptionPlanParams['strike']>;
+    };
+  }): FnoSettings {
+    const nextSymbols = patch.symbols
+      ? [...new Set(patch.symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))]
+      : this.settings.symbols;
+    const prevMinDte = this.settings.minDte;
+    this.settings = {
+      ...this.settings,
+      ...(patch.symbols ? { symbols: nextSymbols } : {}),
+      ...(patch.instrument ? { instrument: patch.instrument } : {}),
+      ...(patch.minDte !== undefined ? { minDte: patch.minDte } : {}),
+      ...(patch.refreshMs !== undefined ? { refreshMs: patch.refreshMs } : {}),
+      plan: patch.plan
+        ? {
+            ...this.settings.plan,
+            ...patch.plan,
+            strike: patch.plan.strike
+              ? { ...this.settings.plan.strike, ...patch.plan.strike }
+              : this.settings.plan.strike,
+          }
+        : this.settings.plan,
+    };
+
+    if (this.universe) {
+      const keep = new Set(this.settings.symbols);
+      for (const sym of [...this.states.keys()]) {
+        if (!keep.has(sym)) {
+          this.states.delete(sym);
+          this.history.delete(sym);
+        }
+      }
+      for (const sym of this.settings.symbols) {
+        if (!this.states.has(sym) || prevMinDte !== this.settings.minDte) {
+          this.resolve(sym);
+        }
+      }
+    }
+    return this.settings;
   }
 
   private today(): string {
@@ -233,8 +290,13 @@ export class FnoDesk {
     };
   }
 
-  async refreshAll(): Promise<void> {
-    for (const symbol of this.states.keys()) await this.refresh(symbol);
+  async refreshAll(opts?: { readonly pauseMs?: number; readonly shouldContinue?: () => boolean }): Promise<void> {
+    const pauseMs = opts?.pauseMs ?? 0;
+    for (const symbol of this.states.keys()) {
+      if (opts?.shouldContinue && !opts.shouldContinue()) break;
+      await this.refresh(symbol);
+      if (pauseMs > 0) await new Promise((r) => setTimeout(r, pauseMs));
+    }
   }
 
   /** Build a plan from a signal on the underlying. Chains older than 10s are refetched. */

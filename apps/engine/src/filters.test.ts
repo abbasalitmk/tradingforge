@@ -48,7 +48,7 @@ describe('production AutoPilot filters', () => {
   it('trades a failed strategy in PAPER (skip failed is off) but not in LIVE unless paper-ranked', () => {
     const failed = { verdict: () => ({ status: 'REJECTED' as const, oosExpectancyR: -0.2 }) };
     expect(blockers({}, failed)).toEqual([]);
-    expect(blockers({}, { ...failed, mode: 'LIVE' }).join()).toMatch(/not in the top 5 intraday paper strategies/);
+    expect(blockers({}, { ...failed, mode: 'LIVE' }).join()).toMatch(/not in the top 8 intraday paper strategies/);
     expect(blockers({}, { ...failed, mode: 'LIVE', paperLive: () => true })).toEqual([]);
   });
 

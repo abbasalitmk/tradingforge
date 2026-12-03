@@ -107,12 +107,26 @@ export interface Candle {
   readonly oi?: number;
 }
 
+export type EngineId = 'equity' | 'fno';
+
 export interface Tick {
   readonly instrumentKey: string;
   readonly ltp: number;
   readonly ltq?: number;
   readonly volume?: number;
   readonly close?: number;
+  readonly bid?: number;
+  readonly ask?: number;
+  readonly bidQty?: number;
+  readonly askQty?: number;
+  readonly atp?: number;
+  readonly oi?: number;
+  readonly iv?: number;
+  readonly delta?: number;
+  readonly gamma?: number;
+  readonly theta?: number;
+  readonly vega?: number;
+  readonly source?: 'WS' | 'HTTP_POLLING';
   readonly ts: number;
 }
 

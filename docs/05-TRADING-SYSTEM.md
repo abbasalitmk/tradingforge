@@ -1,6 +1,7 @@
 # TradeForger — How Automated Trading Works
 
 > **Current reference:** [STRATEGIES-AND-STOCK-SELECTION.md](STRATEGIES-AND-STOCK-SELECTION.md) — this file keeps the research history and backtest results.
+> **2-Engine Concurrent Architecture (2 Dec 2026):** See [SYSTEM_CONTEXT.md](SYSTEM_CONTEXT.md) and [PROJECT_STATUS.md](PROJECT_STATUS.md) for the simultaneous isolated **Equity (Intraday & Swing)** + **F&O (Futures & Options)** dual-engine design, Shadow PAPER while LIVE, live-editable F&O settings, and `TransportGuard` telemetry.
 
 How the engine picks stocks, finds setups, decides to enter, sizes and places
 orders, and exits. Every number here is what the code uses. Settings marked

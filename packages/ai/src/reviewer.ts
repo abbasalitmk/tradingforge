@@ -34,21 +34,32 @@ export class AiReviewer {
 
   constructor(opts: AiReviewerOptions = {}) {
     const clock = opts.clock ?? SystemClock;
-    this.quantModel = new FreeRealtimeAnalyzer({ clock });
-    this.patternModel = new BreakoutPatternAnalyzer({ clock });
-    this.mlModel = new MlExpectancyAnalyzer({ clock });
     this.consensusEngine = new AiConsensusEngine({ clock });
+    this.quantModel = this.consensusEngine.quantModel;
+    this.patternModel = this.consensusEngine.patternModel;
+    this.mlModel = this.consensusEngine.mlModel;
 
     this.geminiConfirmer = opts.geminiConfig ? new Confirmer(opts.geminiConfig) : null;
     this.grokConfirmer = opts.grokConfig ? new Confirmer(opts.grokConfig) : null;
     this.groqConfirmer = opts.groqConfig ? new Confirmer(opts.groqConfig) : null;
   }
 
-  async review(signal: Signal): Promise<ConsensusDecision> {
+  /** Names of the configured external LLMs. */
+  remoteModels(): string[] {
+    return [
+      this.geminiConfirmer ? 'gemini' : null,
+      this.grokConfirmer ? 'grok' : null,
+      this.groqConfirmer ? 'groq' : null,
+    ].filter((m): m is string => m !== null);
+  }
+
+  /** `remote: false` runs only the 3 local models: no API calls, no latency. */
+  async review(signal: Signal, opts: { readonly remote?: boolean } = {}): Promise<ConsensusDecision> {
     const remotePromises: Promise<AiDecision>[] = [];
-    if (this.geminiConfirmer) remotePromises.push(this.geminiConfirmer.review(signal));
-    if (this.grokConfirmer) remotePromises.push(this.grokConfirmer.review(signal));
-    if (this.groqConfirmer) remotePromises.push(this.groqConfirmer.review(signal));
+    const remote = opts.remote ?? true;
+    if (remote && this.geminiConfirmer) remotePromises.push(this.geminiConfirmer.review(signal));
+    if (remote && this.grokConfirmer) remotePromises.push(this.grokConfirmer.review(signal));
+    if (remote && this.groqConfirmer) remotePromises.push(this.groqConfirmer.review(signal));
 
     const settled = await Promise.allSettled(remotePromises);
     const remoteDecisions: AiDecision[] = [];

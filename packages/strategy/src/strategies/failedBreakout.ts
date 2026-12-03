@@ -35,7 +35,7 @@ export const DEFAULT_FAILED_BREAKOUT: FailedBreakoutParams = {
   minStopAtr: 0.5,
   maxStopAtr: 2.5,
   targetRR: 2,
-  minConfidence: 60,
+  minConfidence: 70,
 };
 
 interface Level { readonly name: string; readonly price: number; readonly fade: Side }
@@ -112,10 +112,12 @@ export class FailedBreakoutProfile implements StrategyProfile {
     const dir = long ? 1 : -1;
     const atrNow = latest(atr(candles, p.atrPeriod));
     if (atrNow === null || atrNow <= 0) return null;
-    // Require an actual reversal reclaim bar; read pre-break ADX to down-weight trend-day fades.
+    // Require an actual reversal reclaim bar; refuse fading strong directional trend days (ADX >= 30).
     const adxSeries = adx(candles, 14).adx;
     const adxPre = adxSeries[Math.max(0, candles.length - 1 - barsOutside - 1)] ?? null;
+    if (adxPre !== null && adxPre >= 30) return null;
     if ((last.close - last.open) * dir <= 0) return null;
+    if (closeLocation(last, side) < 0.5) return null;
 
     const price = last.close;
     const extreme = long ? Math.min(...outside.map((b) => b.low), last.low) : Math.max(...outside.map((b) => b.high), last.high);

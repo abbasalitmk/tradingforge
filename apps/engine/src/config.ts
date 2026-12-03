@@ -64,7 +64,7 @@ const schema = z.object({
   TF_FNO_MAX_PREMIUM_LOSS_PCT: z.coerce.number().min(5).max(80).default(35),
   TF_FNO_MAX_IV: z.coerce.number().positive().default(60),
   TF_FNO_MAX_LOTS: z.coerce.number().int().min(1).default(2),
-  TF_FNO_TIME_STOP_MIN: z.coerce.number().int().min(0).default(30),
+  TF_FNO_TIME_STOP_MIN: z.coerce.number().int().min(0).default(60),
   TF_FNO_CHAIN_REFRESH_SEC: z.coerce.number().int().min(15).default(60),
 });
 

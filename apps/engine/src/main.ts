@@ -4,14 +4,13 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import {
   SystemClock, istHHMM, istDateKey, istMinutes, SESSION, rupeesToPaise, paiseToRupees, entrySession, type EntrySession,
-  type Paise, type Candle, type Tick, type Side, type Signal, type SizingMode, type Mode, type Product, type PositionId, pctOf, computeIndianCharges,
+  type EngineId, type Paise, type Candle, type Tick, type Side, type Signal, type SizingMode, type Mode, type Product, type PositionId, pctOf, computeIndianCharges,
 } from '@tradeforger/core';
 import { db, audit, closeDb, runMigrations } from '@tradeforger/db';
 import { TokenStore, UpstoxClient } from '@tradeforger/upstox';
-import { PaperBroker, UpstoxBroker, type BrokerPort, type BrokerId } from '@tradeforger/broker';
+import { type BrokerId } from '@tradeforger/broker';
 import {
-  evaluate, effectiveMode, fire, canEnterLive, armUntilSessionEnd,
-  type RiskSnapshot, type KillLevel,
+  fire, type KillLevel,
 } from '@tradeforger/safety';
 import { MarketFeed, PortfolioFeed } from '@tradeforger/feed';
 import { CandleAggregator } from '@tradeforger/data';
@@ -23,23 +22,29 @@ import {
 import { AiReviewer, type AiDecision } from '@tradeforger/ai';
 import {
   DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseMaster, parseEquities, FnoDesk, reanchorOptionPlan,
-  type FnoPlan, type FnoPlanView, type DerivativeContract, type EquityInstrument,
+  pickFnoAutoUnderlyings, daysToExpiry,
+  type FnoPlan, type FnoPlanView, type DerivativeContract, type EquityInstrument, type FnoAutoPick, type FnoQuoteSample,
 } from '@tradeforger/fno';
 import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, type ScanFilters, type QuoteLite, type OptionWalls } from '@tradeforger/strategy';
 import { loadConfig, LIVE_CONFIRMATION, MAX_RISK_PCT, type EngineConfig } from './config.ts';
 import { preflight } from './preflight.ts';
-import { Trader, isOperatorExit, type ManagedPosition } from './trader.ts';
+import { isOperatorExit, type ManagedPosition } from './trader.ts';
 import { PositionStore, EngineStateStore } from './journal.ts';
 import { planRecovery, type UpstoxView } from './recovery.ts';
 import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
-  LiveAnalyzer, AutoConfigSchema, DEFAULT_AUTO, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
+  LiveAnalyzer, AutoConfigSchema, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
   staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, tradePriorityScore, chaseBlocker,
   type AutoConfig, type ExcursionSample, type FilterStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
 import { ResearchLab } from './research.ts';
+import {
+  EngineUnit, EngineLimitsSchema, FnoEngineConfigSchema,
+  type AutoLogEntry, type PersistedEngineUnitSettings, type SharedRiskInputs, type SignalWithAi,
+} from './engine-unit.ts';
+import { TransportGuard } from './transport-guard.ts';
 
 const clock = SystemClock;
 let cfg: EngineConfig;
@@ -86,7 +91,7 @@ function loadPersistedTradingToken(): string | null {
 function persistTradingToken(token: string): void {
   try {
     mkdirSync(dirname(TOKEN_FILE_PATH), { recursive: true });
-    writeFileSync(TOKEN_FILE_PATH, JSON.stringify({ token, savedAt: clock.ms() }), 'utf8');
+    writeFileSync(TOKEN_FILE_PATH, JSON.stringify({ token, savedAt: clock.ms() }), { encoding: 'utf8', mode: 0o600 });
   } catch (e) {
     console.warn('[token] failed to persist token:', e);
   }
@@ -110,11 +115,25 @@ if (!tokens.trading()) {
   }
 }
 
+const transport = new TransportGuard(clock);
+
+let equity!: EngineUnit;
+let fno!: EngineUnit;
+
+const engineFor = (id: EngineId): EngineUnit => (id === 'fno' ? fno : equity);
+const engineOfPosition = (p: ManagedPosition): EngineUnit => (p.segment === 'FO' ? fno : equity);
+const allEngines = (): EngineUnit[] => (equity && fno ? [equity, fno] : []);
+const anyLiveMode = (): Mode => (equity?.isLive() || fno?.isLive() ? 'LIVE' : 'PAPER');
+
 const client = new UpstoxClient(tokens, {
   clock,
   onHalt: (e) => {
     console.error(`[HALT] ${e.kind}: ${e.message}`);
-    state.manualHalt = true;
+    if (equity) equity.manualHalt = true;
+    if (fno) fno.manualHalt = true;
+  },
+  onRateLimit: (_err, delayMs) => {
+    transport.onRateLimit(delayMs);
   },
 });
 
@@ -147,46 +166,21 @@ const activeAiEngines = [
 ].filter(Boolean);
 console.log(`✓ AI Consensus Engine active: ${activeAiEngines.join(' + ')}`);
 
-// ─────────────────────────────── runtime state ───────────────────────────────
+// ─────────────────────────────── shared runtime state ───────────────────────────────
 
-/** Whether this process talks to Upstox for orders at all. Fixed at boot. */
+/** Whether this process may arm Upstox LIVE brokers at boot preflight. */
 const wantsLiveBroker = cfg.TF_MODE === 'LIVE' || cfg.TF_MODE === 'LIVE_ARMED';
 
-const state = {
-  // LIVE is never reached at boot: it takes an explicit, expiring arm.
-  arm: {
-    mode: (wantsLiveBroker ? 'LIVE_ARMED' : 'PAPER') as Mode,
-    armedUntilMs: null as number | null,
-    armedBy: null as string | null,
-  },
-  /** Autonomous entry settings — user-editable from the dashboard. */
-  auto: {
-    ...DEFAULT_AUTO,
-    enabled: cfg.TF_AUTO_ENABLED,
-    minQuality: cfg.TF_AUTO_MIN_QUALITY,
-    minRewardRisk: cfg.TF_AUTO_MIN_RR,
-    segments: segmentsForMode(cfg.TF_AUTO_TRADING_MODE, DEFAULT_AUTO.segments),
-  } as AutoConfig,
-  /** Autonomous entries today, per broker: paper practice never spends LIVE's quota. */
-  autoEntries: { day: '', byBroker: {} as Partial<Record<BrokerId, EntryTally>> },
-  /** The single stock the dashboard is analysing in real time. */
+/** Shared infrastructure state (market ticks, equity focus symbol). All trading state lives inside `equity` and `fno` EngineUnits. */
+const shared = {
+  /** The single stock the Equity tab is analysing in real time. */
   focus: null as { instrumentKey: string; symbol: string } | null,
-  /** Resolved instrument for SINGLE_STOCK scope; analysed whatever the focus is. */
+  /** Resolved instrument for Equity SINGLE_STOCK scope; analysed whatever the focus is. */
   singleTarget: null as { instrumentKey: string; symbol: string } | null,
-  fnoEnabled: cfg.TF_FNO_ENABLED,
-  strategyMode: cfg.TF_AUTO_TRADING_MODE as AutoTradingStrategyMode,
-  sizingMode: cfg.TF_SIZING_MODE as SizingMode,
-  budget: cfg.TF_BUDGET,
-  fixedQty: cfg.TF_FIXED_QTY ?? 10,
-  riskPct: Math.min(cfg.TF_RISK_PCT, MAX_RISK_PCT),
-  manualHalt: false,
   startedAt: clock.ms(),
   ticks: 0,
   lastTickMs: null as number | null,
-  signalsCount: 0,
 };
-
-const currentMode = (): Mode => effectiveMode(state.arm, clock);
 
 // Core universe of liquid NSE equities
 export interface WatchlistStock {
@@ -242,22 +236,6 @@ const intradayCandlesCache = new Map<string, Candle[]>();
 const historyCache = new Map<string, Candle[]>();
 const dailyCandlesCache = new Map<string, Candle[]>();
 
-export interface SignalWithAi {
-  readonly id: string;
-  readonly instrumentKey: string;
-  readonly symbol: string;
-  readonly style: 'INTRADAY' | 'SWING';
-  readonly side: Side;
-  readonly entry: Paise;
-  readonly stopLoss: Paise;
-  readonly target: Paise;
-  readonly confidence: number;
-  readonly reasons: readonly string[];
-  readonly ai: AiDecision;
-  readonly generatedAt: number;
-}
-const recentSignals: SignalWithAi[] = [];
-
 const fnoDesk = new FnoDesk({
   client,
   clock,
@@ -281,7 +259,13 @@ const fnoDesk = new FnoDesk({
   },
 });
 
-const positionStore = new PositionStore(sql, () => ({ mode: currentMode(), sizingMode: state.sizingMode }));
+const positionStore = new PositionStore(sql, (p) => {
+  const eng = engineOfPosition(p);
+  return {
+    mode: p.broker === 'UPSTOX' ? 'LIVE' : 'PAPER',
+    sizingMode: eng?.sizing.mode ?? (cfg.TF_SIZING_MODE as SizingMode),
+  };
+});
 const settingsStore = new EngineStateStore(sql);
 
 /**
@@ -294,8 +278,9 @@ const JOURNAL_REQUIRED = new Set(['AI_REVIEWED', 'RISK_APPROVED', 'ENTRY_SENT'])
 const journalBacklog = new Set<string>();
 
 const positionMachine = new PositionMachine(async (p, from, to) => {
+  const mp = p as ManagedPosition;
   try {
-    await positionStore.save(p as ManagedPosition, to);
+    await positionStore.save(mp, to);
     journalBacklog.delete(p.id);
   } catch (e) {
     if (JOURNAL_REQUIRED.has(to)) throw e;
@@ -305,18 +290,34 @@ const positionMachine = new PositionMachine(async (p, from, to) => {
   await audit(sql, {
     kind: 'STATE_TRANSITION',
     actor: 'engine',
-    mode: currentMode(),
+    mode: mp.broker === 'UPSTOX' ? 'LIVE' : 'PAPER',
     positionId: p.id,
-    payload: { symbol: p.symbol, from, to, qty: p.quantity, filled: p.filledQuantity },
+    payload: { engine: mp.segment === 'FO' ? 'fno' : 'equity', symbol: p.symbol, from, to, qty: p.quantity, filled: p.filledQuantity },
   });
 });
 
+function findPosition(id: string): { engine: EngineUnit; position: ManagedPosition } | null {
+  for (const eng of allEngines()) {
+    const p = eng.trader.positions.get(id);
+    if (p) return { engine: eng, position: p };
+  }
+  return null;
+}
+
+function allLivePositions(): ManagedPosition[] {
+  return [...(equity?.trader.live() ?? []), ...(fno?.trader.live() ?? [])];
+}
+
+function allTrackedPositions(): ManagedPosition[] {
+  return [...(equity?.trader.positions.values() ?? []), ...(fno?.trader.positions.values() ?? [])];
+}
+
 async function flushJournal(): Promise<void> {
   for (const id of [...journalBacklog]) {
-    const p = trader.positions.get(id);
-    if (!p) { journalBacklog.delete(id); continue; }
+    const hit = findPosition(id);
+    if (!hit) { journalBacklog.delete(id); continue; }
     try {
-      await positionStore.save(p, p.state);
+      await positionStore.save(hit.position, hit.position.state);
       journalBacklog.delete(id);
     } catch {
       return; // database still down; next tick retries
@@ -332,7 +333,7 @@ async function flushJournal(): Promise<void> {
 const savedExcursion = new Map<PositionId, string>();
 
 async function persistExcursions(): Promise<void> {
-  const managing = trader.live().filter((p) => p.state === 'MANAGING');
+  const managing = allLivePositions().filter((p) => p.state === 'MANAGING');
   const ids = new Set(managing.map((p) => p.id));
   for (const id of savedExcursion.keys()) if (!ids.has(id)) savedExcursion.delete(id);
   for (const p of managing) {
@@ -347,54 +348,32 @@ async function persistExcursions(): Promise<void> {
   }
 }
 
-/** Dashboard choices that survive a restart. Autonomy itself always boots from TF_AUTO_ENABLED. */
-interface PersistedSettings {
-  auto: Omit<AutoConfig, 'enabled'>;
-  strategyMode: AutoTradingStrategyMode;
-  sizing: { mode: SizingMode; budget: number; fixedQty: number; riskPct: number };
-  watchlistExtra: Array<{ instrumentKey: string; symbol: string; name: string }>;
-  /** F&O desk loaded (chains, master). Autonomous F&O entries also need auto.segments.fno. */
+/** Legacy monolithic settings shape (auto-migrated to settings:equity + settings:fno on first boot). */
+interface LegacyPersistedSettings {
+  auto?: Omit<AutoConfig, 'enabled'>;
+  strategyMode?: AutoTradingStrategyMode;
+  sizing?: { mode: SizingMode; budget: number; fixedQty: number; riskPct: number };
+  watchlistExtra?: Array<{ instrumentKey: string; symbol: string; name: string }>;
   fnoEnabled?: boolean;
 }
 
-function persistSettings(): void {
-  const { enabled: _enabled, ...auto } = state.auto;
-  const s: PersistedSettings = {
-    auto,
-    strategyMode: state.strategyMode,
-    sizing: { mode: state.sizingMode, budget: state.budget, fixedQty: state.fixedQty, riskPct: state.riskPct },
-    watchlistExtra: [...watchlistExtra.values()],
-    fnoEnabled: state.fnoEnabled,
-  };
-  void settingsStore.set('settings', s).catch((e) => console.error('[settings] not persisted:', e instanceof Error ? e.message : e));
-}
-
-const paperBroker = new PaperBroker(clock);
-let broker: BrokerPort = paperBroker;
-let upstoxBroker: UpstoxBroker | null = null;
-let trader!: Trader;
-
-function ensureUpstoxBroker(): UpstoxBroker {
-  if (!upstoxBroker) {
-    upstoxBroker = new UpstoxBroker({
-      client,
-      clock,
-      modeGate: currentMode,
-      onDryRun: (kind, payload) => {
-        console.log(`[DRY RUN ${currentMode()}] ${kind}`, JSON.stringify(payload));
-        void audit(sql, { kind: 'ORDER_REQUEST', actor: 'engine', mode: currentMode(), payload: { dryRun: true, kind, payload: payload as never } });
-      },
-    });
+function persistSettings(engineId?: EngineId): void {
+  const targetsToSave: EngineUnit[] = engineId ? [engineFor(engineId)] : allEngines();
+  for (const eng of targetsToSave) {
+    const payload = eng.id === 'equity'
+      ? eng.toPersisted({ watchlistExtra: [...watchlistExtra.values()] })
+      : eng.toPersisted();
+    void settingsStore
+      .set(`settings:${eng.id}`, payload)
+      .catch((e) => console.error(`[settings:${eng.id}] not persisted:`, e instanceof Error ? e.message : e));
   }
-  return upstoxBroker;
 }
 
 // ─────────────────────────────── account capital ───────────────────────────────
 
 /**
- * The Upstox account's real money. TF_MAX_DEPLOYED_CAPITAL is a ceiling, not
- * a balance: sizing and the daily/per-trade loss limits taken as percentages
- * of it would be percentages of money the account may not have.
+ * The Upstox account's real money. Each engine's maxDeployed is its own ceiling,
+ * capped by the shared Upstox account balance when LIVE.
  */
 const account = {
   capitalPaise: null as Paise | null, availablePaise: null as Paise | null, usedPaise: null as Paise | null,
@@ -415,50 +394,18 @@ async function refreshAccount(): Promise<void> {
   account.error = null;
 }
 
-/** Real-money risk capital ceiling, even while disarmed with open Upstox positions. */
-function liveCapitalPaise(): Paise {
-  const ceiling = rupeesToPaise(cfg.TF_MAX_DEPLOYED_CAPITAL);
-  return account.capitalPaise !== null && account.capitalPaise > 0
-    ? Math.min(ceiling, account.capitalPaise) as Paise
-    : ceiling;
-}
-
-/** Capital the risk rules work from: in PAPER uses configurable paperCapital; in LIVE, smaller of ceiling and account. */
-function capitalPaise(): Paise {
-  if (currentMode() !== 'LIVE') return rupeesToPaise(state.auto.paperCapital);
-  return liveCapitalPaise();
-}
-
-/** Share of the account's capital Upstox holds as margin now — the MARGIN breaker's input. LIVE only. */
-function marginUtilisationPct(): number {
-  if (currentMode() !== 'LIVE' || !account.capitalPaise || account.capitalPaise <= 0 || account.usedPaise === null) return 0;
-  return Math.round((account.usedPaise / account.capitalPaise) * 1000) / 10;
-}
-
 const UNBOUNDED_PAISE = 1_000_000_000_000 as Paise; // ₹1000 Cr — removes capital/spend ceilings in PAPER
-
-/**
- * Notional the account may still put on: capital × leverage for intraday,
- * capital alone for delivery, less what open positions already hold — and
- * never past the configured deployed-capital ceiling (uncapped in PAPER).
- */
-function exposureRoomPaise(product: Product): Paise {
-  if (trader.activeBroker === 'PAPER') return UNBOUNDED_PAISE;
-  const deployed = trader.deployed();
-  const ceiling = rupeesToPaise(cfg.TF_MAX_DEPLOYED_CAPITAL) - deployed;
-  const leverage = product === 'I' ? state.auto.maxLeverage : 1;
-  return Math.max(0, Math.min(ceiling, capitalPaise() * leverage - deployed)) as Paise;
-}
 
 /**
  * Shrink a LIVE order to what the account can margin right now, or refuse it.
  * Upstox cancels an order the funds cannot cover — and a run of those trips
  * the reject-rate breaker — so the check happens here, before placement.
  */
-async function fitToFunds(o: {
-  instrumentKey: string; quantity: number; lotSize: number; side: Side; product: Product; price: number;
-}): Promise<{ ok: true; quantity: number } | { ok: false; reason: string }> {
-  if (currentMode() !== 'LIVE') return { ok: true, quantity: o.quantity };
+async function fitToFunds(
+  broker: BrokerId,
+  o: { instrumentKey: string; quantity: number; lotSize: number; side: Side; product: Product; price: number },
+): Promise<{ ok: true; quantity: number } | { ok: false; reason: string }> {
+  if (broker !== 'UPSTOX') return { ok: true, quantity: o.quantity };
   await refreshAccount();
   if (account.availablePaise === null) return { ok: false, reason: `account funds unavailable${account.error ? `: ${account.error}` : ''}` };
   const m = await client.margin([{
@@ -475,28 +422,34 @@ async function fitToFunds(o: {
     : { ok: false, reason: `insufficient funds: ₹${m.value.finalMargin.toFixed(2)} margin for ${o.quantity}, ₹${available.toFixed(2)} available` };
 }
 
-interface EntryTally { count: number; bySession: Record<EntrySession, number> }
+// ─────────────────────────────── risk & reconciliation ───────────────────────────────
 
-// ─────────────────────────────── risk snapshot ───────────────────────────────
+const reconcileDivergence: Record<EngineId, boolean> = { equity: false, fno: false };
 
-/** Open P&L of the active broker's positions: paper never moves LIVE's loss limits. */
-function unrealisedTotal(): Paise {
-  return trader.live(trader.activeBroker).reduce((s, p) => s + trader.unrealised(p, ltpOf(p.instrumentKey)), 0) as Paise;
+function sharedRiskInputs(engine: EngineUnit): SharedRiskInputs {
+  return {
+    ltpOf,
+    lastTickMs: shared.lastTickMs,
+    brokerDivergence: reconcileDivergence[engine.id],
+    accountCapitalPaise: account.capitalPaise,
+    accountUsedPaise: account.usedPaise,
+    accountAvailablePaise: account.availablePaise,
+  };
 }
 
-let reconcileDivergence = false;
-
-/** Periodically reconcile engine LIVE positions against Upstox positions + live GTT brackets. */
+/** Periodically reconcile each engine's LIVE positions independently against Upstox positions + live GTT brackets. */
 async function reconcileLivePositions(): Promise<void> {
   if (!tokens.trading()) return;
-  const openUpstox = trader.live('UPSTOX').filter((p) => p.state === 'MANAGING');
-  if (openUpstox.length === 0) {
-    reconcileDivergence = false;
+  const eqOpen = equity.trader.live('UPSTOX').filter((p) => p.state === 'MANAGING');
+  const fnoOpen = fno.trader.live('UPSTOX').filter((p) => p.state === 'MANAGING');
+  if (eqOpen.length === 0 && fnoOpen.length === 0) {
+    reconcileDivergence.equity = false;
+    reconcileDivergence.fno = false;
     return;
   }
   const [posRes, gttRes] = await Promise.all([client.positions(), client.getGtt()]);
   if (!posRes.ok || !gttRes.ok) return;
-  const brokerPositions = posRes.value
+  const allBrokerPositions = posRes.value
     .filter((p) => p.quantity !== 0)
     .map((p) => ({ instrumentKey: p.instrument_token, quantity: p.quantity, averagePrice: p.average_price ?? 0 }));
   const liveGttIds = new Set(
@@ -504,70 +457,28 @@ async function reconcileLivePositions(): Promise<void> {
       .filter((g) => g.rules?.some((r) => !['COMPLETED', 'CANCELLED', 'FAILED', 'REJECTED'].includes((r.status ?? '').toUpperCase())))
       .map((g) => g.gtt_order_id),
   );
-  const diffs = reconcile(openUpstox, brokerPositions, liveGttIds);
-  // Ignore UNKNOWN_AT_ENGINE when the user manually holds an unrelated position in their Upstox account,
-  // unless an engine-tracked position disagrees or lost its bracket.
-  const critical = diffs.filter((d) => d.kind !== 'UNKNOWN_AT_ENGINE');
-  if (critical.length > 0) {
-    reconcileDivergence = true;
-    console.error('[reconcile] LIVE divergence detected:', critical.map((d) => `${d.kind}: ${d.detail}`).join(' | '));
-  } else {
-    reconcileDivergence = false;
+
+  for (const [engId, openList, prefix] of [
+    ['equity', eqOpen, 'NSE_EQ|'] as const,
+    ['fno', fnoOpen, 'NSE_FO|'] as const,
+  ]) {
+    if (openList.length === 0) {
+      reconcileDivergence[engId] = false;
+      continue;
+    }
+    const segBrokerPositions = allBrokerPositions.filter((p) => p.instrumentKey.startsWith(prefix));
+    const diffs = reconcile(openList, segBrokerPositions, liveGttIds);
+    // Ignore UNKNOWN_AT_ENGINE when the user manually holds an unrelated position in their Upstox account,
+    // unless an engine-tracked position disagrees or lost its bracket.
+    const critical = diffs.filter((d) => d.kind !== 'UNKNOWN_AT_ENGINE');
+    if (critical.length > 0) {
+      reconcileDivergence[engId] = true;
+      console.error(`[reconcile:${engId}] LIVE divergence detected:`, critical.map((d) => `${d.kind}: ${d.detail}`).join(' | '));
+    } else {
+      reconcileDivergence[engId] = false;
+    }
   }
 }
-
-function snapshot(): RiskSnapshot {
-  let worst = 0;
-  for (const p of trader.live(trader.activeBroker)) {
-    worst = Math.min(worst, trader.unrealised(p, ltpOf(p.instrumentKey)));
-  }
-  return {
-    startingCapitalPaise: capitalPaise(),
-    realisedPnlPaise: trader.realisedPnl,
-    unrealisedPnlPaise: unrealisedTotal(),
-    openPositions: trader.live(trader.activeBroker).length,
-    ordersToday: trader.ordersToday,
-    consecutiveLosses: trader.consecutiveLosses,
-    rejectsLast5Min: trader.rejectsLast5Min,
-    orderTimestamps: trader.orderTimestamps,
-    lastTickMs: state.lastTickMs,
-    marginUtilisationPct: marginUtilisationPct(),
-    // An ORPHANED position or broker reconciliation mismatch is a divergence.
-    divergenceDetected: trader.hasOrphan() || reconcileDivergence,
-    manualHalt: state.manualHalt,
-    worstOpenLossPaise: Math.abs(worst) as Paise,
-  };
-}
-
-/**
- * Limits for the broker in use. LIVE keeps the configured limits, except the
- * open-position cap, which follows the dashboard's "LIVE: max open positions"
- * — a second, hidden cap of 3 used to trip first (1 Dec). PAPER is
- * where the strategy ranking is built, so it may take many more positions and
- * is not stopped for the day by a losing streak or the daily-loss limit —
- * paper money; the records are what matter. Feed, divergence and maintenance
- * breakers apply to both.
- */
-function limitsNow(): typeof cfg.limits {
-  if (trader.activeBroker !== 'PAPER') {
-    return { ...cfg.limits, maxConcurrentPositions: state.auto.maxOpenPositions, qualityOffWindow: state.auto.offWindowQuality };
-  }
-  const open = state.auto.paperMaxOpenPositions;
-  return {
-    ...cfg.limits,
-    maxSpendPerTradePaise: UNBOUNDED_PAISE,
-    maxDeployedCapitalPaise: UNBOUNDED_PAISE,
-    maxConcurrentPositions: open,
-    maxConsecutiveLosses: 1_000,
-    dailyLossPct: 100,
-    perTradeLossPct: 100,
-    maxOrdersPerDay: Math.max(cfg.limits.maxOrdersPerDay, state.auto.paperMaxEntriesPerDay * 3),
-    maxOrdersPerMinute: Math.max(cfg.limits.maxOrdersPerMinute, 30),
-    allowAnyMarketHour: true,
-  };
-}
-
-const verdictNow = () => evaluate(snapshot(), limitsNow(), clock);
 
 // ─────────────────────────────── market feed ───────────────────────────────
 
@@ -579,15 +490,18 @@ const feed = new MarketFeed(async () => {
 
 function applyTick(t: Tick): void {
   const nowMs = clock.ms();
-  state.ticks++;
-  state.lastTickMs = nowMs;
+  shared.ticks++;
+  shared.lastTickMs = nowMs;
   feed.recordTick(nowMs);
   lastLtp.set(t.instrumentKey, t.ltp);
   lastTickByKey.set(t.instrumentKey, nowMs);
-  // Always: paper positions keep settling while the dashboard is in LIVE,
-  // and open positions record true tick-level MFE/MAE excursions.
-  paperBroker.onTick(t);
-  if (trader) trader.onTick(t.instrumentKey, rupeesToPaise(t.ltp));
+  // Fan ticks to BOTH engines simultaneously: paper positions keep settling
+  // while an engine is in LIVE (or running Shadow PAPER), and every open
+  // position records tick-level MFE/MAE excursions independently.
+  for (const eng of allEngines()) {
+    eng.paperBroker.onTick(t);
+    eng.trader.onTick(t.instrumentKey, rupeesToPaise(t.ltp));
+  }
 
   const stock = watchlist.get(t.instrumentKey);
   if (stock) {
@@ -612,7 +526,7 @@ function applyTick(t: Tick): void {
     if (arr.length > 120) arr.shift();
     intradayCandlesCache.set(t.instrumentKey, arr);
 
-    // Entries are decided by the 2-second live loop (liveCycle), not here.
+    // Entries are decided by the 2-second concurrent liveCycle, not here.
   }
 }
 
@@ -621,6 +535,7 @@ feed.on('tick', applyTick);
 /** Why the market-data WebSocket is not delivering, for the dashboard. Null while connected. */
 let feedIssue: string | null = null;
 feed.on('error', (e) => {
+  transport.onWsCloseOrError(e.message);
   if (/\b403\b/.test(e.message)) {
     // Upstox answers 403 with an empty body when the account's WebSocket slots
     // are taken; say so once instead of logging the same line every reconnect.
@@ -638,39 +553,46 @@ feed.on('error', (e) => {
 });
 /** Where prices are actually coming from right now. */
 const priceSource = (): 'WEBSOCKET' | 'REST_POLL' | 'NONE' =>
-  feed.isConnected ? 'WEBSOCKET'
-    : state.lastTickMs !== null && clock.ms() - state.lastTickMs < 10_000 ? 'REST_POLL' : 'NONE';
+  !transport.isForcedHttp && feed.isConnected ? 'WEBSOCKET'
+    : shared.lastTickMs !== null && clock.ms() - shared.lastTickMs < 10_000 ? 'REST_POLL' : 'NONE';
 feed.on('open', () => {
   feedIssue = null;
+  transport.onWsOpen();
   const keys = [...new Set([
-    MARKET_KEY, ...watchlist.keys(), ...fnoDesk.feedKeys(), ...trader.live().map((p) => p.instrumentKey),
-    ...(state.focus ? [state.focus.instrumentKey] : []),
-    ...(state.singleTarget ? [state.singleTarget.instrumentKey] : []),
+    MARKET_KEY, ...watchlist.keys(), ...fnoDesk.feedKeys(), ...allLivePositions().map((p) => p.instrumentKey),
+    ...(shared.focus ? [shared.focus.instrumentKey] : []),
+    ...(shared.singleTarget ? [shared.singleTarget.instrumentKey] : []),
   ])];
   const { accepted, rejected } = feed.subscribe(keys, 'full');
   console.log(`[feed] connected — subscribed ${accepted.length} instruments, rejected ${rejected.length}`);
 });
 let lastFeedCloseLog = 0;
 feed.on('close', (c, r) => {
+  transport.onWsCloseOrError(`close ${c} ${r}`);
   const now = clock.ms();
   if (feedIssue && now - lastFeedCloseLog < 30_000) return;
   lastFeedCloseLog = now;
   console.warn(`[feed] closed ${c} ${r}`);
 });
 
-// The second (and last) WebSocket the standard tier allows. Live only.
+// The second (and last) WebSocket the standard tier allows. Shared across Equity & F&O LIVE brokers.
 const portfolioFeed = new PortfolioFeed(async () => {
   const r = await client.portfolioFeedUrl();
   if (!r.ok) throw new Error(r.error.message);
   return r.value;
 }, clock);
-portfolioFeed.on('order', () => void upstoxBroker?.sync());
-portfolioFeed.on('gtt', () => void upstoxBroker?.sync());
+const syncAllUpstoxBrokers = (): void => {
+  for (const eng of allEngines()) void eng.upstoxBroker?.sync();
+};
+portfolioFeed.on('order', syncAllUpstoxBrokers);
+portfolioFeed.on('gtt', syncAllUpstoxBrokers);
+portfolioFeed.on('position', syncAllUpstoxBrokers);
 portfolioFeed.on('error', (e: Error) => console.error('[portfolio feed]', e.message));
 let portfolioFeedStarted = false;
 
 async function startPortfolioFeed(): Promise<void> {
-  if (portfolioFeedStarted || upstoxBroker === null || tokens.trading() === null) return;
+  const hasUpstox = allEngines().some((e) => e.upstoxBroker !== null);
+  if (portfolioFeedStarted || !hasUpstox || tokens.trading() === null) return;
   portfolioFeedStarted = true;
   try {
     await portfolioFeed.connect();
@@ -687,28 +609,28 @@ async function primePrice(instrumentKey: string): Promise<number | null> {
   const q = Object.values(r.value).find((x) => x.instrument_token === instrumentKey) ?? Object.values(r.value)[0];
   if (!q || !(q.last_price > 0)) return null;
   lastLtp.set(instrumentKey, q.last_price);
-  paperBroker.onTick({ instrumentKey, ltp: q.last_price, ts: clock.ms() });
+  const tick: Tick = { instrumentKey, ltp: q.last_price, ts: clock.ms() };
+  for (const eng of allEngines()) eng.paperBroker.onTick(tick);
   return q.last_price;
 }
 
-/** When each symbol (an F&O position's underlying) last had a position close. */
-const lastExitAt = new Map<string, number>();
-const exitKey = (broker: BrokerId | undefined, symbol: string): string => `${broker ?? 'PAPER'}|${symbol}`;
-const noteExit = (p: ManagedPosition): void => {
-  const key = exitKey(p.broker, p.underlyingSymbol ?? p.symbol);
-  if (p.closedAt !== null) lastExitAt.set(key, Math.max(lastExitAt.get(key) ?? 0, p.closedAt));
+const noteExit = (engine: EngineUnit, p: ManagedPosition): void => {
+  if (p.closedAt !== null) {
+    engine.recordExitTime(p.broker, p.underlyingSymbol ?? p.symbol, p.closedAt);
+  }
 };
 
-function onPositionClosed(p: ManagedPosition): void {
-  noteExit(p);
+function onPositionClosed(engineId: EngineId, p: ManagedPosition): void {
+  const eng = engineFor(engineId);
+  noteExit(eng, p);
   // The strategy's record must include this trade before its next entry is judged.
   // Filed under the broker that held it, not the dashboard's mode at exit: a
-  // paper position closed while LIVE is armed is still a paper trade.
+  // paper (or shadow paper) position closed while LIVE is armed is still a paper trade.
   const closedMode = p.broker === 'UPSTOX' ? 'LIVE' : 'PAPER';
   void memory.record(p, closedMode).then((analysis) => {
     if (analysis) {
       console.log(
-        `[trade-analysis] ${p.symbol} ${p.strategyId ?? 'manual'} (${closedMode}) ${analysis.verdict} [${analysis.findings.join(',')}] — ${analysis.diagnosis}`,
+        `[trade-analysis:${engineId}] ${p.symbol} ${p.strategyId ?? 'manual'} (${closedMode}) ${analysis.verdict} [${analysis.findings.join(',')}] — ${analysis.diagnosis}`,
       );
     }
     return refreshStrategyRecords();
@@ -716,9 +638,10 @@ function onPositionClosed(p: ManagedPosition): void {
   void audit(sql, {
     kind: 'POSITION_CLOSED',
     actor: 'engine',
-    mode: currentMode(),
+    mode: closedMode,
     positionId: p.id,
     payload: {
+      engine: engineId,
       symbol: p.contract?.tradingSymbol ?? p.symbol,
       segment: p.segment,
       reason: p.exitReason,
@@ -726,29 +649,28 @@ function onPositionClosed(p: ManagedPosition): void {
       pnl: p.realisedPnl !== null ? paiseToRupees(p.realisedPnl) : null,
     },
   });
-  // Option contracts are subscribed per trade; release the instrument budget.
-  if (p.segment === 'FO' && !fnoDesk.feedKeys().includes(p.instrumentKey)) {
+  // Option contracts are subscribed per trade; release the instrument budget only if NO broker holds it.
+  if (p.segment === 'FO' && !fnoDesk.feedKeys().includes(p.instrumentKey) && !fno.trader.holdsAny(p.instrumentKey)) {
     feed.unsubscribe([p.instrumentKey]);
   }
 }
 
 // ─────────────────────────────── equity path ───────────────────────────────
 
-async function recordSignal(signal: Signal, ai: AiDecision): Promise<void> {
-  state.signalsCount++;
-  recentSignals.unshift({
+async function recordSignal(engine: EngineUnit, signal: Signal, ai: AiDecision, mode: Mode): Promise<void> {
+  engine.recordRecentSignal({
     id: signal.id, instrumentKey: signal.instrumentKey, symbol: signal.symbol,
     style: signal.style === 'SWING' ? 'SWING' : 'INTRADAY', side: signal.side,
     entry: signal.entry, stopLoss: signal.stopLoss, target: signal.target,
     confidence: signal.confidence, reasons: signal.reasons, ai, generatedAt: signal.generatedAt,
   });
-  if (recentSignals.length > 50) recentSignals.pop();
   await audit(sql, {
     kind: 'SIGNAL_GENERATED',
     actor: 'engine',
-    mode: currentMode(),
+    mode,
     signalId: signal.id,
     payload: {
+      engine: engine.id,
       symbol: signal.symbol, style: signal.style, side: signal.side,
       entry: paiseToRupees(signal.entry), stopLoss: paiseToRupees(signal.stopLoss),
       target: paiseToRupees(signal.target), aiVerdict: ai.verdict, aiConfidence: ai.confidence,
@@ -762,28 +684,37 @@ interface EntryMeta {
   readonly strategyVersion?: string | undefined;
   readonly quality: number;
   readonly paperSkipped?: readonly string[] | undefined;
+  readonly aiMeta?: ManagedPosition['aiMeta'];
 }
 type EntryResult = { ok: true; detail?: string } | { ok: false; reason: string };
 
 /**
  * Cash-segment entry for a confirmed setup: sizing, the AI size multiplier,
- * a last breaker check, then the Trader. Intraday uses product I, swing D.
+ * a last breaker check, then the Equity EngineUnit's Trader. Intraday uses product I, swing D.
  */
-async function enterEquity(signal: Signal, product: Product, ai: AiDecision, meta: EntryMeta): Promise<EntryResult> {
+async function enterEquity(
+  engine: EngineUnit,
+  broker: BrokerId,
+  signal: Signal,
+  product: Product,
+  sizeMultiplier: number,
+  meta: EntryMeta,
+): Promise<EntryResult> {
   const key = signal.instrumentKey;
+  const auto = engine.auto;
   // Last line behind decide(): a delivery SELL would sell demat holdings, and
   // the direction filter is the user's, whatever path reached here.
   if (signal.side === 'SELL' && product === 'D') return { ok: false, reason: 'swing SELL refused — it would sell delivery holdings' };
-  if (!sideAllowed(signal.side, state.auto.tradeSide)) return { ok: false, reason: `direction filter is ${state.auto.tradeSide} — ${signal.side} refused` };
-  if (trader.holds(key)) return { ok: false, reason: 'already holding' };
-  if (!verdictNow().allowEntries) return { ok: false, reason: 'circuit breaker tripped' };
+  if (!sideAllowed(signal.side, auto.tradeSide)) return { ok: false, reason: `direction filter is ${auto.tradeSide} — ${signal.side} refused` };
+  if (engine.trader.holds(key, broker)) return { ok: false, reason: 'already holding' };
+  if (!engine.verdict(sharedRiskInputs(engine), broker).allowEntries) return { ok: false, reason: 'circuit breaker tripped' };
 
   // Retest entry: rest the order back toward the breakout trigger instead of buying the candle top.
   const tfMin = getStrategy(meta.strategyId)?.timeframe === '15m' ? 15 : 5;
-  const retest = product === 'I' && signal.style === 'INTRADAY' && state.auto.retestEntry && signal.atr > 0;
+  const retest = product === 'I' && signal.style === 'INTRADAY' && auto.retestEntry && signal.atr > 0;
   if (retest) {
     const dir = signal.side === 'BUY' ? 1 : -1;
-    const pullbackLevel = Math.round(signal.entry - dir * state.auto.retestAtr * signal.atr * 100);
+    const pullbackLevel = Math.round(signal.entry - dir * auto.retestAtr * signal.atr * 100);
     const trigRs = signal.indicators?.['triggerPrice'];
     let level = pullbackLevel as Paise;
     if (trigRs !== undefined && trigRs > 0) {
@@ -795,36 +726,36 @@ async function enterEquity(signal: Signal, product: Product, ai: AiDecision, met
     }
     if ((level - signal.stopLoss) * dir <= 0) return { ok: false, reason: 'retest level is beyond the stop' };
     const stopPct = (Math.abs(level - signal.stopLoss) / level) * 100;
-    if (state.auto.minStopPct > 0 && stopPct < state.auto.minStopPct) {
-      return { ok: false, reason: `stop ${stopPct.toFixed(2)}% from the retest level (min ${state.auto.minStopPct}%)` };
+    if (auto.minStopPct > 0 && stopPct < auto.minStopPct) {
+      return { ok: false, reason: `stop ${stopPct.toFixed(2)}% from the retest level (min ${auto.minStopPct}%)` };
     }
     signal = { ...signal, entry: level };
   }
 
-  const deployed = trader.deployed();
+  const deployed = engine.trader.deployed(broker);
   const dailyBars = dailyCandlesCache.get(key) ?? [];
   const adv20 = dailyBars.length > 0
     ? Math.round(dailyBars.slice(-20).reduce((s, c) => s + c.volume, 0) / Math.min(20, dailyBars.length))
     : 0;
   const sized = sizePosition({
-    mode: state.sizingMode,
+    mode: engine.sizing.mode,
     entry: signal.entry,
     stopLoss: signal.stopLoss,
-    fixedQty: state.fixedQty,
-    budget: rupeesToPaise(state.budget),
-    riskPct: state.riskPct,
-    capital: capitalPaise(),
-    availableMargin: exposureRoomPaise(product),
+    fixedQty: engine.sizing.fixedQty,
+    budget: rupeesToPaise(engine.sizing.budget),
+    riskPct: engine.sizing.riskPct,
+    capital: engine.capitalPaise(account.capitalPaise, broker),
+    availableMargin: engine.exposureRoomPaise(product, account.capitalPaise, broker),
     lotSize: 1,
     avgDailyVolume: adv20 > 0 ? adv20 : Math.max(watchlist.get(key)?.volume ?? 0, 50_000),
     deployedCapital: deployed,
-  }, limitsNow());
+  }, engine.limitsNow(broker));
   if (!sized.ok) return { ok: false, reason: `sizing: ${sized.reason} — ${sized.detail}` };
 
   // CAUTION shrinks the size; it must never round a rejection up to one share.
-  let qty = Math.floor(sized.result.quantity * ai.sizeMultiplier);
+  let qty = Math.floor(sized.result.quantity * sizeMultiplier);
   if (qty < 1) return { ok: false, reason: 'AI caution reduced size below one share' };
-  const funded = await fitToFunds({
+  const funded = await fitToFunds(broker, {
     instrumentKey: key, quantity: qty, lotSize: 1, side: signal.side, product, price: paiseToRupees(signal.entry),
   });
   if (!funded.ok) return { ok: false, reason: funded.reason };
@@ -845,36 +776,36 @@ async function enterEquity(signal: Signal, product: Product, ai: AiDecision, met
   const costAtTarget = roundTrip(targetRs);
   const costAtStop = roundTrip(stopRs);
   const riskRupees = Math.abs(entryRs - stopRs) * qty;
-  if (state.auto.maxCostPctOfRisk > 0 && riskRupees > 0) {
+  if (auto.maxCostPctOfRisk > 0 && riskRupees > 0) {
     const costPct = (costAtStop / riskRupees) * 100;
-    if (costPct > state.auto.maxCostPctOfRisk) {
+    if (costPct > auto.maxCostPctOfRisk) {
       return {
         ok: false,
-        reason: `charges ₹${costAtStop.toFixed(2)} are ${costPct.toFixed(1)}% of 1R risk ₹${riskRupees.toFixed(2)} (max ${state.auto.maxCostPctOfRisk}%) — stop too tight`,
+        reason: `charges ₹${costAtStop.toFixed(2)} are ${costPct.toFixed(1)}% of 1R risk ₹${riskRupees.toFixed(2)} (max ${auto.maxCostPctOfRisk}%) — stop too tight`,
       };
     }
   }
   const netReward = Math.abs(targetRs - entryRs) * qty - costAtTarget;
   const netRisk = riskRupees + costAtStop;
   const netRR = netRisk > 0 ? netReward / netRisk : 0;
-  if (netRR < state.auto.minNetRewardRisk) {
-    return { ok: false, reason: `R:R after ₹${costAtTarget.toFixed(2)} round-trip charges is ${netRR.toFixed(2)} (min ${state.auto.minNetRewardRisk}) — charges eat the edge at ${qty} shares` };
+  if (netRR < auto.minNetRewardRisk) {
+    return { ok: false, reason: `R:R after ₹${costAtTarget.toFixed(2)} round-trip charges is ${netRR.toFixed(2)} (min ${auto.minNetRewardRisk}) — charges eat the edge at ${qty} shares` };
   }
 
   if (lastLtp.get(key) === undefined) await primePrice(key);
   const estSlippageRs = entryRs * qty * 0.001; // 5 bps entry + 5 bps exit
   const costR = riskRupees > 0 ? (costAtStop + estSlippageRs) / riskRupees : 0.2;
-  const stagedTrail = signal.style === 'INTRADAY' && state.auto.stagedTrail && signal.atr > 0
+  const stagedTrail = signal.style === 'INTRADAY' && auto.stagedTrail && signal.atr > 0
     ? {
-        breakevenR: 1.0,
-        breakevenLockR: Math.round(Math.max(0.4, costR + 0.1) * 100) / 100,
-        trailLockAtR: 1.4,
-        trailLockMinR: Math.round(Math.max(0.75, costR + 0.5) * 100) / 100,
-        trailFromR: 1.4,
-        trailGapPaise: rupeesToPaise(signal.atr * 0.85),
+        breakevenR: 1.25,
+        breakevenLockR: Math.round(Math.max(0.35, costR + 0.12) * 100) / 100,
+        trailLockAtR: 1.55,
+        trailLockMinR: Math.round(Math.max(0.95, costR + 0.65) * 100) / 100,
+        trailFromR: 1.55,
+        trailGapPaise: rupeesToPaise(signal.atr * 1.15),
       }
     : null;
-  const r = await trader.open({
+  const r = await engine.trader.open({
     segment: 'EQ',
     style: signal.style,
     signalId: signal.id,
@@ -887,24 +818,25 @@ async function enterEquity(signal: Signal, product: Product, ai: AiDecision, met
     stopLoss: signal.stopLoss,
     target: signal.target,
     // Keep native exchange GTT trailing optional; stagedTrail runs the cost-buffered breakeven, profit lock and 0.85 ATR trail in manage().
-    trailingGap: state.auto.trailStop ? (Math.abs(signal.entry - signal.stopLoss) as Paise) : null,
+    trailingGap: auto.trailStop ? (Math.abs(signal.entry - signal.stopLoss) as Paise) : null,
     stagedTrail,
     costPaise: (signal.entry * qty) as Paise,
     timeStopMin: null,
-    stall: signal.style === 'INTRADAY' && state.auto.stallExit
-      ? { afterMin: state.auto.stallBars * tfMin, minMfeR: state.auto.stallMinR }
+    stall: signal.style === 'INTRADAY' && auto.stallExit
+      ? { afterMin: auto.stallBars * tfMin, minMfeR: auto.stallMinR }
       : null,
     ...(retest ? {
       entryTrigger: signal.side === 'BUY' ? 'BELOW' as const : 'ABOVE' as const,
-      entryExpiresAt: clock.ms() + state.auto.retestBars * tfMin * 60_000,
+      entryExpiresAt: clock.ms() + auto.retestBars * tfMin * 60_000,
     } : {}),
     strategyId: meta.strategyId,
     ...(meta.strategyVersion ? { strategyVersion: meta.strategyVersion } : {}),
     quality: meta.quality,
     ...(meta.paperSkipped?.length ? { paperSkipped: meta.paperSkipped } : {}),
-  });
+    ...(meta.aiMeta ? { aiMeta: meta.aiMeta } : {}),
+  }, { broker });
   return r.ok
-    ? { ok: true, detail: `${qty} × ₹${entryRs.toFixed(2)}${retest ? ` (retest order, ${state.auto.retestBars} bars)` : ''} · net R:R ${netRR.toFixed(2)} after ~₹${costAtTarget.toFixed(2)} charges${stagedTrail ? ' · staged trail' : state.auto.trailStop ? ' · trailing stop' : ''}` }
+    ? { ok: true, detail: `${qty} × ₹${entryRs.toFixed(2)}${retest ? ` (retest order, ${auto.retestBars} bars)` : ''} · net R:R ${netRR.toFixed(2)} after ~₹${costAtTarget.toFixed(2)} charges${stagedTrail ? ' · staged trail' : auto.trailStop ? ' · trailing stop' : ''}` }
     : { ok: false, reason: r.reason };
 }
 
@@ -912,8 +844,15 @@ async function enterEquity(signal: Signal, product: Product, ai: AiDecision, met
 
 type FnoSizing = { ok: true; lots: number; qty: number; cost: Paise } | { ok: false; reason: string };
 
-async function sizeFno(plan: FnoPlan, volume: number, aiMultiplier: number): Promise<FnoSizing> {
+async function sizeFno(
+  engine: EngineUnit,
+  broker: BrokerId,
+  plan: FnoPlan,
+  volume: number,
+  aiMultiplier: number,
+): Promise<FnoSizing> {
   const c = plan.contract;
+  const maxLots = engine.fnoConfig.maxLots;
   let costPerUnit = plan.entry;
   if (c.instrumentType === 'FUT') {
     // A futures lot locks up exchange margin, not notional. Without the real
@@ -928,27 +867,29 @@ async function sizeFno(plan: FnoPlan, volume: number, aiMultiplier: number): Pro
     costPerUnit = rupeesToPaise(m.value.finalMargin / c.lotSize);
   }
 
-  const deployed = trader.deployed();
+  const deployed = engine.trader.deployed(broker);
+  const cap = engine.capitalPaise(account.capitalPaise, broker);
+  const limits = engine.limitsNow(broker);
   const baseInput = {
-    mode: state.sizingMode,
+    mode: engine.sizing.mode,
     entry: plan.entry,
     stopLoss: plan.stopLoss,
     // FIXED_QTY on F&O means "the maximum lots", never raw units.
-    fixedQty: cfg.TF_FNO_MAX_LOTS * c.lotSize,
-    budget: rupeesToPaise(state.budget),
-    riskPct: state.riskPct,
-    capital: capitalPaise(),
-    availableMargin: trader.activeBroker === 'PAPER' ? UNBOUNDED_PAISE : (rupeesToPaise(cfg.TF_MAX_DEPLOYED_CAPITAL) - deployed) as Paise,
+    fixedQty: maxLots * c.lotSize,
+    budget: rupeesToPaise(engine.sizing.budget),
+    riskPct: engine.sizing.riskPct,
+    capital: cap,
+    availableMargin: broker === 'PAPER' ? UNBOUNDED_PAISE : Math.max(0, rupeesToPaise(engine.limits.maxDeployed) - deployed) as Paise,
     lotSize: c.lotSize,
     avgDailyVolume: volume > 0 ? volume : Number.MAX_SAFE_INTEGER,
     deployedCapital: deployed,
     costPerUnit,
-    maxQuantity: Math.min(c.freezeQuantity, cfg.TF_FNO_MAX_LOTS * c.lotSize),
+    maxQuantity: Math.min(c.freezeQuantity, maxLots * c.lotSize),
   };
-  let sized = sizePosition(baseInput, limitsNow());
+  let sized = sizePosition(baseInput, limits);
   // PAPER builds the F&O ranking even when 1 lot's stop exceeds 1% of paperCapital.
-  if (!sized.ok && sized.reason === 'QTY_BELOW_ONE' && trader.activeBroker === 'PAPER' && c.lotSize * costPerUnit <= capitalPaise()) {
-    sized = sizePosition({ ...baseInput, mode: 'FIXED_QTY', fixedQty: c.lotSize }, limitsNow());
+  if (!sized.ok && sized.reason === 'QTY_BELOW_ONE' && broker === 'PAPER' && c.lotSize * costPerUnit <= cap) {
+    sized = sizePosition({ ...baseInput, mode: 'FIXED_QTY', fixedQty: c.lotSize }, limits);
   }
   if (!sized.ok) return { ok: false, reason: `${sized.reason}: ${sized.detail}` };
 
@@ -957,10 +898,18 @@ async function sizeFno(plan: FnoPlan, volume: number, aiMultiplier: number): Pro
   return { ok: true, lots, qty: lots * c.lotSize, cost: (costPerUnit * lots * c.lotSize) as Paise };
 }
 
-/** Derivatives entry: the underlying's setup becomes an option (or futures) plan. */
-async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: EntryMeta): Promise<EntryResult> {
-  if (currentMode() === 'LIVE' && !state.fnoEnabled) return { ok: false, reason: 'F&O desk disabled' };
-  if (trader.live(trader.activeBroker).some((p) => p.underlyingSymbol === symbol)) return { ok: false, reason: `already positioned in ${symbol}` };
+/** Derivatives entry: the underlying's setup becomes an option (or futures) plan on the F&O EngineUnit. */
+async function enterFno(
+  engine: EngineUnit,
+  broker: BrokerId,
+  symbol: string,
+  signal: Signal,
+  sizeMultiplier: number,
+  meta: EntryMeta,
+): Promise<EntryResult> {
+  const isLiveOrder = broker === 'UPSTOX';
+  if (isLiveOrder && !engine.fnoConfig.deskEnabled) return { ok: false, reason: 'F&O desk disabled' };
+  if (engine.trader.live(broker).some((p) => p.underlyingSymbol === symbol)) return { ok: false, reason: `already positioned in ${symbol}` };
 
   const planned = await fnoDesk.plan(symbol, signal);
   if (!planned.ok) {
@@ -970,16 +919,16 @@ async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: En
   }
   let { plan } = planned;
   // Enforce option plan's own post-flag confidence floor in LIVE mode (so WALL_BEFORE_TARGET / CHAIN_BIAS penalties matter).
-  if (currentMode() === 'LIVE' && plan.confidence < Math.min(state.auto.minQuality, 60)) {
+  if (isLiveOrder && plan.confidence < Math.min(engine.auto.minQuality, 60)) {
     const reason = `option plan confidence ${plan.confidence} too low after flags (${plan.flags.join(', ') || 'none'})`;
     fnoDesk.record(fnoDesk.view(symbol, signal, plan, 'REJECTED', reason));
     return { ok: false, reason };
   }
   // The filter is on the view: a put is a bearish (SELL) view even though the order buys.
   // Aggressive PAPER collects both CE (BUY) and PE (SELL) option trades for the F&O ranking.
-  const allowPaperPut = currentMode() !== 'LIVE' && state.auto.paperAggressive;
-  if (!allowPaperPut && !sideAllowed(signal.side, state.auto.tradeSide)) {
-    const reason = `direction filter is ${state.auto.tradeSide} — ${signal.side === 'BUY' ? 'bullish' : 'bearish'} setup refused`;
+  const allowPaperPut = !isLiveOrder && engine.auto.paperAggressive;
+  if (!allowPaperPut && !sideAllowed(signal.side, engine.auto.tradeSide)) {
+    const reason = `direction filter is ${engine.auto.tradeSide} — ${signal.side === 'BUY' ? 'bullish' : 'bearish'} setup refused`;
     fnoDesk.record(fnoDesk.view(symbol, signal, plan, 'REJECTED', reason));
     return { ok: false, reason };
   }
@@ -988,10 +937,10 @@ async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: En
   feed.subscribe([c.instrumentKey], 'full');
   const primed = await primePrice(c.instrumentKey);
   if (primed === null) {
-    if (trader.activeBroker === 'PAPER') {
+    if (!isLiveOrder) {
       const chainPx = paiseToRupees(plan.entry);
       lastLtp.set(c.instrumentKey, chainPx);
-      paperBroker.onTick({ instrumentKey: c.instrumentKey, ltp: chainPx, ts: clock.ms() });
+      engine.paperBroker.onTick({ instrumentKey: c.instrumentKey, ltp: chainPx, ts: clock.ms() });
     } else {
       const reason = `no live quote for ${c.tradingSymbol}`;
       fnoDesk.record(fnoDesk.view(symbol, signal, plan, 'REJECTED', reason));
@@ -1002,7 +951,7 @@ async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: En
     plan = reanchorOptionPlan(plan, primed);
   }
 
-  const sized = await sizeFno(plan, planned.volume, ai.sizeMultiplier);
+  const sized = await sizeFno(engine, broker, plan, planned.volume, sizeMultiplier);
   if (!sized.ok) {
     fnoDesk.record(fnoDesk.view(symbol, signal, plan, 'REJECTED', sized.reason));
     return { ok: false, reason: sized.reason };
@@ -1013,9 +962,9 @@ async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: En
     view.rejectReason = reason;
     return { ok: false, reason };
   };
-  if (!verdictNow().allowEntries) return fail('breaker tripped while planning');
+  if (!engine.verdict(sharedRiskInputs(engine), broker).allowEntries) return fail('breaker tripped while planning');
 
-  const funded = await fitToFunds({
+  const funded = await fitToFunds(broker, {
     instrumentKey: c.instrumentKey, quantity: sized.qty, lotSize: c.lotSize, side: plan.side, product: 'I', price: paiseToRupees(plan.entry),
   });
   if (!funded.ok) return fail(funded.reason);
@@ -1044,11 +993,36 @@ async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: En
   const fnoRiskRs = Math.abs(entryRs - stopRs) * funded.quantity;
   const fnoRewardRs = Math.abs(targetRs - entryRs) * funded.quantity;
   const fnoNetRR = (fnoRewardRs - fnoCostAtTarget) / Math.max(1, fnoRiskRs + fnoCostAtStop);
-  if (currentMode() === 'LIVE' && fnoNetRR < state.auto.minNetRewardRisk) {
-    return fail(`F&O net R:R after ₹${fnoCostAtTarget.toFixed(2)} charges is ${fnoNetRR.toFixed(2)} (min ${state.auto.minNetRewardRisk})`);
+  if (isLiveOrder && fnoNetRR < engine.auto.minNetRewardRisk) {
+    return fail(`F&O net R:R after ₹${fnoCostAtTarget.toFixed(2)} charges is ${fnoNetRR.toFixed(2)} (min ${engine.auto.minNetRewardRisk})`);
   }
 
-  const r = await trader.open({
+  const fnoTfMin = getStrategy(meta.strategyId)?.timeframe === '15m' ? 15 : 5;
+  const fnoDte = c.expiry ? daysToExpiry(c.expiry, istDateKey(clock.now())) : 7;
+  const baseTimeStop = engine.fnoConfig.timeStopMin;
+  // Scale option time-stop by strategy bar duration and DTE: 15m strategies and >=10 DTE monthly
+  // stock options need >= 4–5 bars of runway (60–75m) rather than a 2-bar (30m) midday guillotine,
+  // while <5 DTE weekly index options keep a tight 30–45m theta guard.
+  const effectiveTimeStopMin = c.instrumentType !== 'FUT' && baseTimeStop > 0
+    ? Math.max(
+        baseTimeStop,
+        fnoDte >= 10 ? fnoTfMin * 5 : fnoDte >= 5 ? fnoTfMin * 4 : fnoTfMin * 3,
+      )
+    : null;
+  const optRiskPaise = Math.abs(plan.entry - plan.stopLoss);
+  const fnoCostR = fnoRiskRs > 0 ? fnoCostAtStop / fnoRiskRs : 0.15;
+  const fnoStagedTrail = engine.auto.stagedTrail && optRiskPaise > 0
+    ? {
+        breakevenR: 1.3,
+        breakevenLockR: Math.round(Math.max(0.35, fnoCostR + 0.12) * 100) / 100,
+        trailLockAtR: 1.6,
+        trailLockMinR: Math.round(Math.max(0.95, fnoCostR + 0.65) * 100) / 100,
+        trailFromR: 1.6,
+        trailGapPaise: Math.round(optRiskPaise * 0.65) as Paise,
+      }
+    : null;
+
+  const r = await engine.trader.open({
     segment: 'FO',
     style: 'INTRADAY',
     signalId: signal.id,
@@ -1061,8 +1035,12 @@ async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: En
     stopLoss: plan.stopLoss,
     target: plan.target,
     trailingGap: plan.trailingGap,
+    stagedTrail: fnoStagedTrail,
     costPaise: Math.round((sized.cost * funded.quantity) / sized.qty) as Paise,
-    timeStopMin: c.instrumentType !== 'FUT' && cfg.TF_FNO_TIME_STOP_MIN > 0 ? cfg.TF_FNO_TIME_STOP_MIN : null,
+    timeStopMin: effectiveTimeStopMin,
+    stall: engine.auto.stallExit
+      ? { afterMin: engine.auto.stallBars * fnoTfMin, minMfeR: engine.auto.stallMinR }
+      : null,
     contract: {
       tradingSymbol: c.tradingSymbol, instrumentType: c.instrumentType, strike: c.strike,
       expiry: c.expiry, lotSize: c.lotSize, lots,
@@ -1071,10 +1049,12 @@ async function enterFno(symbol: string, signal: Signal, ai: AiDecision, meta: En
     strategyId: meta.strategyId,
     ...(meta.strategyVersion ? { strategyVersion: meta.strategyVersion } : {}),
     quality: meta.quality,
-  });
+    ...(meta.paperSkipped?.length ? { paperSkipped: meta.paperSkipped } : {}),
+    ...(meta.aiMeta ? { aiMeta: meta.aiMeta } : {}),
+  }, { broker });
   if (!r.ok) return fail(r.reason);
   view.status = 'PLACED';
-  return { ok: true };
+  return { ok: true, detail: `${lots} lot(s) ${c.tradingSymbol} @ ₹${entryRs.toFixed(2)} · net R:R ${fnoNetRR.toFixed(2)}` };
 }
 
 /** On-demand setup for the dashboard. Never places an order. */
@@ -1090,7 +1070,7 @@ async function analyzeFno(symbol: string): Promise<{ analytics: unknown; plan: F
   const signal = stockScanner.toSignal(scored, 'INTRADAY');
   const planned = await fnoDesk.plan(symbol, signal);
   if (!planned.ok) return { analytics: s.analytics, plan: null, rejected: planned.reasons };
-  const sized = await sizeFno(planned.plan, planned.volume, 1);
+  const sized = await sizeFno(fno, fno.trader.activeBroker, planned.plan, planned.volume, 1);
   const view = fnoDesk.view(symbol, signal, planned.plan, 'ANALYSIS', sized.ok ? null : sized.reason, sized.ok ? sized.lots : 0);
   fnoDesk.record(view);
   return { analytics: s.analytics, plan: view, rejected: sized.ok ? [] : [sized.reason] };
@@ -1108,7 +1088,7 @@ const MARKET_KEY = 'NSE_INDEX|Nifty 50';
 
 /** Call/put OI walls + intraday 15m deltas from the loaded chain of the F&O underlying `key` signals for. */
 function optionWallsFor(key: string): OptionWalls | null {
-  if (!state.fnoEnabled && currentMode() === 'LIVE') return null;
+  if (fno && !fno.fnoConfig.deskEnabled && fno.isLive()) return null;
   for (const d of fnoDesk.states.values()) {
     if (d.signalKey !== key) continue;
     const walls = fnoDesk.optionWalls(d.symbol);
@@ -1126,7 +1106,13 @@ const candleSource = {
   options: optionWallsFor,
   market: (): Candle[] => candleSource.intraday(MARKET_KEY),
 };
-const analyzer = new LiveAnalyzer(clock, candleSource);
+const equityAnalyzer = new LiveAnalyzer(clock, candleSource);
+const fnoAnalyzer = new LiveAnalyzer(clock, candleSource);
+const shadowAnalyzers: Record<EngineId, LiveAnalyzer> = {
+  equity: new LiveAnalyzer(clock, candleSource),
+  fno: new LiveAnalyzer(clock, candleSource),
+};
+const analyzerFor = (id: EngineId): LiveAnalyzer => (id === 'fno' ? fnoAnalyzer : equityAnalyzer);
 
 /**
  * What every view ranks on: prior sessions for warmup, today's closed bars and
@@ -1188,50 +1174,38 @@ const lab = new ResearchLab({
   },
 });
 
-interface AutoLogEntry {
-  readonly at: number;
-  readonly symbol: string;
-  readonly style: string;
-  readonly side: Side;
-  readonly route: string;
-  readonly quality: number;
-  readonly strategyId: string;
-  readonly outcome: 'PLACED' | 'REJECTED' | 'AI_BLOCKED';
-  readonly detail: string;
-}
-const autoLog: AutoLogEntry[] = [];
-const cooldown = new Map<string, number>();
-let acting = false;
-
-/** What the loop analyses: the watchlist, the F&O underlyings, and the focus stock. */
-function targets(): Target[] {
-  const fnoActive = state.fnoEnabled || currentMode() !== 'LIVE';
+/** Equity engine targets: cash watchlist, focus stock, and singleTarget (never routed to F&O). */
+function equityTargets(): Target[] {
   const map = new Map<string, Target>();
   for (const w of watchlist.values()) {
-    const desk = fnoActive ? fnoDesk.states.get(w.symbol) : undefined;
     map.set(w.instrumentKey, {
       instrumentKey: w.instrumentKey, symbol: w.symbol, cashTradeable: true,
-      fnoUnderlying: desk?.signalKey === w.instrumentKey, sector: sectorOf(w.symbol),
+      fnoUnderlying: false, sector: sectorOf(w.symbol),
     });
   }
-  if (fnoActive) {
-    for (const d of fnoDesk.states.values()) {
-      if (!d.signalKey || map.has(d.signalKey)) continue;
-      map.set(d.signalKey, {
-        instrumentKey: d.signalKey, symbol: d.symbol,
-        cashTradeable: d.signalKey.startsWith('NSE_EQ|'), fnoUnderlying: true, sector: sectorOf(d.symbol),
-      });
-    }
-  }
-  if (state.focus && !map.has(state.focus.instrumentKey)) {
-    map.set(state.focus.instrumentKey, {
-      ...state.focus, cashTradeable: state.focus.instrumentKey.startsWith('NSE_EQ|'), fnoUnderlying: false, sector: sectorOf(state.focus.symbol),
+  if (shared.focus && !map.has(shared.focus.instrumentKey)) {
+    map.set(shared.focus.instrumentKey, {
+      ...shared.focus, cashTradeable: shared.focus.instrumentKey.startsWith('NSE_EQ|'), fnoUnderlying: false, sector: sectorOf(shared.focus.symbol),
     });
   }
-  const single = state.auto.targetMode === 'SINGLE_STOCK' ? state.singleTarget : null;
+  const single = equity.auto.targetMode === 'SINGLE_STOCK' ? shared.singleTarget : null;
   if (single && !map.has(single.instrumentKey)) {
     map.set(single.instrumentKey, {
       ...single, cashTradeable: single.instrumentKey.startsWith('NSE_EQ|'), fnoUnderlying: false, sector: sectorOf(single.symbol),
+    });
+  }
+  return [...map.values()];
+}
+
+/** F&O engine targets: configured F&O underlyings on fnoDesk (never routed to cash equity). */
+function fnoTargets(): Target[] {
+  if (!fno.fnoConfig.deskEnabled && fno.isLive()) return [];
+  const map = new Map<string, Target>();
+  for (const d of fnoDesk.states.values()) {
+    if (!d.signalKey || map.has(d.signalKey)) continue;
+    map.set(d.signalKey, {
+      instrumentKey: d.signalKey, symbol: d.symbol,
+      cashTradeable: false, fnoUnderlying: true, sector: sectorOf(d.symbol),
     });
   }
   return [...map.values()];
@@ -1251,54 +1225,209 @@ function resolveEquity(symbol: string): { instrumentKey: string; symbol: string 
 async function setSingleTarget(symbol: string): Promise<string | null> {
   const eq = resolveEquity(symbol);
   if (!eq) return `${symbol} not found among NSE equities${equities.length === 0 ? ' (instrument master not loaded)' : ''}`;
-  state.singleTarget = eq;
-  state.focus = eq;
+  shared.singleTarget = eq;
+  shared.focus = eq;
   focusAi.sig = '';
   feed.subscribe([eq.instrumentKey], 'full');
   await loadCandles(eq.instrumentKey);
   return null;
 }
 
-function setStrategyMode(m: AutoTradingStrategyMode): void {
-  state.strategyMode = m;
-  strategyManager.setMode(m);
-  state.auto = { ...state.auto, segments: segmentsForMode(m, state.auto.segments) };
+function setStrategyMode(engine: EngineUnit, m: AutoTradingStrategyMode): void {
+  engine.strategyMode = m;
+  if (engine.id === 'equity') {
+    strategyManager.setMode(m);
+    engine.auto = {
+      ...engine.auto,
+      segments: {
+        intraday: m === 'INTRADAY' || m === 'BOTH',
+        swing: m === 'SWING' || m === 'BOTH',
+        fno: false,
+      },
+    };
+  }
 }
 
 /**
- * Disarm is never refused. New entries go to the paper broker at once; open
- * Upstox positions stay on Upstox, where their brackets live, and are still
- * managed — the Upstox broker never gates an exit on the mode.
+ * Disarm ONLY `engine` back to PAPER. Open UPSTOX positions on this engine stay on its
+ * UpstoxBroker, protected by their GTT brackets; the other engine is completely untouched.
  */
-async function disarm(payload: Record<string, unknown>): Promise<{ mode: Mode; detail?: string }> {
-  state.arm = { mode: 'PAPER', armedUntilMs: null, armedBy: null };
-  trader.setBroker('PAPER', paperBroker);
-  const stillLive = trader.live().filter((p) => p.broker === 'UPSTOX').length;
-  await audit(sql, { kind: 'DISARM', actor: 'user', mode: currentMode(), payload: { ...payload, upstoxPositionsOpen: stillLive } as never });
-  return stillLive > 0
-    ? { mode: currentMode(), detail: `${stillLive} real position(s) remain on Upstox, protected by their brackets and still managed` }
-    : { mode: currentMode() };
+async function disarmEngine(engine: EngineUnit, payload: Record<string, unknown>): Promise<{ mode: Mode; detail?: string }> {
+  const { mode, openLiveCount } = engine.disarmToPaper();
+  await audit(sql, {
+    kind: 'DISARM',
+    actor: 'user',
+    mode,
+    payload: { engine: engine.id, ...payload, upstoxPositionsOpen: openLiveCount } as never,
+  });
+  return openLiveCount > 0
+    ? { mode, detail: `${openLiveCount} real ${engine.id.toUpperCase()} position(s) remain on Upstox, protected by their brackets and still managed` }
+    : { mode };
+}
+
+const FNO_AUTO_REFRESH_MS = 10 * 60_000;
+const MAX_EFFECTIVE_FNO_SYMBOLS = 25;
+const fnoAutoUniverse = {
+  picks: [] as FnoAutoPick[],
+  refreshedAt: null as number | null,
+  attemptedAt: 0,
+  scanned: 0,
+  error: null as string | null,
+  running: false,
+};
+
+const fnoAutoUniverseView = () => ({
+  enabled: fno?.fnoConfig.autoUniverse ?? true,
+  size: fno?.fnoConfig.autoUniverseSize ?? 6,
+  picks: fnoAutoUniverse.picks,
+  refreshedAt: fnoAutoUniverse.refreshedAt,
+  scanned: fnoAutoUniverse.scanned,
+  error: fnoAutoUniverse.error,
+});
+
+const restBudgetPct = (): number => {
+  const st = client.http.limiterStats();
+  return Math.round(((st.standard.last30Min + st.candle.last30Min) / 1_400) * 1000) / 10;
+};
+
+/** Active F&O underlyings = user-pinned + currently held open F&O positions + auto-picked trending F&O stocks (capped at 25). */
+function effectiveFnoSymbols(): string[] {
+  const pinned = fno.fnoConfig.symbols;
+  const held = fno.trader.live().map((p) => p.underlyingSymbol).filter((s): s is string => Boolean(s));
+  const auto = fno.fnoConfig.autoUniverse ? fnoAutoUniverse.picks.map((p) => p.symbol) : [];
+  return [...new Set([...pinned, ...held, ...auto])].slice(0, MAX_EFFECTIVE_FNO_SYMBOLS);
+}
+
+/**
+ * Scan all ~180 NSE F&O equity underlyings in a single batched Upstox quote call
+ * every 10 minutes and rotate the top trending liquid F&O stocks alongside pinned symbols.
+ */
+async function refreshFnoAutoUniverse(): Promise<void> {
+  if (fnoAutoUniverse.running) return;
+  if (!fno.fnoConfig.deskEnabled || !fno.fnoConfig.autoUniverse || fno.fnoConfig.autoUniverseSize <= 0) {
+    const had = fnoAutoUniverse.picks.length > 0;
+    fnoAutoUniverse.picks = [];
+    if (had) void syncFnoDeskFromConfig();
+    return;
+  }
+  if (fnoDesk.universe === null) return;
+  fnoAutoUniverse.running = true;
+  fnoAutoUniverse.attemptedAt = clock.ms();
+  try {
+    const all = fnoDesk.availableUnderlyings();
+    const eqUnderlyings = all.filter((u) => u.underlyingType === 'EQUITY');
+    const keys = eqUnderlyings.map((u) => u.underlyingKey);
+    const quotes = new Map<string, FnoQuoteSample>();
+    for (let i = 0; i < keys.length; i += QUOTE_BATCH) {
+      const res = await client.quotes(keys.slice(i, i + QUOTE_BATCH));
+      if (!res.ok) {
+        fnoAutoUniverse.error = res.error.message;
+        return;
+      }
+      for (const q of res.value) {
+        const prevClose = q.net_change != null ? q.last_price - q.net_change : q.ohlc?.close;
+        quotes.set(q.instrument_token, {
+          ltp: q.last_price,
+          ...(typeof prevClose === 'number' ? { prevClose } : {}),
+          volume: q.volume ?? 0,
+          ...(q.depth?.buy?.[0]?.price ? { bid: q.depth.buy[0].price } : {}),
+          ...(q.depth?.sell?.[0]?.price ? { ask: q.depth.sell[0].price } : {}),
+        });
+      }
+    }
+    const pinnedSet = new Set(fno.fnoConfig.symbols);
+    const heldSet = new Set(fno.trader.live().map((p) => p.underlyingSymbol).filter((s): s is string => Boolean(s)));
+    const exclude = new Set([...pinnedSet, ...heldSet]);
+    const room = Math.max(0, MAX_EFFECTIVE_FNO_SYMBOLS - exclude.size);
+    const limit = Math.min(fno.fnoConfig.autoUniverseSize, room);
+    const mins = istMinutes(clock.now());
+    const minTurnoverCr = mins < SESSION.OPEN + 30 ? 5 : 15;
+    const picked = pickFnoAutoUnderlyings(all, quotes, {
+      exclude,
+      limit,
+      minTurnoverCr,
+      maxSpreadPct: 0.35,
+    });
+    const prevSig = fnoAutoUniverse.picks.map((p) => p.symbol).join(',');
+    const nextSig = picked.map((p) => p.symbol).join(',');
+    fnoAutoUniverse.picks = picked;
+    fnoAutoUniverse.scanned = eqUnderlyings.length;
+    fnoAutoUniverse.refreshedAt = clock.ms();
+    fnoAutoUniverse.error = null;
+    if (prevSig !== nextSig) {
+      console.log(`[fno-universe] picked ${picked.length} from ${eqUnderlyings.length} F&O stocks: ${picked.map((p) => `${p.symbol}(${p.changePct >= 0 ? '+' : ''}${p.changePct}%)`).join(', ') || 'none'}`);
+      await syncFnoDeskFromConfig();
+    }
+  } catch (e) {
+    fnoAutoUniverse.error = e instanceof Error ? e.message : String(e);
+  } finally {
+    fnoAutoUniverse.running = false;
+  }
+}
+
+/** Push `fno.fnoConfig` live into FnoDesk, loading master/chains and subscribing new underlyings as needed. */
+async function syncFnoDeskFromConfig(): Promise<string | null> {
+  const fc = fno.fnoConfig;
+  const prevKeys = new Set(fnoDesk.feedKeys());
+  fnoDesk.updateSettings({
+    symbols: effectiveFnoSymbols(),
+    instrument: fc.instrument,
+    minDte: fc.minDte,
+    refreshMs: fc.chainRefreshSec * 1000,
+    plan: {
+      ...DEFAULT_OPTION_PLAN,
+      trail: fc.trail,
+      maxPremiumLossPct: fc.maxPremiumLossPct,
+      minPremiumLossPct: fc.minPremiumLossPct,
+      maxIv: fc.maxIv,
+      maxThetaPctPerDay: fc.maxThetaPctPerDay,
+      vetoBiasScore: fc.vetoBiasScore,
+      strike: {
+        ...DEFAULT_STRIKE_PARAMS,
+        targetDelta: fc.targetDelta,
+        maxSpreadPct: fc.maxSpreadPct,
+      },
+    },
+  });
+  if (fc.deskEnabled && fnoDesk.universe === null) {
+    try {
+      await fnoDesk.init(masterContracts ?? undefined);
+    } catch (e) {
+      fno.fnoConfig = { ...fno.fnoConfig, deskEnabled: false };
+      return `could not load F&O instrument master: ${e instanceof Error ? e.message : e}`;
+    }
+  }
+  if (fc.deskEnabled) {
+    const keys = fnoDesk.feedKeys();
+    const nextSet = new Set(keys);
+    if (keys.length > 0 && feed.isConnected) feed.subscribe(keys, 'full');
+    const dropped = [...prevKeys].filter(
+      (k) => !nextSet.has(k) && !watchlist.has(k) && !equity.trader.holdsAny(k) && !fno.trader.holdsAny(k)
+        && shared.focus?.instrumentKey !== k && shared.singleTarget?.instrumentKey !== k,
+    );
+    if (dropped.length > 0 && feed.isConnected) feed.unsubscribe(dropped);
+    void fnoDesk.refreshAll({ pauseMs: 120, shouldContinue: () => restBudgetPct() < 85 });
+    void warmMissingCandles();
+  }
+  // Prune stale setups from removed F&O underlyings so they disappear immediately from live analysis.
+  const activeFnoKeys = new Set([...fnoDesk.states.values()].map((d) => d.signalKey).filter(Boolean));
+  for (const key of [...fnoAnalyzer.results.keys()]) {
+    if (!activeFnoKeys.has(key)) fnoAnalyzer.results.delete(key);
+  }
+  for (const key of [...shadowAnalyzers.fno.results.keys()]) {
+    if (!activeFnoKeys.has(key)) shadowAnalyzers.fno.results.delete(key);
+  }
+  return null;
 }
 
 /**
  * Load or unload the F&O desk (instrument master, option chains, feed keys).
- * Turning it off also stops autonomous F&O entries: without the desk the
- * engine cannot price or choose a contract.
  */
 async function setFnoDesk(on: boolean): Promise<string | null> {
-  if (on && fnoDesk.universe === null) {
-    try {
-      await fnoDesk.init(masterContracts ?? undefined);
-      feed.subscribe(fnoDesk.feedKeys(), 'full');
-      void fnoDesk.refreshAll();
-    } catch (e) {
-      state.fnoEnabled = false;
-      return `could not load F&O instrument master: ${e instanceof Error ? e.message : e}`;
-    }
-  }
-  state.fnoEnabled = on;
-  if (on) void warmMissingCandles();
-  if (!on) state.auto = { ...state.auto, segments: { ...state.auto.segments, fno: false } };
+  fno.fnoConfig = { ...fno.fnoConfig, deskEnabled: on };
+  const err = await syncFnoDeskFromConfig();
+  if (err) return err;
+  if (!on) fno.auto = { ...fno.auto, enabled: false };
   return null;
 }
 
@@ -1323,16 +1452,18 @@ function removeFromWatchlist(symbol: string): string | null {
   if (!item) return DEFAULT_UNIVERSE.some((u) => u.symbol === symbol) ? `${symbol} is in the default universe` : `${symbol} is not on the watchlist`;
   watchlistExtra.delete(item.instrumentKey);
   watchlist.delete(item.instrumentKey);
-  analyzer.results.delete(item.instrumentKey);
-  // Keep streaming what something else still needs a price for.
-  const needed = trader.holds(item.instrumentKey)
-    || state.focus?.instrumentKey === item.instrumentKey || state.singleTarget?.instrumentKey === item.instrumentKey;
+  equityAnalyzer.results.delete(item.instrumentKey);
+  shadowAnalyzers.equity.results.delete(item.instrumentKey);
+  // Keep streaming what something else still needs a price for (any broker or active F&O underlying).
+  const needed = equity.trader.holdsAny(item.instrumentKey) || fno.trader.holdsAny(item.instrumentKey)
+    || fnoDesk.feedKeys().includes(item.instrumentKey)
+    || shared.focus?.instrumentKey === item.instrumentKey || shared.singleTarget?.instrumentKey === item.instrumentKey;
   if (!needed) feed.unsubscribe([item.instrumentKey]);
   return null;
 }
 
 const autoUniverseView = () => ({
-  enabled: state.auto.autoUniverse,
+  enabled: equity?.auto.autoUniverse ?? true,
   picks: [...autoPicks.values()].map((p) => p.symbol),
   refreshedAt: autoUniverse.refreshedAt,
   scanned: autoUniverse.scanned,
@@ -1344,8 +1475,11 @@ function dropAutoPick(key: string): void {
   autoPicks.delete(key);
   if (watchlistExtra.has(key) || DEFAULT_UNIVERSE.some((u) => u.instrumentKey === key)) return;
   watchlist.delete(key);
-  analyzer.results.delete(key);
-  const needed = trader.holds(key) || state.focus?.instrumentKey === key || state.singleTarget?.instrumentKey === key;
+  equityAnalyzer.results.delete(key);
+  shadowAnalyzers.equity.results.delete(key);
+  const needed = equity.trader.holdsAny(key) || fno.trader.holdsAny(key)
+    || fnoDesk.feedKeys().includes(key)
+    || shared.focus?.instrumentKey === key || shared.singleTarget?.instrumentKey === key;
   if (!needed) feed.unsubscribe([key]);
 }
 
@@ -1374,12 +1508,10 @@ async function loadMaster(): Promise<boolean> {
 /**
  * Re-pick the day's movers from every NSE EQ-series stock: one batch-quote
  * pass (~5 calls), `pickUniverse`, then candles only for stocks new to the
- * watchlist. A current pick still in the top 2N keeps its place, so the list
- * does not churn — each churn resets a setup's stability clock and costs
- * three candle calls.
+ * watchlist. Driven by the Equity EngineUnit's config.
  */
 async function refreshAutoUniverse(): Promise<void> {
-  if (!state.auto.autoUniverse) {
+  if (!equity.auto.autoUniverse) {
     for (const key of [...autoPicks.keys()]) dropAutoPick(key);
     return;
   }
@@ -1420,18 +1552,18 @@ async function refreshAutoUniverse(): Promise<void> {
     }
 
     // A stock whose one share the per-trade ceiling (or the budget) cannot buy is not a candidate; PAPER has no spend cap.
-    const affordable = currentMode() === 'LIVE'
-      ? Math.min(cfg.TF_MAX_SPEND_PER_TRADE, state.sizingMode === 'FIXED_BUDGET' ? state.budget : Infinity)
+    const affordable = equity.isLive()
+      ? Math.min(equity.limits.maxSpendPerTrade, equity.sizing.mode === 'FIXED_BUDGET' ? equity.sizing.budget : Infinity)
       : Infinity;
-    const size = state.auto.autoUniverseSize;
+    const size = equity.auto.autoUniverseSize;
     const ranked = pickUniverse(quotes, {
       size: size * 2,
-      minTurnoverCr: state.auto.autoUniverseMinTurnoverCr,
-      minPrice: state.auto.minPrice,
-      maxPrice: state.auto.maxPrice > 0 && state.auto.maxPrice < 500000 ? Math.min(state.auto.maxPrice, affordable) : affordable,
-      side: state.auto.tradeSide,
+      minTurnoverCr: equity.auto.autoUniverseMinTurnoverCr,
+      minPrice: equity.auto.minPrice,
+      maxPrice: equity.auto.maxPrice > 0 && equity.auto.maxPrice < 500000 ? Math.min(equity.auto.maxPrice, affordable) : affordable,
+      side: equity.auto.tradeSide,
       sessionMinutes: istMinutes(clock.now()),
-      maxSpreadPct: state.auto.maxSpreadPct,
+      maxSpreadPct: equity.auto.maxSpreadPct,
       multiBucket: true,
     });
     const stay = ranked.filter((q) => autoPicks.has(q.instrumentKey)).slice(0, size);
@@ -1467,8 +1599,9 @@ async function refreshAutoUniverse(): Promise<void> {
   }
 }
 
-/** Each strategy's own recent record in the current mode (LIVE vs simulated), refreshed every minute. */
-let strategyRecords = new Map<string, StrategyRecord>();
+/** Each strategy's recent record split by LIVE vs PAPER so mixed-mode engines evaluate accurately. */
+let strategyRecordsLive = new Map<string, StrategyRecord>();
+let strategyRecordsPaper = new Map<string, StrategyRecord>();
 /**
  * Each strategy's combined PAPER + LIVE record — the ranking and learned targets
  * draw from both modes, split across cash Intraday, cash Swing, and F&O.
@@ -1493,8 +1626,11 @@ const excursionsOf = (entries: readonly TradeLogEntry[]): ExcursionSample[] => e
     : [];
 });
 
-const learnTarget = (entries: readonly TradeLogEntry[], minTrades?: number): number | null =>
-  learnedTargetR(excursionsOf(entries), state.auto.minRewardRisk, state.auto.targetR, minTrades);
+const learnTarget = (entries: readonly TradeLogEntry[], minTrades?: number): number | null => {
+  const minRR = equity?.auto.minRewardRisk ?? 1.5;
+  const targetR = equity?.auto.targetR ?? 2.2;
+  return learnedTargetR(excursionsOf(entries), minRR, targetR, minTrades);
+};
 
 function summarizeStrategyTrades(entries: readonly TradeLogEntry[]): StrategyRecord {
   const n = entries.length;
@@ -1569,7 +1705,8 @@ async function refreshStrategyRecords(): Promise<void> {
     }
     return new Map([...by].map(([id, list]) => [id, summarizeStrategyTrades(list)]));
   };
-  strategyRecords = recordsOf({ liveOnly: currentMode() === 'LIVE' });
+  strategyRecordsLive = recordsOf({ liveOnly: true });
+  strategyRecordsPaper = recordsOf({ liveOnly: false });
   rankingRecords = {
     INTRADAY: recordsOf({ style: 'INTRADAY', segment: 'EQ' }),
     SWING: recordsOf({ style: 'SWING', segment: 'EQ' }),
@@ -1585,13 +1722,13 @@ async function refreshStrategyRecords(): Promise<void> {
  * A category's automated ranking across PAPER and LIVE closed trades. Only cash intraday
  * uses the 12-month study prior; swing and F&O rank on live + paper performance alone.
  */
-function rankingFor(style: RankCategory) {
-  return paperLiveRanking(rankingRecords[style], style === 'INTRADAY' ? state.auto : { ...state.auto, priorOf: () => 0 });
+function rankingFor(engine: EngineUnit, style: RankCategory) {
+  return paperLiveRanking(rankingRecords[style], style === 'INTRADAY' ? engine.auto : { ...engine.auto, priorOf: () => 0 });
 }
 
-/** Everything `decide()` needs to know about the account right now. */
-function decisionContext(): DecisionContext {
-  const open = trader.live(trader.activeBroker);
+/** Everything `decide()` needs to know about one EngineUnit + Broker right now. */
+function decisionContext(engine: EngineUnit, broker: BrokerId = engine.trader.activeBroker): DecisionContext {
+  const open = engine.trader.live(broker);
   const byStrategy: Record<string, number> = {};
   for (const p of open) if (p.strategyId) byStrategy[p.strategyId] = (byStrategy[p.strategyId] ?? 0) + 1;
   const bySector: Record<string, number> = {};
@@ -1599,22 +1736,22 @@ function decisionContext(): DecisionContext {
     const sector = sectorOf(p.underlyingSymbol ?? p.symbol);
     if (sector) bySector[sector] = (bySector[sector] ?? 0) + 1;
   }
-  const now = clock.ms();
-  const cooldownMs = state.auto.reentryCooldownMin * 60_000;
   const rankMap = {
-    INTRADAY: new Map(rankingFor('INTRADAY').map((r) => [r.strategyId, r])),
-    SWING: new Map(rankingFor('SWING').map((r) => [r.strategyId, r])),
-    FNO: new Map(rankingFor('FNO').map((r) => [r.strategyId, r])),
+    INTRADAY: new Map(rankingFor(engine, 'INTRADAY').map((r) => [r.strategyId, r])),
+    SWING: new Map(rankingFor(engine, 'SWING').map((r) => [r.strategyId, r])),
+    FNO: new Map(rankingFor(engine, 'FNO').map((r) => [r.strategyId, r])),
   };
+  const tally = engine.entryTally(broker);
+  const records = broker === 'UPSTOX' ? strategyRecordsLive : strategyRecordsPaper;
   return {
-    mode: currentMode(),
+    mode: broker === 'UPSTOX' ? 'LIVE' : 'PAPER',
     approved: (id) => registry.approved(id) !== null,
     paperLive: (id, style) => rankMap[style].get(id)?.live ?? false,
     strategyRank: (id, style) => rankMap[style].get(id) ?? null,
-    entriesToday: entryTally().count,
+    entriesToday: tally.count,
     session: entrySession(clock.now()),
-    entriesBySession: entryTally().bySession,
-    reentryWaitSec: (symbol) => Math.max(0, Math.ceil(((lastExitAt.get(exitKey(trader.activeBroker, symbol)) ?? 0) + cooldownMs - now) / 1000)),
+    entriesBySession: tally.bySession,
+    reentryWaitSec: (symbol) => engine.reentryWaitSec(symbol, broker),
     open: {
       total: open.length,
       byStrategy,
@@ -1624,7 +1761,7 @@ function decisionContext(): DecisionContext {
         SELL: open.filter((p) => (p.contract?.instrumentType === 'PE' ? 'SELL' : p.side) === 'SELL').length,
       },
     },
-    record: (id) => strategyRecords.get(id) ?? null,
+    record: (id) => records.get(id) ?? null,
     verdict: (id) => registry.activeVerdict(id),
     learnedTargetR: (id, style = 'INTRADAY') =>
       rankingRecords[style === 'FNO' ? 'FNO' : 'INTRADAY'].get(id)?.learnedTargetR
@@ -1632,35 +1769,72 @@ function decisionContext(): DecisionContext {
   };
 }
 
-function rollAutoDay(): void {
-  const today = istDateKey(clock.now());
-  if (state.autoEntries.day !== today) state.autoEntries = { day: today, byBroker: {} };
-}
-
-/** Today's autonomous entries on a broker (the active one by default). */
-function entryTally(broker: BrokerId = trader.activeBroker): EntryTally {
-  rollAutoDay();
-  return (state.autoEntries.byBroker[broker] ??= { count: 0, bySession: { MORNING: 0, AFTERNOON: 0 } });
-}
-
 const strategyVersionFor = (strategyId: string): string | undefined =>
   registry.approved(strategyId)?.id ?? registry.list(strategyId)[0]?.id;
 
-async function act(a: LiveAnalysis, s: LiveSetup): Promise<void> {
+async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: BrokerId): Promise<void> {
   const lead = s.votes.find((v) => v.strategyId === s.primaryStrategyId)?.signal;
   if (!lead) return;
+  const isLiveOrder = broker === 'UPSTOX';
+  const orderMode: Mode = isLiveOrder ? 'LIVE' : 'PAPER';
+  const route = engine.id === 'fno' ? 'FNO' : (s.route ?? '-');
+
   const log = (outcome: AutoLogEntry['outcome'], detail: string): void => {
-    autoLog.unshift({
-      at: clock.ms(), symbol: a.symbol, style: s.style, side: s.side, route: s.route ?? '-',
-      quality: s.quality, strategyId: s.primaryStrategyId, outcome, detail,
+    engine.logAuto({
+      at: clock.ms(), symbol: a.symbol, style: s.style, side: s.side, route,
+      quality: s.quality, strategyId: s.primaryStrategyId, broker, outcome, detail,
     });
-    if (autoLog.length > 50) autoLog.pop();
   };
 
-  // AI review sees the lead signal with the ensemble's context.
-  const ai = await aiReviewer.review(lead);
-  await recordSignal(lead, ai);
-  if (ai.blocked) return log('AI_BLOCKED', ai.rationale);
+  let ai: AiDecision;
+  let effectiveMultiplier = 1;
+  let aiMeta: ManagedPosition['aiMeta'];
+
+  if (engine.auto.aiReview) {
+    // LIVE uses full LLM + quantitative consensus; PAPER defaults to free local models unless aiLlmInPaper is on.
+    const useRemote = isLiveOrder ? true : engine.auto.aiLlmInPaper;
+    const consensus = await aiReviewer.review(lead, { remote: useRemote });
+    ai = consensus;
+    const enforced = isLiveOrder ? true : engine.auto.aiEnforcePaper;
+    engine.logAiReview({
+      at: clock.ms(),
+      mode: orderMode,
+      symbol: a.symbol,
+      strategyId: s.primaryStrategyId,
+      side: s.side,
+      verdict: consensus.verdict,
+      grade: consensus.consensusGrade ?? null,
+      sizeMultiplier: consensus.sizeMultiplier,
+      enforced,
+      remote: useRemote,
+      rationale: consensus.rationale,
+      latencyMs: consensus.latencyMs,
+    });
+    await recordSignal(engine, lead, consensus, orderMode);
+    aiMeta = {
+      verdict: consensus.verdict,
+      grade: consensus.consensusGrade ?? null,
+      confidence: consensus.confidence,
+      enforced,
+    };
+    if (enforced) {
+      if (consensus.blocked) return log('AI_BLOCKED', consensus.rationale);
+      effectiveMultiplier = consensus.sizeMultiplier;
+    }
+  } else {
+    ai = {
+      verdict: 'CONFIRM',
+      confidence: s.quality,
+      sizeMultiplier: 1,
+      blocked: false,
+      rationale: 'AI review bypassed by engine config',
+      riskFlags: [],
+      model: 'bypassed',
+      fellBack: false,
+      latencyMs: 0,
+    };
+    await recordSignal(engine, lead, ai, orderMode);
+  }
 
   // Post-AI live-LTP re-check: LLM review can take several seconds, during which
   // LTP may have bolted past chase limits or already crossed the stop loss.
@@ -1670,103 +1844,143 @@ async function act(a: LiveAnalysis, s: LiveSetup): Promise<void> {
     if (stopCrossed) {
       return log('REJECTED', `live LTP ₹${liveRupees.toFixed(2)} crossed stop ₹${s.stopLoss.toFixed(2)} during AI review`);
     }
-    const postAiChase = chaseBlocker({ ...s, entry: liveRupees }, state.auto);
+    const postAiChase = chaseBlocker({ ...s, entry: liveRupees }, engine.auto);
     if (postAiChase) return log('REJECTED', `post-AI ${postAiChase}`);
   }
 
   const meta: EntryMeta = {
-    strategyId: s.primaryStrategyId, strategyVersion: strategyVersionFor(s.primaryStrategyId), quality: s.quality,
+    strategyId: s.primaryStrategyId,
+    strategyVersion: strategyVersionFor(s.primaryStrategyId),
+    quality: s.quality,
     paperSkipped: s.paperSkipped,
+    ...(aiMeta ? { aiMeta } : {}),
   };
-  const r = s.route === 'FNO'
-    ? await enterFno(a.symbol, lead, ai, meta)
-    : await enterEquity(lead, s.route === 'EQ_SWING' ? 'D' : 'I', ai, meta);
+  const r = engine.id === 'fno'
+    ? await enterFno(engine, broker, a.symbol, lead, effectiveMultiplier, meta)
+    : await enterEquity(engine, broker, lead, s.route === 'EQ_SWING' ? 'D' : 'I', effectiveMultiplier, meta);
   if (r.ok) {
-    const tally = entryTally();
+    const tally = engine.entryTally(broker);
     tally.count++;
     const session = entrySession(clock.now());
     if (session) tally.bySession[session]++;
-    log('PLACED', `${ai.verdict} · size ×${ai.sizeMultiplier}${r.detail ? ` · ${r.detail}` : ''}`);
+    const shadowTag = isLiveOrder ? '' : engine.isLive() ? ' [SHADOW PAPER]' : '';
+    log('PLACED', `${ai.verdict} · size ×${effectiveMultiplier}${shadowTag}${r.detail ? ` · ${r.detail}` : ''}`);
   } else {
     log('REJECTED', r.reason);
   }
 }
 
 /**
- * Every TF_ANALYSIS_INTERVAL_MS: re-analyse every target with every strategy
- * on closed bars plus the forming bar, then — only if autonomous mode is on —
- * act on the single best setup that clears every user threshold. One entry per
- * cycle and a 5-minute cooldown per setup keep a persistent but rejected setup
- * from hammering the AI and the broker.
- */
-/**
- * Targets analysed per cycle. The analysis is synchronous and runs every
- * strategy, so a wide universe on the 1-CPU server is analysed in turns: each
- * target every ceil(n / ANALYZE_PER_CYCLE) cycles — a few seconds, against
- * strategies that read closed 5-minute bars.
+ * Targets analysed per cycle per engine. On a 1-CPU VPS, a wide equity universe
+ * rotates through ANALYZE_PER_CYCLE targets per tick so analysis stays fast.
  */
 const ANALYZE_PER_CYCLE = 60;
-let analyzeCursor = 0;
+const analyzeCursor: Record<EngineId, number> = { equity: 0, fno: 0 };
 
-function targetsThisCycle(): Target[] {
-  const all = targets();
+function targetsThisCycle(engineId: EngineId): Target[] {
+  const all = engineId === 'fno' ? fnoTargets() : equityTargets();
   if (all.length <= ANALYZE_PER_CYCLE) return all;
-  analyzeCursor %= all.length;
-  const batch = all.slice(analyzeCursor, analyzeCursor + ANALYZE_PER_CYCLE);
+  analyzeCursor[engineId] %= all.length;
+  const batch = all.slice(analyzeCursor[engineId], analyzeCursor[engineId] + ANALYZE_PER_CYCLE);
   if (batch.length < ANALYZE_PER_CYCLE) batch.push(...all.slice(0, ANALYZE_PER_CYCLE - batch.length));
-  analyzeCursor += ANALYZE_PER_CYCLE;
+  analyzeCursor[engineId] += ANALYZE_PER_CYCLE;
   return batch;
 }
 
-async function liveCycle(): Promise<void> {
-  rollAutoDay();
-  const ctx = decisionContext();
-  const results = analyzer.analyze(
-    targetsThisCycle(), registry.activeParams(), currentMode() !== 'LIVE' ? undefined : state.auto.strategies, state.auto,
-    ctx,
-  );
-  void refreshFocusAi();
-  if (!state.auto.enabled || acting || !verdictNow().allowEntries) return;
+async function maybeActOnRanked(
+  engine: EngineUnit,
+  broker: BrokerId,
+  results: readonly LiveAnalysis[],
+  ctx: DecisionContext,
+): Promise<void> {
+  if (!engine.auto.enabled || engine.acting) return;
+  if (!engine.verdict(sharedRiskInputs(engine), broker).allowEntries) return;
 
-  const priority = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, s.route === 'FNO' ? 'FNO' : s.style) ?? null);
+  const isPaper = broker === 'PAPER';
+  const priority = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, engine.id === 'fno' ? 'FNO' : s.style) ?? null);
   let ranked = results
     .flatMap((a) => a.setups.filter((s) => s.eligible).map((s) => ({ a, s })))
     .sort((x, y) => priority(y.s) - priority(x.s) || y.s.quality - x.s.quality);
 
-  if (state.auto.targetMode === 'SINGLE_STOCK' && state.auto.targetSymbol) {
-    const sym = state.auto.targetSymbol.toUpperCase();
+  if (engine.id === 'equity' && engine.auto.targetMode === 'SINGLE_STOCK' && engine.auto.targetSymbol) {
+    const sym = engine.auto.targetSymbol.toUpperCase();
     ranked = ranked.filter(({ a }) => a.symbol.toUpperCase() === sym);
   }
 
-  if ((state.auto.minPrice > 0 || (state.auto.maxPrice > 0 && state.auto.maxPrice < 500000))
-    && !(currentMode() !== 'LIVE' && state.auto.paperAggressive)) {
-    const minP = state.auto.minPrice ?? 0;
-    const maxP = (state.auto.maxPrice ?? 0) > 0 ? state.auto.maxPrice : Number.MAX_SAFE_INTEGER;
-    // Never apply cash-equity price bounds to F&O underlying index/future levels (e.g. NIFTY ~25k, BANKNIFTY ~64k).
-    ranked = ranked.filter(({ s }) => s.route === 'FNO' || (s.entry >= minP && s.entry <= maxP));
+  if (engine.id === 'equity'
+    && (engine.auto.minPrice > 0 || (engine.auto.maxPrice > 0 && engine.auto.maxPrice < 500000))
+    && !(isPaper && engine.auto.paperAggressive)) {
+    const minP = engine.auto.minPrice ?? 0;
+    const maxP = (engine.auto.maxPrice ?? 0) > 0 ? engine.auto.maxPrice : Number.MAX_SAFE_INTEGER;
+    ranked = ranked.filter(({ s }) => s.entry >= minP && s.entry <= maxP);
   }
 
   for (const { a, s } of ranked) {
-    const key = `${a.instrumentKey}|${s.style}`;
-    if ((cooldown.get(key) ?? 0) > clock.ms()) continue;
-    if (trader.holds(a.instrumentKey)) continue;
-    if (s.route === 'FNO' && trader.live(trader.activeBroker).some((p) => p.underlyingSymbol === a.symbol)) continue;
-    cooldown.set(key, clock.ms() + 5 * 60_000);
-    acting = true;
+    const key = `${broker}|${a.instrumentKey}|${s.style}`;
+    if ((engine.cooldown.get(key) ?? 0) > clock.ms()) continue;
+    if (engine.trader.holds(a.instrumentKey, broker)) continue;
+    if (engine.id === 'fno' && engine.trader.live(broker).some((p) => p.underlyingSymbol === a.symbol)) continue;
+    engine.cooldown.set(key, clock.ms() + 5 * 60_000);
+    engine.acting = true;
     try {
-      await act(a, s);
+      await act(engine, a, s, broker);
     } finally {
-      acting = false;
+      engine.acting = false;
     }
     return;
   }
 }
 
-/** Realtime AI read on the focus stock, refreshed when its setup changes (≤ every 20 s). */
+async function runEngineCycle(engine: EngineUnit): Promise<void> {
+  if (engine.reconcileArmExpiry()) {
+    console.log(`[mode:${engine.id}] LIVE arm expired at session end — switched back to PAPER`);
+  }
+  engine.rollAutoDay();
+  const batch = targetsThisCycle(engine.id);
+  const activeBroker = engine.trader.activeBroker;
+  const ctx = decisionContext(engine, activeBroker);
+  const results = analyzerFor(engine.id).analyze(
+    batch,
+    registry.activeParams(),
+    activeBroker === 'PAPER' ? undefined : engine.auto.strategies,
+    engine.auto,
+    ctx,
+  );
+  if (engine.id === 'equity') void refreshFocusAi();
+
+  await maybeActOnRanked(engine, activeBroker, results, ctx);
+
+  // Shadow PAPER while LIVE: when this engine is trading LIVE real money, optionally run a
+  // parallel simulated PAPER pass across all 36 strategies so strategy rankings keep learning
+  // without risking capital or interfering with LIVE Upstox brackets.
+  if (activeBroker === 'UPSTOX' && engine.isLive() && engine.auto.paperShadowWhenLive && engine.auto.enabled && !engine.acting) {
+    const paperCtx = decisionContext(engine, 'PAPER');
+    const paperResults = shadowAnalyzers[engine.id].analyze(
+      batch,
+      registry.activeParams(),
+      undefined,
+      engine.auto,
+      paperCtx,
+    );
+    await maybeActOnRanked(engine, 'PAPER', paperResults, paperCtx);
+  }
+}
+
+/** Run Equity (Intraday & Swing) and F&O engines simultaneously in parallel. */
+async function liveCycle(): Promise<void> {
+  const outcomes = await Promise.allSettled([runEngineCycle(equity), runEngineCycle(fno)]);
+  for (const [idx, o] of outcomes.entries()) {
+    if (o.status === 'rejected') {
+      console.error(`[live:${idx === 0 ? 'equity' : 'fno'}]`, o.reason);
+    }
+  }
+}
+
+/** Realtime AI read on the Equity focus stock, refreshed when its setup changes (≤ every 20 s). */
 const focusAi = { sig: '', at: 0, decision: null as AiDecision | null };
 async function refreshFocusAi(): Promise<void> {
-  if (!state.focus) return;
-  const a = analyzer.results.get(state.focus.instrumentKey);
+  if (!shared.focus) return;
+  const a = equityAnalyzer.results.get(shared.focus.instrumentKey);
   const best = a?.setups.slice().sort((x, y) => y.quality - x.quality)[0];
   const lead = best?.votes.find((v) => v.strategyId === best.primaryStrategyId)?.signal;
   if (!best || !lead) return;
@@ -1774,7 +1988,7 @@ async function refreshFocusAi(): Promise<void> {
   if (sig === focusAi.sig && clock.ms() - focusAi.at < 20_000) return;
   focusAi.sig = sig;
   focusAi.at = clock.ms();
-  focusAi.decision = await aiReviewer.review(lead);
+  focusAi.decision = await aiReviewer.review(lead, { remote: equity.isLive() || equity.auto.aiLlmInPaper });
 }
 
 let warmingCandles = false;
@@ -1826,7 +2040,7 @@ async function loadCandles(key: string, opts: { onlyMissing?: boolean } = {}): P
  */
 async function warmMissingCandles(): Promise<void> {
   if (warmingCandles) return;
-  const fnoKeys = (state.fnoEnabled || currentMode() !== 'LIVE')
+  const fnoKeys = (fno?.fnoConfig.deskEnabled || !fno?.isLive())
     ? [...fnoDesk.states.values()].map((d) => d.signalKey).filter(Boolean)
     : [];
   const fnoSet = new Set(fnoKeys);
@@ -1884,10 +2098,10 @@ function trackedFeedKeys(): string[] {
   return [...new Set([
     MARKET_KEY,
     ...watchlist.keys(),
-    ...(state.fnoEnabled || currentMode() !== 'LIVE' ? fnoDesk.feedKeys() : []),
-    ...(state.focus?.instrumentKey ? [state.focus.instrumentKey] : []),
-    ...(state.singleTarget?.instrumentKey ? [state.singleTarget.instrumentKey] : []),
-    ...trader.live().map((p) => p.instrumentKey),
+    ...(fno?.fnoConfig.deskEnabled || !fno?.isLive() ? fnoDesk.feedKeys() : []),
+    ...(shared.focus?.instrumentKey ? [shared.focus.instrumentKey] : []),
+    ...(shared.singleTarget?.instrumentKey ? [shared.singleTarget.instrumentKey] : []),
+    ...allLivePositions().map((p) => p.instrumentKey),
   ])];
 }
 
@@ -1901,6 +2115,7 @@ async function pollQuotesOnce(onlyKeys?: readonly string[]): Promise<void> {
   if (keys.length === 0) return;
 
   pollingInProgress = true;
+  transport.onHttpPoll();
   try {
     for (let i = 0; i < keys.length; i += QUOTE_BATCH) {
       const res = await client.quotes(keys.slice(i, i + QUOTE_BATCH));
@@ -1919,6 +2134,7 @@ async function pollQuotesOnce(onlyKeys?: readonly string[]): Promise<void> {
           // Indices report no volume; leave it out rather than feed the candle builder a null.
           ...(q.volume != null ? { volume: q.volume } : {}),
           ...(prevClose !== undefined && prevClose > 0 ? { close: prevClose } : {}),
+          source: 'HTTP_POLLING',
         });
         const s = watchlist.get(q.instrument_token);
         if (s && q.ohlc) {
@@ -1935,43 +2151,99 @@ async function pollQuotesOnce(onlyKeys?: readonly string[]): Promise<void> {
   }
 }
 
+let lastFnoChainRefreshMs = 0;
+
 function startLoops(): void {
   // Strategy records drive the losing-strategy pause; trades also refresh them on close.
   void refreshStrategyRecords().catch((e) => console.error('[records]', e));
   setInterval(() => void refreshStrategyRecords().catch((e) => console.error('[records]', e)), 60_000);
 
-  // Resilient market feed poller: triggers whenever the WebSocket is disconnected,
-  // globally stale (>= 2500ms), OR any individual watched/held/auto-picked symbol
-  // has not ticked for >= 3000ms (e.g. partial WS stream ignoring dynamic picks).
+  // Resilient market feed poller + TransportGuard WS failover & auto-recovery probe.
+  // When WS_LIVE is healthy, only backfill truly cold or quiet instruments at relaxed cadences
+  // so Upstox's 30-min REST budget stays ~20–35% instead of polling every 2s on quiet midcaps/options.
+  let lastColdBackfillAt = 0;
+  let lastLiveBackfillAt = 0;
+  let lastPaperBackfillAt = 0;
+  let lastGeneralBackfillAt = 0;
   setInterval(() => {
     const mins = istMinutes(clock.now());
     if (mins < SESSION.OPEN - 15 || mins > SESSION.CLOSE + 15) return;
     const now = clock.ms();
-    const staleness = state.lastTickMs === null ? Infinity : now - state.lastTickMs;
-    if (!feed.isConnected || staleness >= 2500) {
-      void pollQuotesOnce();
+    const staleness = shared.lastTickMs === null ? Infinity : now - shared.lastTickMs;
+
+    if (transport.shouldProbeWsRecovery()) {
+      console.log('[transport] probing WebSocket recovery...');
+      void feed.reconnect().catch((e) => console.warn('[transport] WS recovery probe failed:', e instanceof Error ? e.message : e));
+    }
+
+    if (transport.isForcedHttp || transport.isHttpFallback || !feed.isConnected || staleness >= 2500) {
+      if (feed.isConnected && staleness >= 10_000 && mins >= SESSION.OPEN && mins < SESSION.CLOSE) {
+        transport.onStaleMarketFeed(staleness);
+      }
+      if (transport.canPollNow()) {
+        void pollQuotesOnce();
+      }
       return;
     }
-    const criticalKeys = [MARKET_KEY, ...trader.live().map((p) => p.instrumentKey)];
-    const staleCritical = staleInstruments(criticalKeys, lastTickByKey, now, 3_000);
-    const staleGeneral = staleInstruments(trackedFeedKeys(), lastTickByKey, now, 20_000);
-    const stale = [...new Set([...staleCritical, ...staleGeneral])];
-    if (stale.length > 0) {
-      void pollQuotesOnce(stale);
+
+    const tracked = trackedFeedKeys();
+    const due: string[] = [];
+
+    // 1. Newly subscribed instruments that have never received a tick yet (checked every 5s)
+    if (now - lastColdBackfillAt >= 5_000) {
+      const cold = tracked.filter((k) => !lastTickByKey.has(k));
+      if (cold.length > 0) {
+        due.push(...cold);
+        lastColdBackfillAt = now;
+      }
+    }
+
+    // 2. LIVE (real-money Upstox) positions + NIFTY index: backfill if quiet > 15s (every 15s)
+    if (now - lastLiveBackfillAt >= 15_000) {
+      const liveKeys = [MARKET_KEY, ...allLivePositions().filter((p) => p.broker === 'UPSTOX').map((p) => p.instrumentKey)];
+      const staleLive = staleInstruments(liveKeys, lastTickByKey, now, 15_000);
+      if (staleLive.length > 0) {
+        due.push(...staleLive);
+        lastLiveBackfillAt = now;
+      }
+    }
+
+    // 3. PAPER open positions: backfill if quiet > 45s (every 30s)
+    if (now - lastPaperBackfillAt >= 30_000) {
+      const paperKeys = allLivePositions().filter((p) => p.broker !== 'UPSTOX').map((p) => p.instrumentKey);
+      const stalePaper = staleInstruments(paperKeys, lastTickByKey, now, 45_000);
+      if (stalePaper.length > 0) {
+        due.push(...stalePaper);
+        lastPaperBackfillAt = now;
+      }
+    }
+
+    // 4. General watchlist & F&O underlyings: backfill only if silent > 90s (every 45s)
+    if (now - lastGeneralBackfillAt >= 45_000) {
+      const staleGen = staleInstruments(tracked, lastTickByKey, now, 90_000);
+      if (staleGen.length > 0) {
+        due.push(...staleGen);
+        lastGeneralBackfillAt = now;
+      }
+    }
+
+    if (due.length > 0 && transport.canPollNow()) {
+      void pollQuotesOnce([...new Set(due)]);
     }
   }, 2_000);
+
   setInterval(() => {
     void liveCycle().catch((e) => console.error('[live]', e));
   }, cfg.TF_ANALYSIS_INTERVAL_MS);
 
-  // The day's movers, from 09:20–14:45 in LIVE, or all intraday market hours (09:15–15:05) in PAPER.
+  // The day's movers for Equity, from 09:20–14:45 in LIVE, or all intraday market hours (09:15–15:05) in PAPER.
   const runUniverseSweep = () => {
     const mins = istMinutes(clock.now());
     const due = clock.ms() - autoUniverse.attemptedAt >= AUTO_UNIVERSE_REFRESH_MS;
-    const inWin = currentMode() !== 'LIVE'
+    const inWin = !equity.isLive()
       ? mins >= SESSION.OPEN && mins < SESSION.SQUARE_OFF
       : mins >= SESSION.ENTRY_START && mins < SESSION.ENTRY_END;
-    if (!state.auto.autoUniverse || (due && inWin)) {
+    if (!equity.auto.autoUniverse || (due && inWin)) {
       void refreshAutoUniverse();
     } else if (inWin) {
       void warmMissingCandles();
@@ -1980,14 +2252,13 @@ function startLoops(): void {
   runUniverseSweep();
   setInterval(runUniverseSweep, 30_000);
 
-  // Exits: 15:00 pending-entry cancel, 15:05 square-off, time stops, per-trade
-  // loss — on a timer, so they fire whether or not the feed is ticking. A
-  // breaker that blocks exits (divergence, maintenance) leaves the discretionary
-  // exits to a human, but never the session-end ones: one orphaned position
-  // must not carry every other intraday position into the closing auction.
+  // Exits: 15:00 pending-entry cancel, 15:05 square-off, time stops, staged trails, per-trade loss.
+  // Each engine manages its own positions with its own breaker verdict independently!
   setInterval(() => {
-    const eodOnly = !verdictNow().allowExits;
-    void trader.manage(ltpOf, { eodOnly }).catch((e) => console.error('[manage]', e));
+    for (const eng of allEngines()) {
+      const eodOnly = !eng.verdict(sharedRiskInputs(eng)).allowExits;
+      void eng.trader.manage(ltpOf, { eodOnly }).catch((e) => console.error(`[manage:${eng.id}]`, e));
+    }
   }, 1_000);
 
   // The account's real capital: the risk limits size from it in LIVE.
@@ -1997,13 +2268,16 @@ function startLoops(): void {
     if (mins >= SESSION.OPEN - 15 && mins <= SESSION.CLOSE) void refreshAccount();
   }, 60_000);
 
-  // Live fills are pulled; the portfolio stream only makes them arrive sooner.
+  // Live fills are pulled independently per engine; the portfolio stream makes them arrive sooner.
   setInterval(() => {
-    if (upstoxBroker && trader.live().some((p) => p.broker === 'UPSTOX')) void upstoxBroker.sync();
+    for (const eng of allEngines()) {
+      if (eng.upstoxBroker && eng.trader.live('UPSTOX').length > 0) void eng.upstoxBroker.sync();
+    }
   }, 3_000);
-  // Broker-truth reconciliation for open LIVE Upstox positions every 30s.
+
+  // Broker-truth reconciliation for open LIVE Upstox positions every 30s (segment-isolated).
   setInterval(() => {
-    if (trader.live('UPSTOX').some((p) => p.state === 'MANAGING')) {
+    if (allEngines().some((e) => e.trader.live('UPSTOX').some((p) => p.state === 'MANAGING'))) {
       void reconcileLivePositions().catch((e) => console.error('[reconcile]', e));
     }
   }, 30_000);
@@ -2014,10 +2288,7 @@ function startLoops(): void {
   }, 5_000);
   setInterval(() => void persistExcursions(), 5_000);
 
-  // A long-running engine must re-seed each morning: daily bars are fetched once
-  // and never extended by ticks, so swing strategies would otherwise keep
-  // reading the boot day's history, and yesterday's 5-min bars must move into
-  // the warmup history.
+  // Morning re-seed of daily + prior-session warmup candles.
   setInterval(() => {
     const mins = istMinutes(clock.now());
     const today = istDateKey(clock.now());
@@ -2030,39 +2301,84 @@ function startLoops(): void {
     }
   }, 60_000);
 
-  // Option chains during market hours; the master reloads each morning.
+  // Option chains + F&O Auto-Universe during market hours; respects live-editable fno.fnoConfig.chainRefreshSec & REST budget guard.
+  const runFnoAutoSweep = () => {
+    const mins = istMinutes(clock.now());
+    const inWin = mins >= SESSION.OPEN + 2 && mins < SESSION.SQUARE_OFF;
+    const due = clock.ms() - fnoAutoUniverse.attemptedAt >= FNO_AUTO_REFRESH_MS;
+    if (!fno.fnoConfig.autoUniverse) {
+      if (fnoAutoUniverse.picks.length > 0) void refreshFnoAutoUniverse();
+      return;
+    }
+    if (inWin && due && fno.fnoConfig.deskEnabled && restBudgetPct() < 85) {
+      void refreshFnoAutoUniverse();
+    }
+  };
+  runFnoAutoSweep();
+  setInterval(runFnoAutoSweep, 60_000);
+
   setInterval(() => {
     const mins = istMinutes(clock.now());
     if (mins < SESSION.OPEN - 5 || mins > SESSION.CLOSE) return;
-    if (!state.fnoEnabled && currentMode() === 'LIVE' && !state.auto.segments.fno) return;
+    if (!fno.fnoConfig.deskEnabled && fno.isLive()) return;
+    const intervalMs = Math.max(15, fno.fnoConfig.chainRefreshSec) * 1000;
+    if (clock.ms() - lastFnoChainRefreshMs < intervalMs) return;
+    if (restBudgetPct() >= 85) {
+      console.warn(`[fno] deferring option-chain sweep — REST 30m budget at ${restBudgetPct()}%`);
+      return;
+    }
+    lastFnoChainRefreshMs = clock.ms();
     void (async () => {
       if (fnoDesk.needsReload()) {
         await fnoDesk.init().catch((e) => console.error('[fno] master reload', e));
         feed.subscribe(fnoDesk.feedKeys(), 'full');
       }
-      await fnoDesk.refreshAll();
+      await fnoDesk.refreshAll({ pauseMs: 120, shouldContinue: () => restBudgetPct() < 85 });
     })().catch((e) => console.error('[fno]', e));
-  }, Math.min(cfg.TF_FNO_CHAIN_REFRESH_SEC, 60) * 1000);
+  }, 15_000);
 
   setInterval(() => {
     if (sseClients.size === 0) return;
-    const snap = snapshot();
-    const v = evaluate(snap, limitsNow(), clock);
+    const eqSnap = equity.snapshot(sharedRiskInputs(equity));
+    const eqV = equity.verdict(sharedRiskInputs(equity));
+    const fnoSnap = fno.snapshot(sharedRiskInputs(fno));
+    const fnoV = fno.verdict(sharedRiskInputs(fno));
     broadcastSse('telemetry', {
-      mode: currentMode(),
+      mode: equity.currentMode(),
       istTime: istHHMM(clock.now()),
-      uptimeMs: clock.ms() - state.startedAt,
-      ticks: state.ticks,
+      uptimeMs: clock.ms() - shared.startedAt,
+      ticks: shared.ticks,
       feedStaleness: feed.staleness(),
-      allowEntries: v.allowEntries,
-      allowExits: v.allowExits,
-      trips: v.trips.map((t) => t.id),
-      realisedPnl: paiseToRupees(trader.realisedPnl),
-      unrealisedPnl: paiseToRupees(snap.unrealisedPnlPaise),
-      openPositionsCount: snap.openPositions,
-      signalsCount: state.signalsCount,
-      strategyMode: state.strategyMode,
-      autoTrading: state.auto.enabled,
+      allowEntries: eqV.allowEntries,
+      allowExits: eqV.allowExits,
+      trips: eqV.trips.map((t) => t.id),
+      realisedPnl: paiseToRupees(eqSnap.realisedPnlPaise),
+      unrealisedPnl: paiseToRupees(eqSnap.unrealisedPnlPaise),
+      openPositionsCount: eqSnap.openPositions + fnoSnap.openPositions,
+      signalsCount: equity.signalsCount + fno.signalsCount,
+      strategyMode: equity.strategyMode,
+      autoTrading: equity.auto.enabled,
+      engines: {
+        equity: {
+          mode: equity.currentMode(),
+          autoTrading: equity.auto.enabled,
+          allowEntries: eqV.allowEntries,
+          openPositions: eqSnap.openPositions,
+          realisedPnl: paiseToRupees(eqSnap.realisedPnlPaise),
+          unrealisedPnl: paiseToRupees(eqSnap.unrealisedPnlPaise),
+          trips: eqV.trips.map((t) => t.id),
+        },
+        fno: {
+          mode: fno.currentMode(),
+          autoTrading: fno.auto.enabled,
+          allowEntries: fnoV.allowEntries,
+          openPositions: fnoSnap.openPositions,
+          realisedPnl: paiseToRupees(fnoSnap.realisedPnlPaise),
+          unrealisedPnl: paiseToRupees(fnoSnap.unrealisedPnlPaise),
+          trips: fnoV.trips.map((t) => t.id),
+        },
+      },
+      transport: transport.diagnostics(feed, portfolioFeed, client.http.limiterStats(), shared.lastTickMs),
     });
   }, 1_500);
 }
@@ -2074,8 +2390,8 @@ async function seedWarmupCandles(): Promise<void> {
   console.log('[warmup] fetching prior sessions, today and daily bars from Upstox REST...');
   const keys = [...new Set([
     MARKET_KEY, ...watchlist.keys(), ...fnoDesk.feedKeys(),
-    ...(state.focus ? [state.focus.instrumentKey] : []),
-    ...(state.singleTarget ? [state.singleTarget.instrumentKey] : []),
+    ...(shared.focus ? [shared.focus.instrumentKey] : []),
+    ...(shared.singleTarget ? [shared.singleTarget.instrumentKey] : []),
   ])];
   for (const key of keys) {
     await loadCandles(key);
@@ -2104,56 +2420,93 @@ async function seedWarmupCandles(): Promise<void> {
 
 // ─────────────────────────────── restart recovery ───────────────────────────────
 
-/** Re-apply the dashboard's last settings. Anything that no longer validates falls back to the env defaults. */
+/** Re-apply each engine's persisted settings independently; auto-migrates legacy single-engine row once. */
 async function restoreSettings(): Promise<void> {
-  let s: PersistedSettings | null;
+  let savedEq: PersistedEngineUnitSettings | null = null;
+  let savedFno: PersistedEngineUnitSettings | null = null;
   try {
-    s = await settingsStore.get<PersistedSettings>('settings');
+    [savedEq, savedFno] = await Promise.all([
+      settingsStore.get<PersistedEngineUnitSettings>('settings:equity'),
+      settingsStore.get<PersistedEngineUnitSettings>('settings:fno'),
+    ]);
   } catch (e) {
     console.error('[settings] could not load — using env defaults:', e instanceof Error ? e.message : e);
     return;
   }
-  if (!s) return;
 
-  // The desk is loaded later in boot when this is set (see main()).
-  if (typeof s.fnoEnabled === 'boolean') state.fnoEnabled = s.fnoEnabled;
-  const parsed = AutoConfigSchema.safeParse({ ...s.auto, enabled: state.auto.enabled });
-  if (parsed.success) {
-    state.auto = {
-      ...parsed.data,
-      strategies: parsed.data.strategies.filter((id) => STRATEGY_CATALOG.some((d) => d.id === id)),
-      segments: { ...parsed.data.segments, fno: parsed.data.segments.fno && state.fnoEnabled },
-    };
-    const m = modeForSegments(state.auto.segments);
-    if (m) {
-      state.strategyMode = m;
-      strategyManager.setMode(m);
+  // One-time seamless migration from legacy monolith `settings` key if per-engine keys do not exist yet.
+  if (!savedEq && !savedFno) {
+    try {
+      const legacy = await settingsStore.get<LegacyPersistedSettings>('settings');
+      if (legacy) {
+        console.log('[settings] migrating legacy monolith settings into settings:equity + settings:fno');
+        if (legacy.auto) {
+          equity.hydratePersisted({
+            auto: { ...legacy.auto, segments: { intraday: legacy.auto.segments.intraday, swing: legacy.auto.segments.swing, fno: false } },
+            ...(legacy.sizing ? { sizing: legacy.sizing } : {}),
+            ...(legacy.strategyMode ? { strategyMode: legacy.strategyMode } : {}),
+          });
+          fno.hydratePersisted({
+            auto: { ...legacy.auto, segments: { intraday: false, swing: false, fno: true } },
+            ...(legacy.sizing ? { sizing: legacy.sizing } : {}),
+            ...(typeof legacy.fnoEnabled === 'boolean' ? { fnoConfig: { ...fno.fnoConfig, deskEnabled: legacy.fnoEnabled } } : {}),
+          });
+        }
+        for (const w of (legacy.watchlistExtra ?? []).slice(0, MAX_WATCHLIST_EXTRA)) {
+          const eq = resolveEquity(w.symbol);
+          if (!eq) continue;
+          const item = { ...eq, name: w.name || eq.symbol };
+          watchlistExtra.set(eq.instrumentKey, item);
+          addWatch(item);
+        }
+        persistSettings();
+      }
+    } catch (e) {
+      console.warn('[settings] legacy migration skipped:', e instanceof Error ? e.message : e);
+    }
+  } else {
+    if (savedEq) {
+      equity.hydratePersisted(savedEq);
+      equity.auto = {
+        ...equity.auto,
+        strategies: equity.auto.strategies.filter((id) => STRATEGY_CATALOG.some((d) => d.id === id)),
+      };
+      const m = modeForSegments(equity.auto.segments);
+      if (m) {
+        equity.strategyMode = m;
+        strategyManager.setMode(m);
+      }
+      for (const w of (savedEq.watchlistExtra ?? []).slice(0, MAX_WATCHLIST_EXTRA)) {
+        const eq = resolveEquity(w.symbol);
+        if (!eq) continue;
+        const item = { ...eq, name: w.name || eq.symbol };
+        watchlistExtra.set(eq.instrumentKey, item);
+        addWatch(item);
+      }
+    }
+    if (savedFno) {
+      fno.hydratePersisted(savedFno);
+      fno.auto = {
+        ...fno.auto,
+        strategies: fno.auto.strategies.filter((id) => STRATEGY_CATALOG.some((d) => d.id === id)),
+      };
     }
   }
-  if (s.sizing) {
-    if (s.sizing.mode === 'FIXED_QTY' || s.sizing.mode === 'FIXED_BUDGET' || s.sizing.mode === 'RISK_BASED') state.sizingMode = s.sizing.mode;
-    if (s.sizing.budget > 0) state.budget = s.sizing.budget;
-    if (s.sizing.fixedQty > 0) state.fixedQty = Math.floor(s.sizing.fixedQty);
-    if (s.sizing.riskPct > 0 && s.sizing.riskPct <= MAX_RISK_PCT) state.riskPct = s.sizing.riskPct;
-  }
-  for (const w of (s.watchlistExtra ?? []).slice(0, MAX_WATCHLIST_EXTRA)) {
-    const eq = resolveEquity(w.symbol);
-    if (!eq) continue;
-    const item = { ...eq, name: w.name || eq.symbol };
-    watchlistExtra.set(eq.instrumentKey, item);
-    addWatch(item);
-  }
-  if (state.auto.targetMode === 'SINGLE_STOCK') {
-    const eq = resolveEquity(state.auto.targetSymbol.toUpperCase());
+
+  if (equity.auto.targetMode === 'SINGLE_STOCK') {
+    const eq = resolveEquity(equity.auto.targetSymbol.toUpperCase());
     if (eq) {
-      state.singleTarget = eq;
-      state.focus = eq;
+      shared.singleTarget = eq;
+      shared.focus = eq;
     } else {
-      console.warn(`[settings] SINGLE_STOCK target ${state.auto.targetSymbol} not found — scope reset to ALL_SCANNED`);
-      state.auto = { ...state.auto, targetMode: 'ALL_SCANNED' };
+      console.warn(`[settings] SINGLE_STOCK target ${equity.auto.targetSymbol} not found — scope reset to ALL_SCANNED`);
+      equity.auto = { ...equity.auto, targetMode: 'ALL_SCANNED' };
     }
   }
-  console.log(`[settings] restored — mode ${state.strategyMode}, scope ${state.auto.targetMode}${state.singleTarget ? ` ${state.singleTarget.symbol}` : ''}, sizing ${state.sizingMode}, +${watchlistExtra.size} watchlist`);
+
+  console.log(
+    `[settings] restored — equity(${equity.strategyMode}, ${equity.sizing.mode}, +${watchlistExtra.size} watch) · fno(${fno.fnoConfig.instrument}, ${fno.fnoConfig.symbols.join('/')}, maxLots ${fno.fnoConfig.maxLots}, ${fno.sizing.mode})`,
+  );
 }
 
 const istDayStartMs = (): number => new Date(`${istDateKey(clock.now())}T00:00:00+05:30`).getTime();
@@ -2200,38 +2553,47 @@ const paperBracketOf = (p: ManagedPosition) => ({
 });
 
 /**
- * Replay the journal after a (re)start: every non-terminal position is dropped,
- * re-attached to its own broker, finished, or flagged ORPHANED for a human —
- * per `planRecovery`. Today's risk counters are rebuilt from the same journal.
+ * Replay the journal after a (re)start: partition journaled positions between
+ * the Equity and F&O engines by segment so each engine restores its own day
+ * risk counters, re-entry cooldowns, paper brackets, and Upstox GTT adoption.
  */
 async function recoverPositions(): Promise<void> {
   const open = await positionStore.loadOpen();
   const todays = await positionStore.loadSince(istDayStartMs());
-  trader.restoreDay(todays);
-  // The daily entry cap counts entries the broker accepted (act() counts r.ok);
-  // a restart must not hand autonomous mode a fresh day's quota.
+
+  const eqTodays = todays.filter((p) => p.segment !== 'FO');
+  const fnoTodays = todays.filter((p) => p.segment === 'FO');
+  equity.trader.restoreDay(eqTodays);
+  fno.trader.restoreDay(fnoTodays);
+
   const today = istDateKey(clock.now());
-  state.autoEntries = { day: today, byBroker: {} };
+  for (const eng of allEngines()) {
+    eng.autoEntries = { day: today, byBroker: {} };
+  }
   for (const p of todays) {
+    const eng = engineOfPosition(p);
+    noteExit(eng, p);
     if (istDateKey(new Date(p.openedAt)) !== today || p.state === 'REJECTED') continue;
-    const tally = entryTally(p.broker ?? 'PAPER');
+    const tally = eng.entryTally(p.broker ?? 'PAPER');
     tally.count++;
     const session = entrySession(new Date(p.openedAt));
     if (session) tally.bySession[session]++;
   }
-  // The re-entry cooldown survives a restart too.
-  for (const p of todays) noteExit(p);
   if (open.length === 0) return;
 
   const live = open.filter((p) => p.broker === 'UPSTOX');
-  if (live.length > 0) trader.register('UPSTOX', ensureUpstoxBroker());
+  for (const p of live) {
+    const eng = engineOfPosition(p);
+    eng.trader.register('UPSTOX', eng.ensureUpstoxBroker());
+  }
   const views = await upstoxViews(live.filter((p) => p.state !== 'ORPHANED'));
   const summary: Record<string, number> = {};
 
   for (const p of open) {
+    const eng = engineOfPosition(p);
     const plan = planRecovery(p, today, views.get(p.id) ?? null);
     summary[plan.kind] = (summary[plan.kind] ?? 0) + 1;
-    trader.restore(p);
+    eng.trader.restore(p);
     try {
       switch (plan.kind) {
         case 'DROP':
@@ -2243,7 +2605,7 @@ async function recoverPositions(): Promise<void> {
           await positionMachine.orphan(p, plan.reason);
           break;
         case 'EXIT_NEXT_TICK':
-          paperBroker.adopt({ gttOrderId: p.gttOrderId ?? `gtt-restored-${p.id}`, order: paperBracketOf(p), fillPrice: p.avgEntry ?? p.entry, exitPending: true });
+          eng.paperBroker.adopt({ gttOrderId: p.gttOrderId ?? `gtt-restored-${p.id}`, order: paperBracketOf(p), fillPrice: p.avgEntry ?? p.entry, exitPending: true });
           p.gttOrderId ??= `gtt-restored-${p.id}`;
           await toManaging(p);
           if (p.state === 'MANAGING') {
@@ -2254,10 +2616,10 @@ async function recoverPositions(): Promise<void> {
         case 'ADOPT':
           if (p.state === 'ORPHANED') break;
           if (p.broker === 'PAPER') {
-            paperBroker.adopt({ gttOrderId: p.gttOrderId ?? `gtt-restored-${p.id}`, order: paperBracketOf(p), fillPrice: p.avgEntry ?? p.entry, exitPending: false });
+            eng.paperBroker.adopt({ gttOrderId: p.gttOrderId ?? `gtt-restored-${p.id}`, order: paperBracketOf(p), fillPrice: p.avgEntry ?? p.entry, exitPending: false });
             p.gttOrderId ??= `gtt-restored-${p.id}`;
           } else {
-            ensureUpstoxBroker().adopt({
+            eng.ensureUpstoxBroker().adopt({
               positionId: p.id, gttOrderId: p.gttOrderId!, instrumentKey: p.instrumentKey,
               side: p.side, product: p.product, entryDone: p.filledQuantity > 0,
             });
@@ -2267,16 +2629,18 @@ async function recoverPositions(): Promise<void> {
           break;
       }
     } catch (e) {
-      console.error(`[recovery] ${p.symbol} (${p.id}) — ${plan.kind} failed:`, e instanceof Error ? e.message : e);
+      console.error(`[recovery:${eng.id}] ${p.symbol} (${p.id}) — ${plan.kind} failed:`, e instanceof Error ? e.message : e);
     }
-    console.log(`[recovery] ${p.broker} ${p.symbol} ${p.side} x${p.filledQuantity} → ${plan.kind}${'reason' in plan ? ` (${plan.reason})` : ''} → ${p.state}`);
+    console.log(`[recovery:${eng.id}] ${p.broker} ${p.symbol} ${p.side} x${p.filledQuantity} → ${plan.kind}${'reason' in plan ? ` (${plan.reason})` : ''} → ${p.state}`);
   }
-  await audit(sql, { kind: 'RECONCILE', actor: 'engine', mode: currentMode(), payload: { restored: open.length, ...summary, unverified: unverified.size } });
+  await audit(sql, { kind: 'RECONCILE', actor: 'engine', mode: anyLiveMode(), payload: { restored: open.length, ...summary, unverified: unverified.size } });
 }
 
 /** Once a trading token arrives, verify the live positions that were adopted blind at boot. */
 async function reverifyUpstox(): Promise<void> {
-  const ps = [...unverified].map((id) => trader.positions.get(id)).filter((p): p is ManagedPosition => p !== undefined && p.state !== 'ORPHANED');
+  const ps = [...unverified]
+    .map((id) => findPosition(id)?.position)
+    .filter((p): p is ManagedPosition => p !== undefined && p.state !== 'ORPHANED');
   const views = await upstoxViews(ps);
   const today = istDateKey(clock.now());
   for (const p of ps) {
@@ -2302,11 +2666,12 @@ function authorized(req: IncomingMessage): boolean {
 const loginUrl = (): string =>
   `https://api.upstox.com/v2/login/authorization/dialog?response_type=code&client_id=${encodeURIComponent(cfg.UPSTOX_API_KEY)}&redirect_uri=${encodeURIComponent(cfg.UPSTOX_REDIRECT_URI)}`;
 
-function positionView(p: ManagedPosition): Record<string, unknown> {
+function positionView(engine: EngineUnit, p: ManagedPosition): Record<string, unknown> {
   const ltp = ltpOf(p.instrumentKey) ?? 0;
-  const pnl = p.realisedPnl ?? trader.unrealised(p, ltp);
+  const pnl = p.realisedPnl ?? engine.trader.unrealised(p, ltp);
   return {
     id: p.id,
+    engine: engine.id,
     instrumentKey: p.instrumentKey,
     symbol: p.symbol,
     segment: p.segment,
@@ -2334,12 +2699,208 @@ function positionView(p: ManagedPosition): Record<string, unknown> {
     strategyVersion: p.strategyVersion ?? null,
     quality: p.quality ?? null,
     capitalRupees: paiseToRupees(p.costPaise),
-    // Best and worst move per unit while open, in rupees.
     mfeRupees: paiseToRupees(p.mfePaise as Paise),
     maeRupees: paiseToRupees(p.maePaise as Paise),
+    ...(p.aiMeta ? { aiMeta: p.aiMeta } : {}),
     ...(p.contract ? { contract: p.contract } : {}),
     ...(p.underlyingSymbol ? { underlyingSymbol: p.underlyingSymbol } : {}),
   };
+}
+
+function engineStateView(eng: EngineUnit): Record<string, unknown> {
+  if (eng.reconcileArmExpiry()) {
+    console.log(`[mode:${eng.id}] LIVE arm expired at session end — switched back to PAPER`);
+  }
+  const inputs = sharedRiskInputs(eng);
+  const snap = eng.snapshot(inputs);
+  const v = eng.verdict(inputs);
+  const paperOpen = eng.trader.live('PAPER');
+  const paperUnreal = eng.unrealisedTotal(ltpOf, 'PAPER');
+  const paperReal = eng.trader.realisedPnlFor('PAPER');
+  const capPaise = eng.capitalPaise(account.capitalPaise);
+  return {
+    id: eng.id,
+    mode: eng.currentMode(),
+    baseMode: eng.arm.mode,
+    isArmed: eng.isLive(),
+    armedUntilMs: eng.arm.armedUntilMs,
+    liveCapable: eng.trader.activeBroker === 'UPSTOX',
+    autoTrading: eng.auto.enabled,
+    manualHalt: eng.manualHalt,
+    strategyMode: eng.strategyMode,
+    auto: eng.auto,
+    sizing: eng.sizing,
+    limits: {
+      ...eng.limits,
+      riskCapital: paiseToRupees(capPaise),
+    },
+    account: {
+      riskCapital: paiseToRupees(capPaise),
+      fromBroker: eng.isLive() && account.capitalPaise !== null,
+      available: account.availablePaise !== null ? paiseToRupees(account.availablePaise) : null,
+      marginUtilisationPct: eng.marginUtilisationPct(inputs),
+      maxExposure: paiseToRupees((eng.trader.activeBroker === 'PAPER'
+        ? capPaise * eng.auto.maxLeverage
+        : Math.min(rupeesToPaise(eng.limits.maxDeployed), capPaise * eng.auto.maxLeverage)) as Paise),
+      deployed: paiseToRupees(eng.trader.deployed()),
+    },
+    pnl: eng.summaryPnl(ltpOf),
+    shadowPaper: {
+      enabled: eng.auto.paperShadowWhenLive,
+      active: eng.isLive() && eng.auto.paperShadowWhenLive && eng.auto.enabled,
+      openCount: paperOpen.length,
+      entriesToday: eng.entryTally('PAPER').count,
+      pnl: {
+        realised: paiseToRupees(paperReal),
+        unrealised: paiseToRupees(paperUnreal),
+        total: paiseToRupees((paperReal + paperUnreal) as Paise),
+      },
+    },
+    entriesToday: eng.entryTally().count,
+    entriesBySession: eng.entryTally().bySession,
+    ordersToday: snap.ordersToday,
+    signalsCount: eng.signalsCount,
+    breakers: {
+      allowEntries: v.allowEntries,
+      allowExits: v.allowExits,
+      trips: v.trips.map((t) => ({ id: t.id, detail: t.detail, allowExits: t.allowExits })),
+    },
+    positions: [...eng.trader.positions.values()]
+      .sort((a, b) => b.openedAt - a.openedAt)
+      .slice(0, 50)
+      .map((p) => positionView(eng, p)),
+    recentSignals: eng.recentSignals,
+    autoLog: eng.autoLog,
+    aiReviewLog: eng.aiReviewLog,
+    ...(eng.id === 'fno' ? { fnoConfig: eng.fnoConfig } : {}),
+  };
+}
+
+function engineAnalysisView(eng: EngineUnit): Record<string, unknown> {
+  const az = analyzerFor(eng.id);
+  const results = [...az.results.values()];
+  const focus = eng.id === 'equity' && shared.focus ? az.results.get(shared.focus.instrumentKey) ?? null : null;
+  const inputs = sharedRiskInputs(eng);
+  const capPaise = eng.capitalPaise(account.capitalPaise);
+  const ctx = decisionContext(eng);
+  const records = eng.isLive() ? strategyRecordsLive : strategyRecordsPaper;
+
+  const setups = (() => {
+    const enabledSegment = (s: LiveSetup) => {
+      if (eng.id === 'fno') return s.route === 'FNO';
+      return s.style === 'SWING' ? eng.auto.segments.swing : eng.auto.segments.intraday;
+    };
+    const prio = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, eng.id === 'fno' ? 'FNO' : s.style) ?? null);
+    return results
+      .flatMap((a) => a.setups.filter(enabledSegment))
+      .sort((x, y) => Number(y.eligible) - Number(x.eligible) || prio(y) - prio(x) || y.quality - x.quality)
+      .map((s) => {
+        const parent = az.results.get(s.instrumentKey);
+        return parent ? (analysisView({ ...parent, setups: [s] }) as { setups: unknown[] }).setups[0] : s;
+      });
+  })();
+
+  return {
+    engine: eng.id,
+    intervalMs: cfg.TF_ANALYSIS_INTERVAL_MS,
+    mode: eng.currentMode(),
+    auto: eng.auto,
+    sizing: eng.sizing,
+    limits: eng.limits,
+    entriesToday: eng.entryTally().count,
+    entriesBySession: eng.entryTally().bySession,
+    account: {
+      riskCapital: paiseToRupees(capPaise),
+      fromBroker: eng.isLive() && account.capitalPaise !== null,
+      available: account.availablePaise !== null ? paiseToRupees(account.availablePaise) : null,
+      marginUtilisationPct: eng.marginUtilisationPct(inputs),
+      maxExposure: paiseToRupees((eng.trader.activeBroker === 'PAPER'
+        ? capPaise * eng.auto.maxLeverage
+        : Math.min(rupeesToPaise(eng.limits.maxDeployed), capPaise * eng.auto.maxLeverage)) as Paise),
+      deployed: paiseToRupees(eng.trader.deployed()),
+    },
+    focus: eng.id === 'equity' && shared.focus ? {
+      ...shared.focus,
+      analysis: focus ? analysisView(focus) : null,
+      ai: focusAi.decision ? { ...focusAi.decision, at: focusAi.at } : null,
+    } : null,
+    setups,
+    analyzed: results.length,
+    autoUniverse: autoUniverseView(),
+    autoLog: eng.autoLog,
+    aiReviewLog: eng.aiReviewLog,
+    priceSource: priceSource(),
+    feedIssue,
+    breakers: eng.verdict(inputs).trips.map((t) => ({ id: t.id, detail: t.detail })),
+    fno: {
+      deskEnabled: fno.fnoConfig.deskEnabled,
+      instrument: fno.fnoConfig.instrument,
+      maxLots: fno.fnoConfig.maxLots,
+      config: fno.fnoConfig,
+      autoUniverse: fnoAutoUniverseView(),
+      underlyings: [...fnoDesk.states.values()].map((d) => ({
+        symbol: d.symbol, expiry: d.expiry, lotSize: d.lotSize, error: d.error,
+        spot: ltpOf(d.underlyingKey) ?? d.chain?.spot ?? null,
+        autoPicked: !fno.fnoConfig.symbols.includes(d.symbol) && fnoAutoUniverse.picks.some((p) => p.symbol === d.symbol),
+      })),
+    },
+    strategies: STRATEGY_CATALOG.map((d) => ({
+      id: d.id, name: d.name, style: d.style, timeframe: d.timeframe, approved: registry.approved(d.id)?.id ?? null,
+      record: records.get(d.id) ?? null,
+      verdict: registry.activeVerdict(d.id),
+    })),
+    paperRanking: rankingFor(equity, 'INTRADAY'),
+    paperRankingSwing: rankingFor(equity, 'SWING'),
+    paperRankingFno: rankingFor(fno, 'FNO'),
+    pooledTargetR,
+    filterStudy: filterStudyRows,
+    recentTradeAnalyses: recentTradeAnalyses.filter((t) => (eng.id === 'fno' ? t.segment === 'FO' : t.segment !== 'FO')),
+  };
+}
+
+async function killSingleEngine(eng: EngineUnit, level: KillLevel): Promise<{ fired: KillLevel; result: Awaited<ReturnType<typeof fire>> }> {
+  const seg = eng.id === 'fno' ? 'FO' : 'EQ';
+  const result = await fire(level, {
+    stopNewEntries: async () => {
+      eng.manualHalt = true;
+      eng.auto = { ...eng.auto, enabled: false };
+    },
+    cancelAllOpenOrders: async () => {
+      let n = 0;
+      for (const p of eng.trader.live()) {
+        if (p.state === 'ENTRY_ACKED' && (await eng.trader.exit(p.id, 'KILL_SWITCH')).ok) n++;
+      }
+      return n;
+    },
+    cancelAllGtt: async () => 0,
+    exitAllPositions: async () => eng.trader.flattenAll(),
+    disableSegment: async (requestedSeg) => {
+      // Only disable this engine's Upstox segment on engine-scoped NUCLEAR kill.
+      if (requestedSeg !== seg) return;
+      const r = await client.killSwitch(requestedSeg, 'DISABLE');
+      if (!r.ok) throw new Error(r.error.message);
+    },
+  }, sql, eng.currentMode(), 'user');
+  if (eng.arm.mode === 'LIVE') eng.disarmToPaper();
+  return { fired: level, result };
+}
+
+/** Verify a candidate Upstox access_token against /v2/user/profile before promoting it into live auth. */
+async function verifyUpstoxAccessToken(candidate: string): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const res = await fetch('https://api.upstox.com/v2/user/profile', {
+      method: 'GET',
+      headers: { authorization: `Bearer ${candidate}`, accept: 'application/json' },
+      signal: controller.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const server = createServer(async (req, res) => {
@@ -2362,87 +2923,118 @@ const server = createServer(async (req, res) => {
   }
 
   if (url.pathname === '/health') {
-    const v = verdictNow();
+    const eqV = equity.verdict(sharedRiskInputs(equity));
+    const fnoV = fno.verdict(sharedRiskInputs(fno));
     return json(200, {
-      ok: true, mode: currentMode(), istTime: istHHMM(clock.now()), ticks: state.ticks,
-      feedStaleness: feed.staleness(), subscribed: feed.subscribedCount,
-      priceSource: priceSource(), feedIssue,
-      allowEntries: v.allowEntries, allowExits: v.allowExits, trips: v.trips.map((t) => t.id),
+      ok: true,
+      mode: equity.currentMode(),
+      istTime: istHHMM(clock.now()),
+      ticks: shared.ticks,
+      feedStaleness: feed.staleness(),
+      subscribed: feed.subscribedCount,
+      priceSource: priceSource(),
+      feedIssue,
+      allowEntries: eqV.allowEntries,
+      allowExits: eqV.allowExits,
+      trips: eqV.trips.map((t) => t.id),
+      engines: {
+        equity: { mode: equity.currentMode(), autoTrading: equity.auto.enabled, allowEntries: eqV.allowEntries, trips: eqV.trips.map((t) => t.id) },
+        fno: { mode: fno.currentMode(), autoTrading: fno.auto.enabled, allowEntries: fnoV.allowEntries, trips: fnoV.trips.map((t) => t.id) },
+      },
+      transport: transport.diagnostics(feed, portfolioFeed, client.http.limiterStats(), shared.lastTickMs),
     });
   }
 
   if (url.pathname === '/state') {
-    const snap = snapshot();
-    const v = evaluate(snap, limitsNow(), clock);
-    // Informational momentum ranking of the watched set; autonomous entries rank by hybrid quality (/analysis/live).
+    const eqInputs = sharedRiskInputs(equity);
+    const eqSnap = equity.snapshot(eqInputs);
+    const eqV = equity.verdict(eqInputs);
+    const eqCapPaise = equity.capitalPaise(account.capitalPaise);
     const ranked = stockScanner.rankUniverse([...watchlist.values()], liveBars(watchlist.keys()), {
-      minPrice: state.auto.minPrice,
-      maxPrice: state.auto.maxPrice,
+      minPrice: equity.auto.minPrice,
+      maxPrice: equity.auto.maxPrice,
     });
+    const combinedPositions = [
+      ...[...equity.trader.positions.values()].map((p) => positionView(equity, p)),
+      ...[...fno.trader.positions.values()].map((p) => positionView(fno, p)),
+    ].sort((a, b) => Number(b['openedAt'] ?? 0) - Number(a['openedAt'] ?? 0)).slice(0, 80);
+
+    const combinedSignals = [...equity.recentSignals, ...fno.recentSignals]
+      .sort((a, b) => b.generatedAt - a.generatedAt)
+      .slice(0, 50);
+
     return json(200, {
-      mode: currentMode(),
-      baseMode: state.arm.mode,
-      isArmed: currentMode() === 'LIVE',
-      armedUntilMs: state.arm.armedUntilMs,
-      liveCapable: trader.activeBroker === 'UPSTOX',
+      // Backward-compatible top-level snapshot (Equity summary + combined positions)
+      mode: equity.currentMode(),
+      baseMode: equity.arm.mode,
+      isArmed: equity.isLive(),
+      armedUntilMs: equity.arm.armedUntilMs,
+      liveCapable: equity.trader.activeBroker === 'UPSTOX',
       journalBacklog: journalBacklog.size,
-      autoTrading: state.auto.enabled,
-      autoTargetMode: state.auto.targetMode ?? 'ALL_SCANNED',
-      autoTargetSymbol: state.auto.targetSymbol ?? 'RELIANCE',
-      autoMinPrice: state.auto.minPrice ?? 0,
-      autoMaxPrice: state.auto.maxPrice ?? 500000,
-      autoTradeSide: state.auto.tradeSide,
-      strategyMode: state.strategyMode,
-      sizing: { mode: state.sizingMode, budget: state.budget, fixedQty: state.fixedQty, riskPct: state.riskPct },
+      autoTrading: equity.auto.enabled,
+      autoTargetMode: equity.auto.targetMode ?? 'ALL_SCANNED',
+      autoTargetSymbol: equity.auto.targetSymbol ?? 'RELIANCE',
+      autoMinPrice: equity.auto.minPrice ?? 0,
+      autoMaxPrice: equity.auto.maxPrice ?? 500000,
+      autoTradeSide: equity.auto.tradeSide,
+      strategyMode: equity.strategyMode,
+      sizing: equity.sizing,
       limits: {
-        maxSpendPerTrade: cfg.TF_MAX_SPEND_PER_TRADE,
-        maxDeployed: cfg.TF_MAX_DEPLOYED_CAPITAL,
-        dailyLossLimitPct: cfg.TF_DAILY_LOSS_LIMIT_PCT,
-        riskCapital: paiseToRupees(capitalPaise()),
+        ...equity.limits,
+        riskCapital: paiseToRupees(eqCapPaise),
       },
       account: {
         capital: account.capitalPaise !== null ? paiseToRupees(account.capitalPaise) : null,
         available: account.availablePaise !== null ? paiseToRupees(account.availablePaise) : null,
         marginUsed: account.usedPaise !== null ? paiseToRupees(account.usedPaise) : null,
-        marginUtilisationPct: marginUtilisationPct(),
-        maxExposure: paiseToRupees((capitalPaise() * state.auto.maxLeverage) as Paise),
+        marginUtilisationPct: equity.marginUtilisationPct(eqInputs),
+        maxExposure: paiseToRupees((eqCapPaise * equity.auto.maxLeverage) as Paise),
         at: account.at || null,
         error: account.error,
       },
-      pnl: {
-        realised: paiseToRupees(trader.realisedPnl),
-        unrealised: paiseToRupees(snap.unrealisedPnlPaise),
-        total: paiseToRupees((trader.realisedPnl + snap.unrealisedPnlPaise) as Paise),
-      },
+      pnl: equity.summaryPnl(ltpOf),
       breakers: {
-        allowEntries: v.allowEntries,
-        allowExits: v.allowExits,
-        trips: v.trips.map((t) => ({ id: t.id, detail: t.detail, allowExits: t.allowExits })),
+        allowEntries: eqV.allowEntries,
+        allowExits: eqV.allowExits,
+        trips: eqV.trips.map((t) => ({ id: t.id, detail: t.detail, allowExits: t.allowExits })),
       },
       telemetry: {
         istTime: istHHMM(clock.now()),
-        uptimeMs: clock.ms() - state.startedAt,
-        ticks: state.ticks,
+        uptimeMs: clock.ms() - shared.startedAt,
+        ticks: shared.ticks,
         feedStaleness: feed.staleness(),
         subscribedCount: feed.subscribedCount,
         priceSource: priceSource(),
         feedIssue,
-        ordersCount: trader.ordersToday,
-        signalsCount: state.signalsCount,
+        ordersCount: eqSnap.ordersToday + fno.trader.ordersToday,
+        signalsCount: equity.signalsCount + fno.signalsCount,
       },
       watchlist: [...watchlist.values()].map((w) => ({
         ...w, bars: intradayCandlesCache.get(w.instrumentKey)?.length ?? 0, autoPicked: autoPicks.has(w.instrumentKey),
       })),
-      positions: [...trader.positions.values()].sort((a, b) => b.openedAt - a.openedAt).slice(0, 50).map(positionView),
-      recentSignals,
+      positions: combinedPositions,
+      recentSignals: combinedSignals,
       rankedStocks: ranked,
       topStock: ranked[0] ?? null,
-      fno: fnoDesk.snapshot(state.fnoEnabled),
+      fno: {
+        ...(fnoDesk.snapshot(fno.fnoConfig.deskEnabled) as Record<string, unknown>),
+        autoUniverse: fnoAutoUniverseView(),
+      },
       auth: {
         hasTradingToken: tokens.trading() !== null,
         hasAnalyticsToken: tokens.data() !== null,
         tradingExpiresInMs: tokens.msUntilExpiry(),
         loginUrl: loginUrl(),
+      },
+      // Isolated 2-Engine runtime views + shared transport & AI telemetry
+      engines: {
+        equity: engineStateView(equity),
+        fno: engineStateView(fno),
+      },
+      transport: transport.diagnostics(feed, portfolioFeed, client.http.limiterStats(), shared.lastTickMs),
+      ai: {
+        localModels: 3,
+        remoteModels: aiReviewer.remoteModels(),
       },
     });
   }
@@ -2456,6 +3048,21 @@ const server = createServer(async (req, res) => {
     });
   }
 
+  if (url.pathname === '/fno/universe' && req.method === 'GET') {
+    if (fnoDesk.universe === null && masterContracts) {
+      await fnoDesk.init(masterContracts).catch(() => undefined);
+    }
+    const underlyings = fnoDesk.availableUnderlyings();
+    return json(200, {
+      total: underlyings.length,
+      pinned: fno.fnoConfig.symbols,
+      active: effectiveFnoSymbols(),
+      maxActive: MAX_EFFECTIVE_FNO_SYMBOLS,
+      underlyings,
+      autoUniverse: fnoAutoUniverseView(),
+    });
+  }
+
   if (url.pathname === '/fno/chain' && req.method === 'GET') {
     const symbol = (url.searchParams.get('underlying') ?? '').toUpperCase();
     const s = await fnoDesk.refresh(symbol);
@@ -2466,74 +3073,23 @@ const server = createServer(async (req, res) => {
     return json(200, { symbol, expiry: s.expiry, error: s.error, analytics: s.analytics, rows });
   }
 
-  if (url.pathname === '/analysis/live' && req.method === 'GET') {
-    const results = [...analyzer.results.values()];
-    const focus = state.focus ? analyzer.results.get(state.focus.instrumentKey) ?? null : null;
-    return json(200, {
-      intervalMs: cfg.TF_ANALYSIS_INTERVAL_MS,
-      mode: currentMode(),
-      auto: state.auto,
-      entriesToday: entryTally().count,
-      entriesBySession: entryTally().bySession,
-      account: {
-        riskCapital: paiseToRupees(capitalPaise()),
-        fromBroker: currentMode() === 'LIVE' && account.capitalPaise !== null,
-        available: account.availablePaise !== null ? paiseToRupees(account.availablePaise) : null,
-        marginUtilisationPct: marginUtilisationPct(),
-        maxExposure: paiseToRupees((capitalPaise() * state.auto.maxLeverage) as Paise),
-        deployed: paiseToRupees(trader.deployed()),
-      },
-      focus: state.focus ? {
-        ...state.focus,
-        analysis: focus ? analysisView(focus) : null,
-        ai: focusAi.decision ? { ...focusAi.decision, at: focusAi.at } : null,
-      } : null,
-      // Active segments only, with eligible and highest priority score + profitability first.
-      setups: (() => {
-        const ctx = decisionContext();
-        const enabledSegment = (s: LiveSetup) =>
-          s.style === 'SWING' ? state.auto.segments.swing : (state.auto.segments.intraday || state.auto.segments.fno || s.route === 'FNO');
-        const prio = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, s.route === 'FNO' ? 'FNO' : s.style) ?? null);
-        return results
-          .flatMap((a) => a.setups.filter(enabledSegment))
-          .sort((x, y) => Number(y.eligible) - Number(x.eligible) || prio(y) - prio(x) || y.quality - x.quality)
-          .map((s) => {
-            const parent = analyzer.results.get(s.instrumentKey);
-            const stripped = parent ? (analysisView({ ...parent, setups: [s] }) as { setups: unknown[] }).setups[0] : s;
-            return stripped;
-          });
-      })(),
-      analyzed: results.length,
-      autoUniverse: autoUniverseView(),
-      autoLog,
-      priceSource: priceSource(),
-      feedIssue,
-      breakers: verdictNow().trips.map((t) => ({ id: t.id, detail: t.detail })),
-      fno: {
-        deskEnabled: state.fnoEnabled,
-        instrument: cfg.TF_FNO_INSTRUMENT,
-        maxLots: cfg.TF_FNO_MAX_LOTS,
-        underlyings: [...fnoDesk.states.values()].map((d) => ({
-          symbol: d.symbol, expiry: d.expiry, lotSize: d.lotSize, error: d.error,
-          spot: ltpOf(d.underlyingKey) ?? d.chain?.spot ?? null,
-        })),
-      },
-      strategies: STRATEGY_CATALOG.map((d) => ({
-        id: d.id, name: d.name, style: d.style, timeframe: d.timeframe, approved: registry.approved(d.id)?.id ?? null,
-        record: strategyRecords.get(d.id) ?? null,
-        verdict: registry.activeVerdict(d.id),
-      })),
-      // Paper + LIVE results ranked best first separately for Intraday, Swing, and F&O.
-      paperRanking: rankingFor('INTRADAY'),
-      paperRankingSwing: rankingFor('SWING'),
-      paperRankingFno: rankingFor('FNO'),
-      pooledTargetR,
-      filterStudy: filterStudyRows,
-      recentTradeAnalyses,
-    });
+  // Engine-scoped GET routes
+  const engineGetMatch = /^\/engines\/(equity|fno)(\/.*)$/.exec(url.pathname);
+  if (engineGetMatch && req.method === 'GET') {
+    const eng = engineFor(engineGetMatch[1] as EngineId);
+    const sub = engineGetMatch[2];
+    if (sub === '/analysis') return json(200, engineAnalysisView(eng));
+    if (sub === '/auto/config') return json(200, eng.auto);
+    return json(404, { error: 'not found' });
   }
 
-  if (url.pathname === '/auto/config' && req.method === 'GET') return json(200, state.auto);
+  if (url.pathname === '/analysis/live' && req.method === 'GET') {
+    const reqEng = url.searchParams.get('engine');
+    const eng = reqEng === 'fno' ? fno : equity;
+    return json(200, engineAnalysisView(eng));
+  }
+
+  if (url.pathname === '/auto/config' && req.method === 'GET') return json(200, equity.auto);
 
   if (url.pathname === '/watchlist' && req.method === 'GET') {
     return json(200, {
@@ -2562,7 +3118,13 @@ const server = createServer(async (req, res) => {
 
   if (url.pathname === '/memory/trades' && req.method === 'GET') {
     const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') ?? 100) || 100));
-    const [trades, summary] = await Promise.all([memory.recent(limit), memory.summary(cfg.TF_MAX_DEPLOYED_CAPITAL)]);
+    const segParam = url.searchParams.get('segment')?.toUpperCase();
+    const segment: 'EQ' | 'FO' | undefined = segParam === 'EQ' || segParam === 'FO' ? segParam : undefined;
+    const capForSummary = segment === 'FO' ? fno.limits.maxDeployed : equity.limits.maxDeployed;
+    const [trades, summary] = await Promise.all([
+      memory.recent(limit, segment),
+      memory.summary(capForSummary, 1000, segment),
+    ]);
     return json(200, { trades, summary });
   }
 
@@ -2578,7 +3140,65 @@ const server = createServer(async (req, res) => {
     return json(400, { error: 'invalid JSON body' });
   }
 
-  switch (url.pathname) {
+  // Transport control routes
+  if (url.pathname === '/transport/retry-ws') {
+    transport.setForceHttp(false);
+    void feed.reconnect().catch((e) => console.error('[transport] retry-ws failed:', e));
+    return json(200, { ok: true, transport: transport.diagnostics(feed, portfolioFeed, client.http.limiterStats(), shared.lastTickMs) });
+  }
+
+  if (url.pathname === '/transport/force-http') {
+    const force = typeof body['enabled'] === 'boolean' ? body['enabled'] : !transport.isForcedHttp;
+    transport.setForceHttp(force);
+    if (force) {
+      feed.close();
+    } else {
+      void feed.reconnect().catch((e) => console.error('[transport] resume-ws failed:', e));
+    }
+    return json(200, { ok: true, forcedHttp: force, transport: transport.diagnostics(feed, portfolioFeed, client.http.limiterStats(), shared.lastTickMs) });
+  }
+
+  // Dedicated full F&O live settings endpoint
+  if (url.pathname === '/engines/fno/settings') {
+    const rawSymbols = body['symbols'];
+    const normalizedPatch: Record<string, unknown> = { ...body };
+    if (typeof rawSymbols === 'string') {
+      normalizedPatch['symbols'] = rawSymbols.split(/[\s,]+/).map((s) => s.trim().toUpperCase()).filter(Boolean);
+    } else if (Array.isArray(rawSymbols)) {
+      normalizedPatch['symbols'] = rawSymbols.map((s) => String(s).trim().toUpperCase()).filter(Boolean);
+    }
+    const parsed = FnoEngineConfigSchema.safeParse({ ...fno.fnoConfig, ...normalizedPatch });
+    if (!parsed.success) {
+      return json(400, { error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') });
+    }
+    if (parsed.data.minPremiumLossPct >= parsed.data.maxPremiumLossPct) {
+      return json(400, { error: `minPremiumLossPct (${parsed.data.minPremiumLossPct}%) must be less than maxPremiumLossPct (${parsed.data.maxPremiumLossPct}%)` });
+    }
+    fno.fnoConfig = parsed.data;
+    const err = await syncFnoDeskFromConfig();
+    if (err) return json(502, { error: err });
+    if (fno.fnoConfig.deskEnabled && fno.fnoConfig.autoUniverse && fno.fnoConfig.autoUniverseSize > 0) {
+      void refreshFnoAutoUniverse();
+    } else if (!fno.fnoConfig.autoUniverse || fno.fnoConfig.autoUniverseSize <= 0) {
+      fnoAutoUniverse.picks = [];
+      await syncFnoDeskFromConfig();
+    }
+    await audit(sql, { kind: 'MODE_CHANGE', actor: 'user', mode: fno.currentMode(), payload: { engine: 'fno', fnoConfig: fno.fnoConfig as never } });
+    persistSettings('fno');
+    return json(200, {
+      ok: true,
+      fnoConfig: fno.fnoConfig,
+      fno: { ...(fnoDesk.snapshot(fno.fnoConfig.deskEnabled) as Record<string, unknown>), autoUniverse: fnoAutoUniverseView() },
+    });
+  }
+
+  // Resolve engine-scoped route prefix `/engines/(equity|fno)/*` or fall back to legacy global path.
+  const enginePostMatch = /^\/engines\/(equity|fno)(\/.*)$/.exec(url.pathname);
+  const scopedEngine: EngineUnit | null = enginePostMatch ? engineFor(enginePostMatch[1] as EngineId) : null;
+  const targetEngine: EngineUnit = scopedEngine ?? equity;
+  const actionPath = enginePostMatch ? enginePostMatch[2]! : url.pathname;
+
+  switch (actionPath) {
     case '/auth/exchange': {
       const code = String(body['code'] ?? '');
       if (!code) return json(400, { error: 'missing code' });
@@ -2591,9 +3211,9 @@ const server = createServer(async (req, res) => {
       if (!ex.ok) return json(400, { error: ex.error.message });
       tokens.setTrading(ex.value.accessToken);
       persistTradingToken(ex.value.accessToken);
-      await audit(sql, { kind: 'TOKEN_REFRESH', actor: 'engine', mode: currentMode(), payload: { success: true } });
+      await audit(sql, { kind: 'TOKEN_REFRESH', actor: 'engine', mode: anyLiveMode(), payload: { success: true } });
       void startPortfolioFeed();
-      void feed.reconnect().catch((e) => console.error('[feed reconnect failed]', e));
+      if (!transport.isForcedHttp) void feed.reconnect().catch((e) => console.error('[feed reconnect failed]', e));
       void reverifyUpstox().catch((e) => console.error('[recovery] re-verify', e));
       return json(200, { ok: true, expiresAt: tokens.msUntilExpiry() });
     }
@@ -2604,72 +3224,72 @@ const server = createServer(async (req, res) => {
       if (!item) return json(404, { error: `${symbol} is not on the live watchlist` });
       const scored = stockScanner.rankUniverse([item], liveBars([item.instrumentKey]))[0];
       if (!scored?.tradeSetup) return json(404, { error: `not enough candles to analyse ${symbol}` });
-      const sig = stockScanner.toSignal(scored, state.strategyMode === 'SWING' ? 'SWING' : 'INTRADAY');
+      const sig = stockScanner.toSignal(scored, equity.strategyMode === 'SWING' ? 'SWING' : 'INTRADAY');
       const consensus = await aiReviewer.review(sig);
       return json(200, { stock: scored, tradeSetup: scored.tradeSetup, signal: sig, consensus, votes: consensus.votes });
     }
 
     case '/strategy/autotrade': {
-      const enabled = typeof body['enabled'] === 'boolean' ? body['enabled'] : !state.auto.enabled;
-      const targetMode = body['targetMode'] === 'SINGLE_STOCK' ? 'SINGLE_STOCK' : body['targetMode'] === 'ALL_SCANNED' ? 'ALL_SCANNED' : state.auto.targetMode ?? 'ALL_SCANNED';
+      const eng = targetEngine;
+      const enabled = typeof body['enabled'] === 'boolean' ? body['enabled'] : !eng.auto.enabled;
+      const targetMode = eng.id === 'equity'
+        ? (body['targetMode'] === 'SINGLE_STOCK' ? 'SINGLE_STOCK' : body['targetMode'] === 'ALL_SCANNED' ? 'ALL_SCANNED' : eng.auto.targetMode ?? 'ALL_SCANNED')
+        : 'ALL_SCANNED';
       const targetSymbol = typeof body['targetSymbol'] === 'string' && body['targetSymbol'].trim()
         ? body['targetSymbol'].trim().toUpperCase()
-        : state.auto.targetSymbol ?? 'RELIANCE';
+        : eng.auto.targetSymbol ?? 'RELIANCE';
 
-      // Turning autonomy off must never be refused, whatever the target.
-      if (targetMode === 'SINGLE_STOCK' && state.singleTarget?.symbol !== targetSymbol) {
+      if (eng.id === 'equity' && targetMode === 'SINGLE_STOCK' && shared.singleTarget?.symbol !== targetSymbol) {
         const bad = await setSingleTarget(targetSymbol);
         if (bad && enabled) return json(404, { error: bad });
       }
-      state.auto = {
-        ...state.auto,
+      if (eng.id === 'fno' && enabled && !eng.fnoConfig.deskEnabled) {
+        const err = await setFnoDesk(true);
+        if (err) return json(502, { error: err });
+      }
+      eng.auto = {
+        ...eng.auto,
         enabled,
         targetMode,
         targetSymbol,
       };
-      await audit(sql, { kind: 'MODE_CHANGE', actor: 'user', mode: currentMode(), payload: { auto: state.auto as never } });
-
-      persistSettings();
+      await audit(sql, { kind: 'MODE_CHANGE', actor: 'user', mode: eng.currentMode(), payload: { engine: eng.id, auto: eng.auto as never } });
+      persistSettings(eng.id);
       return json(200, {
-        autoTrading: state.auto.enabled,
-        targetMode: state.auto.targetMode,
-        targetSymbol: state.auto.targetSymbol,
+        engine: eng.id,
+        autoTrading: eng.auto.enabled,
+        targetMode: eng.auto.targetMode,
+        targetSymbol: eng.auto.targetSymbol,
       });
     }
 
     case '/strategy/target': {
+      const eng = targetEngine;
       const targetMode = body['targetMode'] === 'SINGLE_STOCK' ? 'SINGLE_STOCK' : 'ALL_SCANNED';
       const targetSymbol = typeof body['targetSymbol'] === 'string' && body['targetSymbol'].trim()
         ? body['targetSymbol'].trim().toUpperCase()
-        : state.auto.targetSymbol ?? 'RELIANCE';
+        : eng.auto.targetSymbol ?? 'RELIANCE';
 
-      if (targetMode === 'SINGLE_STOCK') {
+      if (eng.id === 'equity' && targetMode === 'SINGLE_STOCK') {
         const bad = await setSingleTarget(targetSymbol);
         if (bad) return json(404, { error: bad });
       }
-      state.auto = {
-        ...state.auto,
-        targetMode,
-        targetSymbol,
-      };
-
-      persistSettings();
-      return json(200, {
-        targetMode: state.auto.targetMode,
-        targetSymbol: state.auto.targetSymbol,
-      });
+      eng.auto = { ...eng.auto, targetMode, targetSymbol };
+      persistSettings(eng.id);
+      return json(200, { engine: eng.id, targetMode: eng.auto.targetMode, targetSymbol: eng.auto.targetSymbol });
     }
 
     case '/strategy/filters': {
-      // 1. Target Scope
-      const targetMode = body['targetMode'] === 'SINGLE_STOCK' ? 'SINGLE_STOCK' : body['targetMode'] === 'ALL_SCANNED' ? 'ALL_SCANNED' : state.auto.targetMode ?? 'ALL_SCANNED';
+      const eng = targetEngine;
+      const targetMode = eng.id === 'equity'
+        ? (body['targetMode'] === 'SINGLE_STOCK' ? 'SINGLE_STOCK' : body['targetMode'] === 'ALL_SCANNED' ? 'ALL_SCANNED' : eng.auto.targetMode ?? 'ALL_SCANNED')
+        : 'ALL_SCANNED';
       const targetSymbol = typeof body['targetSymbol'] === 'string' && body['targetSymbol'].trim()
         ? body['targetSymbol'].trim().toUpperCase()
-        : state.auto.targetSymbol ?? 'RELIANCE';
+        : eng.auto.targetSymbol ?? 'RELIANCE';
 
-      // 2. Price Filters (Rupees)
-      let minPrice = state.auto.minPrice ?? 0;
-      let maxPrice = state.auto.maxPrice ?? 500000;
+      let minPrice = eng.auto.minPrice ?? 0;
+      let maxPrice = eng.auto.maxPrice ?? 500000;
       if (body['minPrice'] !== undefined) {
         const val = Number(body['minPrice']);
         minPrice = Number.isFinite(val) && val >= 0 ? val : 0;
@@ -2678,91 +3298,73 @@ const server = createServer(async (req, res) => {
         const val = Number(body['maxPrice']);
         maxPrice = Number.isFinite(val) && val > 0 ? val : 500000;
       }
-      // An inverted range blocks every setup, which looks exactly like "no signals".
       if (minPrice > 0 && maxPrice < 500000 && minPrice > maxPrice) {
         return json(400, { error: `min price ₹${minPrice} is above max price ₹${maxPrice}` });
       }
-
-      // Validate everything that can fail before changing anything.
-      if (targetMode === 'SINGLE_STOCK') {
+      if (eng.id === 'equity' && targetMode === 'SINGLE_STOCK') {
         const bad = await setSingleTarget(targetSymbol);
         if (bad) return json(404, { error: bad });
       }
 
       const side = body['tradeSide'];
-      const tradeSide = side === 'BUY' || side === 'SELL' || side === 'BOTH' ? side : state.auto.tradeSide;
-      if (tradeSide !== state.auto.tradeSide) autoUniverse.attemptedAt = 0; // re-pick for the new direction now
+      const tradeSide = side === 'BUY' || side === 'SELL' || side === 'BOTH' ? side : eng.auto.tradeSide;
+      if (eng.id === 'equity' && tradeSide !== eng.auto.tradeSide) autoUniverse.attemptedAt = 0;
 
-      state.auto = {
-        ...state.auto,
-        targetMode,
-        targetSymbol,
-        minPrice,
-        maxPrice,
-        tradeSide,
-      };
+      eng.auto = { ...eng.auto, targetMode, targetSymbol, minPrice, maxPrice, tradeSide };
 
-      // 3. Strategy Mode — drives which segments the live loop may enter.
       const stratMode = body['strategyMode'];
-      if (stratMode === 'INTRADAY' || stratMode === 'SWING' || stratMode === 'BOTH') setStrategyMode(stratMode);
-
-      // 4. Sizing Mode & Values
-      const szMode = body['sizingMode'];
-      if (szMode === 'FIXED_QTY' || szMode === 'FIXED_BUDGET' || szMode === 'RISK_BASED') {
-        state.sizingMode = szMode;
+      if (eng.id === 'equity' && (stratMode === 'INTRADAY' || stratMode === 'SWING' || stratMode === 'BOTH')) {
+        setStrategyMode(eng, stratMode);
       }
+
+      const szMode = body['sizingMode'];
+      if (szMode === 'FIXED_QTY' || szMode === 'FIXED_BUDGET' || szMode === 'RISK_BASED') eng.sizing.mode = szMode;
       if (body['budget'] !== undefined) {
         const b = Number(body['budget']);
-        if (Number.isFinite(b) && b > 0) state.budget = b;
+        if (Number.isFinite(b) && b > 0) eng.sizing.budget = b;
       }
       if (body['fixedQty'] !== undefined) {
         const q = Number(body['fixedQty']);
-        if (Number.isFinite(q) && q > 0) state.fixedQty = Math.floor(q);
+        if (Number.isFinite(q) && q > 0) eng.sizing.fixedQty = Math.floor(q);
       }
       if (body['riskPct'] !== undefined) {
         const r = Number(body['riskPct']);
-        if (Number.isFinite(r) && r > 0 && r <= MAX_RISK_PCT) state.riskPct = r;
+        if (Number.isFinite(r) && r > 0 && r <= MAX_RISK_PCT) eng.sizing.riskPct = r;
       }
+      if (typeof body['enabled'] === 'boolean') eng.auto.enabled = body['enabled'];
 
-      // 5. Optional Auto-Trading toggle
-      if (typeof body['enabled'] === 'boolean') {
-        state.auto.enabled = body['enabled'];
-      }
       await audit(sql, {
-        kind: 'MODE_CHANGE', actor: 'user', mode: currentMode(),
-        payload: { auto: state.auto as never, strategyMode: state.strategyMode, sizingMode: state.sizingMode },
+        kind: 'MODE_CHANGE', actor: 'user', mode: eng.currentMode(),
+        payload: { engine: eng.id, auto: eng.auto as never, strategyMode: eng.strategyMode, sizingMode: eng.sizing.mode },
       });
-
-      persistSettings();
+      persistSettings(eng.id);
       return json(200, {
         ok: true,
-        autoTrading: state.auto.enabled,
-        targetMode: state.auto.targetMode,
-        targetSymbol: state.auto.targetSymbol,
-        minPrice: state.auto.minPrice,
-        maxPrice: state.auto.maxPrice,
-        tradeSide: state.auto.tradeSide,
-        strategyMode: state.strategyMode,
-        sizing: {
-          mode: state.sizingMode,
-          budget: state.budget,
-          fixedQty: state.fixedQty,
-          riskPct: state.riskPct,
-        },
+        engine: eng.id,
+        autoTrading: eng.auto.enabled,
+        targetMode: eng.auto.targetMode,
+        targetSymbol: eng.auto.targetSymbol,
+        minPrice: eng.auto.minPrice,
+        maxPrice: eng.auto.maxPrice,
+        tradeSide: eng.auto.tradeSide,
+        strategyMode: eng.strategyMode,
+        sizing: eng.sizing,
       });
     }
 
     case '/strategy/mode': {
+      const eng = targetEngine;
       const m = body['mode'];
       if (m !== 'INTRADAY' && m !== 'SWING' && m !== 'BOTH') {
         return json(400, { error: 'invalid mode; must be INTRADAY, SWING, or BOTH' });
       }
-      setStrategyMode(m);
-      persistSettings();
-      return json(200, { strategyMode: state.strategyMode });
+      setStrategyMode(eng, m);
+      persistSettings(eng.id);
+      return json(200, { engine: eng.id, strategyMode: eng.strategyMode });
     }
 
     case '/sizing': {
+      const eng = targetEngine;
       const num = (k: string): number | undefined => {
         const v = body[k];
         if (v === undefined) return undefined;
@@ -2780,12 +3382,24 @@ const server = createServer(async (req, res) => {
         return json(400, { error: 'budget, fixedQty and riskPct must be positive numbers' });
       }
       if (riskPct !== undefined && riskPct > MAX_RISK_PCT) return json(400, { error: `riskPct above ${MAX_RISK_PCT}% per trade is refused` });
-      if (mode) state.sizingMode = mode;
-      if (budget !== undefined) state.budget = budget;
-      if (fixedQty !== undefined) state.fixedQty = Math.floor(fixedQty);
-      if (riskPct !== undefined) state.riskPct = riskPct;
-      persistSettings();
-      return json(200, { sizingMode: state.sizingMode, budget: state.budget, fixedQty: state.fixedQty, riskPct: state.riskPct });
+      if (mode) eng.sizing.mode = mode;
+      if (budget !== undefined) eng.sizing.budget = budget;
+      if (fixedQty !== undefined) eng.sizing.fixedQty = Math.floor(fixedQty);
+      if (riskPct !== undefined) eng.sizing.riskPct = riskPct;
+      persistSettings(eng.id);
+      return json(200, { engine: eng.id, sizingMode: eng.sizing.mode, ...eng.sizing });
+    }
+
+    case '/limits': {
+      const eng = targetEngine;
+      const parsed = EngineLimitsSchema.safeParse({ ...eng.limits, ...body });
+      if (!parsed.success) {
+        return json(400, { error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') });
+      }
+      eng.limits = parsed.data;
+      await audit(sql, { kind: 'MODE_CHANGE', actor: 'user', mode: eng.currentMode(), payload: { engine: eng.id, limits: eng.limits as never } });
+      persistSettings(eng.id);
+      return json(200, { ok: true, engine: eng.id, limits: eng.limits });
     }
 
     case '/positions/resolve': {
@@ -2800,23 +3414,27 @@ const server = createServer(async (req, res) => {
         exitPrice = rupeesToPaise(px);
       }
       const positionId = String(body['positionId'] ?? '');
-      const r = await trader.resolveOrphan(positionId, kind === 'CLOSED' ? { kind, exitPrice, note } : { kind, note });
+      const owner = scopedEngine ?? findPosition(positionId)?.engine;
+      if (!owner) return json(404, { error: `position ${positionId} not found` });
+      const r = await owner.trader.resolveOrphan(positionId, kind === 'CLOSED' ? { kind, exitPrice, note } : { kind, note });
       if (!r.ok) return json(409, { error: r.detail });
-      const p = trader.positions.get(positionId)!;
+      const p = owner.trader.positions.get(positionId)!;
       if (kind === 'MANAGING') {
-        // Re-attach to its broker so its bracket's fills are followed again.
         if (p.broker === 'UPSTOX' && p.gttOrderId) {
-          ensureUpstoxBroker().adopt({
+          owner.ensureUpstoxBroker().adopt({
             positionId: p.id, gttOrderId: p.gttOrderId, instrumentKey: p.instrumentKey,
             side: p.side, product: p.product, entryDone: true,
           });
         } else if (p.broker === 'PAPER') {
           p.gttOrderId ??= `gtt-restored-${p.id}`;
-          paperBroker.adopt({ gttOrderId: p.gttOrderId, order: paperBracketOf(p), fillPrice: p.avgEntry ?? p.entry, exitPending: false });
+          owner.paperBroker.adopt({ gttOrderId: p.gttOrderId, order: paperBracketOf(p), fillPrice: p.avgEntry ?? p.entry, exitPending: false });
         }
       }
-      await audit(sql, { kind: 'RECONCILE', actor: 'user', mode: currentMode(), positionId, payload: { resolution: kind, note, exitPrice: exitPrice !== null ? paiseToRupees(exitPrice) : null } });
-      return json(200, { ok: true, detail: r.detail, state: p.state });
+      await audit(sql, {
+        kind: 'RECONCILE', actor: 'user', mode: owner.currentMode(), positionId,
+        payload: { engine: owner.id, resolution: kind, note, exitPrice: exitPrice !== null ? paiseToRupees(exitPrice) : null },
+      });
+      return json(200, { ok: true, engine: owner.id, detail: r.detail, state: p.state });
     }
 
     case '/watchlist/add': {
@@ -2830,68 +3448,106 @@ const server = createServer(async (req, res) => {
         if (bad) failed.push({ symbol: s, error: bad }); else added.push(s);
       }
       if (added.length === 0) return json(409, { error: failed.map((f) => f.error).join('; '), added, failed });
-      persistSettings();
+      persistSettings('equity');
       return json(200, { added, failed, size: watchlistExtra.size, max: MAX_WATCHLIST_EXTRA });
     }
 
     case '/watchlist/remove': {
       const bad = removeFromWatchlist(String(body['symbol'] ?? '').trim().toUpperCase());
       if (bad) return json(409, { error: bad });
-      persistSettings();
+      persistSettings('equity');
       return json(200, { ok: true, size: watchlistExtra.size });
     }
 
     case '/positions/exit': {
-      const r = await trader.exit(String(body['positionId'] ?? ''), 'MANUAL');
-      return json(r.ok ? 200 : 409, r.ok ? { success: true, detail: r.detail } : { error: r.detail });
+      const positionId = String(body['positionId'] ?? '');
+      const owner = scopedEngine ?? findPosition(positionId)?.engine;
+      if (!owner) return json(404, { error: `position ${positionId} not found` });
+      const r = await owner.trader.exit(positionId, 'MANUAL');
+      return json(r.ok ? 200 : 409, r.ok ? { success: true, engine: owner.id, detail: r.detail } : { error: r.detail });
     }
 
     case '/kill': {
       const level = String(url.searchParams.get('level') ?? body['level'] ?? 'SOFT') as KillLevel;
       if (level !== 'SOFT' && level !== 'HARD' && level !== 'NUCLEAR') return json(400, { error: 'invalid level' });
+
+      // Engine-scoped kill: stops/flattens ONLY the requested engine; the other engine keeps running!
+      if (scopedEngine) {
+        const { fired, result } = await killSingleEngine(scopedEngine, level);
+        return result.errors.length > 0
+          ? json(500, { error: `${scopedEngine.id} kill switch ${level} partially failed: ${result.errors.join('; ')}`, engine: scopedEngine.id, result })
+          : json(200, { engine: scopedEngine.id, fired, result });
+      }
+
+      // Global kill: supports scope='LIVE_ONLY' (leaves PAPER engines untouched) or scope='ALL' (default).
+      const scope = body['scope'] === 'LIVE_ONLY' ? 'LIVE_ONLY' : 'ALL';
+      const affected = scope === 'LIVE_ONLY'
+        ? allEngines().filter((e) => e.isLive() || e.trader.live('UPSTOX').length > 0)
+        : allEngines();
+
       const result = await fire(level, {
         stopNewEntries: async () => {
-          state.manualHalt = true;
-          state.auto = { ...state.auto, enabled: false };
+          for (const e of affected) {
+            e.manualHalt = true;
+            e.auto = { ...e.auto, enabled: false };
+          }
         },
         cancelAllOpenOrders: async () => {
           let n = 0;
-          for (const p of trader.live()) {
-            if (p.state === 'ENTRY_ACKED' && (await trader.exit(p.id, 'KILL_SWITCH')).ok) n++;
+          for (const e of affected) {
+            const list = scope === 'LIVE_ONLY' ? e.trader.live('UPSTOX') : e.trader.live();
+            for (const p of list) {
+              if (p.state === 'ENTRY_ACKED' && (await e.trader.exit(p.id, 'KILL_SWITCH')).ok) n++;
+            }
           }
           return n;
         },
-        // Brackets are cancelled inside the broker's flatten, before it exits.
         cancelAllGtt: async () => 0,
-        exitAllPositions: async () => trader.flattenAll(),
+        exitAllPositions: async () => {
+          let total = 0;
+          for (const e of affected) {
+            total += scope === 'LIVE_ONLY' ? await e.trader.flattenBroker('UPSTOX') : await e.trader.flattenAll();
+          }
+          return total;
+        },
         disableSegment: async (seg) => {
           const r = await client.killSwitch(seg, 'DISABLE');
           if (!r.ok) throw new Error(r.error.message);
         },
-      }, sql, currentMode(), 'user');
-      // Disarm on any kill: re-entering LIVE must be a fresh, deliberate act.
-      if (state.arm.mode === 'LIVE') state.arm = { mode: 'LIVE_ARMED', armedUntilMs: null, armedBy: null };
+      }, sql, anyLiveMode(), 'user');
+
+      for (const e of affected) {
+        if (e.arm.mode === 'LIVE') e.disarmToPaper();
+      }
       return result.errors.length > 0
-        ? json(500, { error: `kill switch ${level} partially failed: ${result.errors.join('; ')}`, result })
-        : json(200, { fired: level, result });
+        ? json(500, { error: `kill switch ${level} partially failed: ${result.errors.join('; ')}`, scope, result })
+        : json(200, { fired: level, scope, affected: affected.map((e) => e.id), result });
     }
 
     case '/halt/reset': {
-      if (trader.hasOrphan()) return json(409, { error: 'an ORPHANED position exists — resolve it at the broker first' });
-      state.manualHalt = false;
-      await audit(sql, { kind: 'RESUME', actor: 'user', mode: currentMode(), payload: {} });
-      return json(200, { manualHalt: false });
+      const targets = scopedEngine ? [scopedEngine] : allEngines();
+      for (const eng of targets) {
+        if (eng.trader.hasOrphan()) {
+          return json(409, { error: `${eng.id}: an ORPHANED position exists — resolve it at the broker first` });
+        }
+      }
+      for (const eng of targets) {
+        eng.manualHalt = false;
+        await audit(sql, { kind: 'RESUME', actor: 'user', mode: eng.currentMode(), payload: { engine: eng.id } });
+      }
+      return json(200, { manualHalt: false, engines: targets.map((e) => e.id) });
     }
 
     case '/mode/arm':
     case '/mode/switch':
     case '/mode/set': {
+      const eng = targetEngine;
       const requestedMode = body['mode'] ? String(body['mode']).toUpperCase() : 'LIVE';
-      if (requestedMode === 'PAPER') return json(200, await disarm({ switchedFromDashboard: true }));
+      if (requestedMode === 'PAPER') return json(200, await disarmEngine(eng, { switchedFromDashboard: true }));
 
       // Enforced here, not in the browser: a stray or scripted POST must not arm real money.
       if (body['confirmation'] !== LIVE_CONFIRMATION) {
-        return json(400, { error: `To arm LIVE, type the confirmation phrase exactly: ${LIVE_CONFIRMATION}` });
+        return json(400, { error: `To arm ${eng.id.toUpperCase()} LIVE, type the confirmation phrase exactly: ${LIVE_CONFIRMATION}` });
       }
       if (tokens.trading() === null) {
         return json(409, { error: 'No Upstox trading token — click "Login with Upstox" first to authenticate for live trading.' });
@@ -2903,38 +3559,35 @@ const server = createServer(async (req, res) => {
         return json(409, { error: `Preflight failed: ${failed.map((c) => `${c.name} (${c.detail})`).join('; ')}` });
       }
 
-      // Open paper positions stay on the paper broker; only new entries go to Upstox.
-      trader.setBroker('UPSTOX', ensureUpstoxBroker());
-      state.arm = armUntilSessionEnd(clock, 'user');
-      await audit(sql, { kind: 'ARM', actor: 'user', mode: currentMode(), payload: { until: state.arm.armedUntilMs } });
+      // Open paper positions on this engine stay on paperBroker; the other engine is untouched!
+      const arm = eng.armLive('user');
+      await audit(sql, { kind: 'ARM', actor: 'user', mode: eng.currentMode(), payload: { engine: eng.id, until: arm.armedUntilMs } });
       void startPortfolioFeed();
-      if (!feed.isConnected) void feed.reconnect().catch((e) => console.error('[feed reconnect error]', e));
-      return json(200, { mode: currentMode(), armedUntilMs: state.arm.armedUntilMs });
+      if (!transport.isForcedHttp && !feed.isConnected) void feed.reconnect().catch((e) => console.error('[feed reconnect error]', e));
+      return json(200, { engine: eng.id, mode: eng.currentMode(), armedUntilMs: arm.armedUntilMs });
     }
 
     case '/mode/disarm':
-      return json(200, await disarm({}));
+      return json(200, await disarmEngine(targetEngine, {}));
 
     case '/fno/toggle': {
-      const bad = await setFnoDesk(typeof body['enabled'] === 'boolean' ? body['enabled'] : !state.fnoEnabled);
+      const bad = await setFnoDesk(typeof body['enabled'] === 'boolean' ? body['enabled'] : !fno.fnoConfig.deskEnabled);
       if (bad) return json(502, { error: bad });
-      persistSettings();
-      return json(200, { enabled: state.fnoEnabled });
+      persistSettings('fno');
+      return json(200, { enabled: fno.fnoConfig.deskEnabled });
     }
 
     case '/auto/fno': {
-      // One switch for autonomous F&O: loads the desk when needed and allows
-      // (or stops) F&O entries. Turning it off leaves the desk for analysis.
       if (typeof body['enabled'] !== 'boolean') return json(400, { error: 'enabled must be true or false' });
       const on = body['enabled'];
       if (on) {
         const bad = await setFnoDesk(true);
         if (bad) return json(502, { error: bad });
       }
-      state.auto = { ...state.auto, segments: { ...state.auto.segments, fno: on } };
-      await audit(sql, { kind: 'MODE_CHANGE', actor: 'user', mode: currentMode(), payload: { fnoAuto: on } });
-      persistSettings();
-      return json(200, { fnoAuto: state.auto.segments.fno, deskEnabled: state.fnoEnabled });
+      fno.auto = { ...fno.auto, enabled: on, segments: { intraday: false, swing: false, fno: true } };
+      await audit(sql, { kind: 'MODE_CHANGE', actor: 'user', mode: fno.currentMode(), payload: { engine: 'fno', fnoAuto: on } });
+      persistSettings('fno');
+      return json(200, { fnoAuto: fno.auto.enabled, deskEnabled: fno.fnoConfig.deskEnabled });
     }
 
     case '/fno/analyze': {
@@ -2946,58 +3599,60 @@ const server = createServer(async (req, res) => {
     case '/analysis/focus': {
       const raw = body['symbol'];
       if (raw === null || raw === '') {
-        state.focus = null;
+        shared.focus = null;
         return json(200, { focus: null });
       }
       const symbol = String(raw ?? '').trim().toUpperCase();
       const desk = fnoDesk.states.get(symbol);
       const eq = equities.find((e) => e.symbol === symbol) ?? DEFAULT_UNIVERSE.find((u) => u.symbol === symbol);
       const instrumentKey = eq?.instrumentKey ?? desk?.signalKey;
-      if (!instrumentKey) return json(404, { error: `${symbol} not found among NSE equities${state.fnoEnabled ? ' or F&O underlyings' : ''}` });
-      state.focus = { instrumentKey, symbol };
+      if (!instrumentKey) return json(404, { error: `${symbol} not found among NSE equities${fno.fnoConfig.deskEnabled ? ' or F&O underlyings' : ''}` });
+      shared.focus = { instrumentKey, symbol };
       feed.subscribe([instrumentKey], 'full');
       await loadCandles(instrumentKey);
       focusAi.sig = '';
-      const [a] = analyzer.analyze(
+      const [a] = equityAnalyzer.analyze(
         [{ instrumentKey, symbol, cashTradeable: instrumentKey.startsWith('NSE_EQ|'), fnoUnderlying: false }],
-        registry.activeParams(), state.auto.strategies, state.auto,
-        decisionContext(),
+        registry.activeParams(), equity.auto.strategies, equity.auto,
+        decisionContext(equity),
       );
       void refreshFocusAi();
-      return json(200, { focus: state.focus, analysis: a ? analysisView(a) : null });
+      return json(200, { focus: shared.focus, analysis: a ? analysisView(a) : null });
     }
 
     case '/auto/config': {
-      const merged = {
-        ...state.auto,
-        ...body,
-        segments: { ...state.auto.segments, ...(typeof body['segments'] === 'object' && body['segments'] ? body['segments'] : {}) },
-      };
+      const eng = targetEngine;
+      const incomingSegs = typeof body['segments'] === 'object' && body['segments'] ? (body['segments'] as Record<string, unknown>) : {};
+      const forcedSegs = eng.id === 'fno'
+        ? { intraday: false, swing: false, fno: true }
+        : {
+            intraday: typeof incomingSegs['intraday'] === 'boolean' ? incomingSegs['intraday'] : eng.auto.segments.intraday,
+            swing: typeof incomingSegs['swing'] === 'boolean' ? incomingSegs['swing'] : eng.auto.segments.swing,
+            fno: false,
+          };
+      const merged = { ...eng.auto, ...body, segments: forcedSegs };
       const parsed = AutoConfigSchema.safeParse(merged);
       if (!parsed.success) {
         return json(400, { error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') });
       }
       const unknown = parsed.data.strategies.filter((id) => !STRATEGY_CATALOG.some((d) => d.id === id));
       if (unknown.length > 0) return json(400, { error: `unknown strategies: ${unknown.join(', ')}` });
-      if (parsed.data.segments.fno && !state.fnoEnabled) {
-        return json(409, { error: 'enable the F&O desk before allowing autonomous F&O entries' });
-      }
-      if (parsed.data.targetMode === 'SINGLE_STOCK' && state.singleTarget?.symbol !== parsed.data.targetSymbol.toUpperCase()) {
+      if (eng.id === 'equity' && parsed.data.targetMode === 'SINGLE_STOCK' && shared.singleTarget?.symbol !== parsed.data.targetSymbol.toUpperCase()) {
         const bad = await setSingleTarget(parsed.data.targetSymbol.toUpperCase());
         if (bad) return json(404, { error: bad });
       }
-      state.auto = parsed.data;
-      // Universe settings apply now, not in 5 minutes.
-      autoUniverse.attemptedAt = 0;
-      // Keep the dashboard's strategy mode truthful about what the loop enters.
-      const m = modeForSegments(state.auto.segments);
-      if (m) {
-        state.strategyMode = m;
-        strategyManager.setMode(m);
+      eng.auto = parsed.data;
+      if (eng.id === 'equity') {
+        autoUniverse.attemptedAt = 0;
+        const m = modeForSegments(eng.auto.segments);
+        if (m) {
+          eng.strategyMode = m;
+          strategyManager.setMode(m);
+        }
       }
-      await audit(sql, { kind: 'MODE_CHANGE', actor: 'user', mode: currentMode(), payload: { auto: state.auto as never } });
-      persistSettings();
-      return json(200, state.auto);
+      await audit(sql, { kind: 'MODE_CHANGE', actor: 'user', mode: eng.currentMode(), payload: { engine: eng.id, auto: eng.auto as never } });
+      persistSettings(eng.id);
+      return json(200, eng.auto);
     }
 
     case '/scan': {
@@ -3026,7 +3681,7 @@ const server = createServer(async (req, res) => {
       try {
         // Approval is the one human gate in the research loop; it is audited.
         const v = await registry.approve(String(body['versionId'] ?? ''), 'user');
-        await audit(sql, { kind: 'MODE_CHANGE', actor: 'user', mode: currentMode(), payload: { approved: v.id } });
+        await audit(sql, { kind: 'MODE_CHANGE', actor: 'user', mode: anyLiveMode(), payload: { approved: v.id } });
         return json(200, v);
       } catch (e) {
         return json(409, { error: e instanceof Error ? e.message : String(e) });
@@ -3042,52 +3697,88 @@ const server = createServer(async (req, res) => {
     }
 
     case '/hooks/order':
-    case '/hooks/token':
-      // Untrusted hints: they only prompt a pull of authoritative state.
-      void audit(sql, { kind: 'WEBHOOK_HINT', actor: 'webhook', mode: currentMode(), payload: { path: url.pathname } });
-      void upstoxBroker?.sync();
+      void audit(sql, { kind: 'WEBHOOK_HINT', actor: 'webhook', mode: anyLiveMode(), payload: { path: url.pathname } });
+      syncAllUpstoxBrokers();
       return json(200, { accepted: true, action: 'resynced' });
+
+    case '/hooks/token': {
+      const candidate = typeof body['access_token'] === 'string' ? body['access_token'].trim() : '';
+      if (candidate.length > 20) {
+        const verified = await verifyUpstoxAccessToken(candidate);
+        if (!verified) {
+          void audit(sql, { kind: 'WEBHOOK_HINT', actor: 'webhook', mode: anyLiveMode(), payload: { path: url.pathname, rejected: 'profile_check_failed' } });
+          return json(401, { accepted: false, error: 'access_token failed Upstox /v2/user/profile verification' });
+        }
+        tokens.setTrading(candidate);
+        persistTradingToken(candidate);
+        await audit(sql, { kind: 'TOKEN_REFRESH', actor: 'webhook', mode: anyLiveMode(), payload: { success: true, verified: true } });
+        void startPortfolioFeed();
+        if (!transport.isForcedHttp) void feed.reconnect().catch((e) => console.error('[feed reconnect failed]', e));
+        void reverifyUpstox().catch((e) => console.error('[recovery] re-verify', e));
+        return json(200, { accepted: true, action: 'token_promoted', expiresAt: tokens.msUntilExpiry() });
+      }
+      void audit(sql, { kind: 'WEBHOOK_HINT', actor: 'webhook', mode: anyLiveMode(), payload: { path: url.pathname } });
+      syncAllUpstoxBrokers();
+      return json(200, { accepted: true, action: 'resynced' });
+    }
   }
 
   return json(404, { error: 'not found' });
 });
 
 async function main(): Promise<void> {
-  console.log(`TradeForger engine booting — TF_MODE ${cfg.TF_MODE}, strategy ${cfg.TF_AUTO_TRADING_MODE}, F&O ${cfg.TF_FNO_ENABLED ? cfg.TF_FNO_INSTRUMENT : 'off'}, IST ${istHHMM(clock.now())}`);
+  console.log(`TradeForger 2-Engine Daemon booting — TF_MODE ${cfg.TF_MODE}, Equity(${cfg.TF_AUTO_TRADING_MODE}) + F&O(${cfg.TF_FNO_INSTRUMENT}), IST ${istHHMM(clock.now())}`);
   // Fail closed: without the journal the engine cannot recover positions after
   // a restart, so it does not trade at all.
   const applied = await runMigrations(sql);
   console.log(`[db] schema ${applied.length ? `migrated: ${applied.join(', ')}` : 'up to date'}`);
   await audit(sql, {
     kind: 'ENGINE_BOOT', actor: 'engine', mode: cfg.TF_MODE,
-    payload: { version: '0.3.0', sizingMode: cfg.TF_SIZING_MODE, strategyMode: cfg.TF_AUTO_TRADING_MODE, fno: cfg.TF_FNO_ENABLED },
+    payload: { version: '0.4.0-two-engine', sizingMode: cfg.TF_SIZING_MODE, strategyMode: cfg.TF_AUTO_TRADING_MODE, fno: cfg.TF_FNO_ENABLED },
   });
 
   if (cfg.TF_MODE === 'SANDBOX') {
-    console.warn('SANDBOX has no market data or GTT support (docs/00-PLAN.md §0.3) — running the PAPER broker');
+    console.warn('SANDBOX has no market data or GTT support (docs/00-PLAN.md §0.3) — running PAPER brokers');
   }
 
   const pf = await preflight(sql, client, clock, { requireTrading: wantsLiveBroker });
   for (const c of pf.checks) console.log(`  ${c.passed ? '✓' : c.hard ? '✗' : '·'} ${c.name.padEnd(20)} ${c.detail}`);
 
-  const live = wantsLiveBroker && pf.passed;
+  const liveCapableAtBoot = wantsLiveBroker && pf.passed;
   if (wantsLiveBroker && !pf.passed) {
-    console.warn('Preflight failed — running the PAPER broker; no order will reach Upstox this session');
-    state.arm = { mode: 'PAPER', armedUntilMs: null, armedBy: null };
+    console.warn('Preflight failed — booting both engines on PAPER; arm LIVE per engine once authenticated');
   }
 
-  trader = new Trader({
+  const onDryRun = (engineId: EngineId, mode: Mode, kind: string, payload: unknown): void => {
+    console.log(`[DRY RUN ${engineId.toUpperCase()} ${mode}] ${kind}`, JSON.stringify(payload));
+    void audit(sql, { kind: 'ORDER_REQUEST', actor: 'engine', mode, payload: { engine: engineId, dryRun: true, kind, payload: payload as never } });
+  };
+
+  equity = new EngineUnit({
+    id: 'equity',
     clock,
-    broker: live ? ensureUpstoxBroker() : paperBroker,
-    brokerId: live ? 'UPSTOX' : 'PAPER',
+    cfg,
+    client,
     machine: positionMachine,
-    // Never tighter than the risk sizing allows a trade, or it cuts every position before its stop (uncapped in PAPER).
-    // Always enforce real-money limits on UPSTOX positions even if the operator disarmed back to PAPER.
-    perTradeLossPaise: (broker) => (broker ?? trader.activeBroker) === 'PAPER'
-      ? UNBOUNDED_PAISE
-      : pctOf(liveCapitalPaise(), Math.max(cfg.limits.perTradeLossPct, state.riskPct)),
-    onClosed: onPositionClosed,
+    accountCapitalPaise: () => account.capitalPaise,
+    onDryRun,
+    onPositionClosed,
   });
+  fno = new EngineUnit({
+    id: 'fno',
+    clock,
+    cfg,
+    client,
+    machine: positionMachine,
+    accountCapitalPaise: () => account.capitalPaise,
+    onDryRun,
+    onPositionClosed,
+  });
+
+  if (!liveCapableAtBoot) {
+    equity.arm = { mode: 'PAPER', armedUntilMs: null, armedBy: null };
+    fno.arm = { mode: 'PAPER', armedUntilMs: null, armedBy: null };
+  }
 
   await loadMaster();
   try {
@@ -3101,14 +3792,13 @@ async function main(): Promise<void> {
   // Before the loops start: nothing may enter until every journaled position is accounted for.
   await recoverPositions();
 
-  if (state.fnoEnabled || currentMode() !== 'LIVE' || cfg.TF_FNO_UNDERLYINGS.length > 0) {
-    try {
-      await fnoDesk.init(masterContracts ?? undefined);
-      console.log(`[fno] master loaded — ${fnoDesk.universe!.size} contracts; desk: ${[...fnoDesk.states.values()].map((s) => `${s.symbol}${s.error ? ` (${s.error})` : ` ${s.expiry}`}`).join(', ')}`);
+  if (fno.fnoConfig.deskEnabled || !fno.isLive() || fno.fnoConfig.symbols.length > 0) {
+    const err = await syncFnoDeskFromConfig();
+    if (err) {
+      console.error('[fno] disabled —', err);
+    } else if (fnoDesk.universe) {
+      console.log(`[fno] master loaded — ${fnoDesk.universe.size} contracts; desk: ${[...fnoDesk.states.values()].map((s) => `${s.symbol}${s.error ? ` (${s.error})` : ` ${s.expiry}`}`).join(', ')}`);
       await fnoDesk.refreshAll();
-    } catch (e) {
-      state.fnoEnabled = false;
-      console.error('[fno] disabled — instrument master failed to load:', e instanceof Error ? e.message : e);
     }
   }
 
@@ -3125,8 +3815,8 @@ async function main(): Promise<void> {
 
   server.listen(cfg.TF_ENGINE_PORT, cfg.TF_ENGINE_HOST, () => {
     console.log(`✓ Control API on http://${cfg.TF_ENGINE_HOST}:${cfg.TF_ENGINE_PORT} (bearer auth required)`);
-    console.log(`✓ Broker: ${trader.activeBroker === 'PAPER' ? 'PAPER' : 'UPSTOX (orders only while armed)'} · mode ${currentMode()}`);
-    console.log(`✓ AI: local ensemble${cfg.GROQ_API_KEY ? ` + ${cfg.GROQ_MODEL}` : ''}`);
+    console.log(`✓ Engines active concurrently: Equity(${equity.currentMode()}, auto=${equity.auto.enabled}) + F&O(${fno.currentMode()}, auto=${fno.auto.enabled})`);
+    console.log(`✓ AI: local ensemble (3 quantitative models)${aiReviewer.remoteModels().length ? ` + ${aiReviewer.remoteModels().join(', ')}` : ''}`);
   });
 }
 
@@ -3136,7 +3826,17 @@ const shutdown = async (sig: string): Promise<void> => {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`\n${sig} — shutting down`);
-  await audit(sql, { kind: 'ENGINE_SHUTDOWN', actor: 'engine', mode: currentMode(), payload: { sig, openPositions: trader?.live().length ?? 0 } });
+  await audit(sql, {
+    kind: 'ENGINE_SHUTDOWN',
+    actor: 'engine',
+    mode: anyLiveMode(),
+    payload: {
+      sig,
+      openPositions: allLivePositions().length,
+      equityOpen: equity?.trader.live().length ?? 0,
+      fnoOpen: fno?.trader.live().length ?? 0,
+    },
+  });
   feed.close();
   portfolioFeed.close();
   server.close();

@@ -40,8 +40,8 @@ export const DEFAULT_INTRADAY: IntradayParams = {
   minAdx: 20,
   rsiUpper: 72,
   rsiLower: 28,
-  freshBars: 5,
-  minConfidence: 65,
+  freshBars: 3,
+  minConfidence: 70,
 };
 
 /**

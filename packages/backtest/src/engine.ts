@@ -294,6 +294,35 @@ export function prepareBacktest(
   const cache: Array<Signal | null | undefined> = new Array(candles.length);
   const clock = new FixedClock(new Date(0));
 
+  // Synthesize completed prior daily candles for intraday strategies (e.g. NR7_INSIDE_DAY_15M)
+  // strictly from days < current bar's IST day (zero lookahead).
+  const priorDailyForDay = new Map<number, Candle[]>();
+  if (def.style === 'INTRADAY') {
+    const dailyByDay: { day: number; candle: Candle }[] = [];
+    for (let k = 0; k < candles.length; k++) {
+      const c = candles[k]!;
+      const day = meta.day[k]!;
+      const last = dailyByDay[dailyByDay.length - 1];
+      if (!last || last.day !== day) {
+        dailyByDay.push({ day, candle: { ts: c.ts, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume } });
+      } else {
+        last.candle = {
+          ts: last.candle.ts,
+          open: last.candle.open,
+          high: Math.max(last.candle.high, c.high),
+          low: Math.min(last.candle.low, c.low),
+          close: c.close,
+          volume: last.candle.volume + c.volume,
+        };
+      }
+    }
+    const prefix: Candle[] = [];
+    for (const d of dailyByDay) {
+      priorDailyForDay.set(d.day, [...prefix]);
+      prefix.push(d.candle);
+    }
+  }
+
   const signalAt = (i: number): Signal | null => {
     const cached = cache[i];
     if (cached !== undefined) return cached;
@@ -305,7 +334,7 @@ export function prepareBacktest(
         instrumentKey: simData.instrumentKey,
         symbol: simData.symbol,
         candles: candles.slice(Math.max(0, i + 1 - lookback), i + 1),
-        higherTf: [],
+        higherTf: def.style === 'INTRADAY' ? (priorDailyForDay.get(meta.day[i]!) ?? []) : [],
         clock,
       });
     }

@@ -197,12 +197,12 @@ export interface VwapOiTrendParams {
 export const DEFAULT_VWAP_OI_TREND: VwapOiTrendParams = {
   atrPeriod: 14,
   maxChainAgeMin: 5,
-  minAdx: 20,
+  minAdx: 21,
   minPcrDelta: 0.03,
   minStopAtr: 0.75,
   maxStopAtr: 2.5,
   targetRR: 2.0,
-  minConfidence: 60,
+  minConfidence: 75,
 };
 
 /**
@@ -251,6 +251,12 @@ export class VwapOiTrendProfile implements StrategyProfile {
     const dir = long ? 1 : -1;
 
     if (rsiNow !== null && (long ? rsiNow >= 74 : rsiNow <= 26)) return null;
+    const rvol = latest(relativeVolume(candles, 20));
+    if (rvol !== null && rvol < 1.05) return null;
+    if (oi.straddleDeltaPct15m !== undefined && oi.straddleDeltaPct15m !== null && oi.straddleDeltaPct15m <= -2.0) {
+      return null;
+    }
+    if (closeLocation(last, side) < 0.55) return null;
 
     // Require intraday OI flow confirmation: accelerating near-ATM PCR or writer buildup on our side.
     const pcrDelta = oi.nearPcrDelta15m;

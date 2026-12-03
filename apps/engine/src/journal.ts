@@ -15,16 +15,16 @@ const ts = (ms: number | null): Date | null => (ms === null ? null : new Date(ms
  */
 export class PositionStore {
   private readonly sql: Sql;
-  private readonly ctx: () => { mode: Mode; sizingMode: SizingMode };
+  private readonly ctx: (p: ManagedPosition) => { mode: Mode; sizingMode: SizingMode };
 
-  constructor(sql: Sql, ctx: () => { mode: Mode; sizingMode: SizingMode }) {
+  constructor(sql: Sql, ctx: (p: ManagedPosition) => { mode: Mode; sizingMode: SizingMode }) {
     this.sql = sql;
     this.ctx = ctx;
   }
 
   /** Upsert `p` as being in `state`. Throws on failure — the caller decides whether that is fatal. */
   async save(p: ManagedPosition, state: PositionState): Promise<void> {
-    const { mode, sizingMode } = this.ctx();
+    const { mode, sizingMode } = this.ctx(p);
     const snapshot = JSON.parse(JSON.stringify({ ...p, state }));
     await this.sql`
       INSERT INTO positions (

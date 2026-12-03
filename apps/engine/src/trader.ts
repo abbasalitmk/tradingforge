@@ -72,6 +72,13 @@ export interface TradeIntent {
   readonly quality?: number;
   /** LIVE filters this PAPER entry failed and aggressive PAPER skipped. */
   readonly paperSkipped?: readonly string[];
+  /** Recorded AI consensus review metadata for post-trade accuracy studies. */
+  readonly aiMeta?: {
+    readonly verdict: string;
+    readonly grade?: string | null;
+    readonly confidence: number;
+    readonly enforced: boolean;
+  };
 }
 
 export interface ManagedPosition extends PositionRecord {
@@ -96,6 +103,12 @@ export interface ManagedPosition extends PositionRecord {
   readonly strategyVersion?: string;
   readonly quality?: number;
   readonly paperSkipped?: readonly string[];
+  readonly aiMeta?: {
+    readonly verdict: string;
+    readonly grade?: string | null;
+    readonly confidence: number;
+    readonly enforced: boolean;
+  };
   /** Best and worst per-unit excursion from the fill while open, paise (MFE ≥ 0, MAE ≤ 0). */
   mfePaise: number;
   maePaise: number;
@@ -256,14 +269,21 @@ export class Trader {
     this.positions.set(p.id, p);
   }
 
-  /** Today's realised P&L on the active broker. */
+  /** Today's realised P&L on the active broker (or a specific broker when passed). */
   get realisedPnl(): Paise { return this.ledger().realisedPnl; }
+  realisedPnlFor(broker: BrokerId): Paise { return this.ledger(broker).realisedPnl; }
   get consecutiveLosses(): number { return this.ledger().consecutiveLosses; }
+  consecutiveLossesFor(broker: BrokerId): number { return this.ledger(broker).consecutiveLosses; }
   get ordersToday(): number { return this.ledger().orderTimes.length; }
+  ordersTodayFor(broker: BrokerId): number { return this.ledger(broker).orderTimes.length; }
   get orderTimestamps(): readonly number[] { return this.ledger().orderTimes; }
+  orderTimestampsFor(broker: BrokerId): readonly number[] { return this.ledger(broker).orderTimes; }
   get rejectsLast5Min(): number {
+    return this.rejectsLast5MinFor(this.active);
+  }
+  rejectsLast5MinFor(broker: BrokerId): number {
     const cutoff = this.d.clock.ms() - REJECT_WINDOW_MS;
-    return this.ledger().rejectTimes.filter((t) => t >= cutoff).length;
+    return this.ledger(broker).rejectTimes.filter((t) => t >= cutoff).length;
   }
 
   /** Open or pending positions — on one broker when given, else all of them (all are managed). */
@@ -280,6 +300,11 @@ export class Trader {
     return this.live(broker).some((p) => p.instrumentKey === instrumentKey);
   }
 
+  /** Open or pending in this instrument on ANY broker (PAPER or UPSTOX). */
+  holdsAny(instrumentKey: string): boolean {
+    return this.live().some((p) => p.instrumentKey === instrumentKey);
+  }
+
   /** Capital the active broker's open positions lock up. */
   deployed(broker: BrokerId = this.active): Paise {
     return this.live(broker).reduce((s, p) => s + p.costPaise, 0) as Paise;
@@ -291,12 +316,17 @@ export class Trader {
     return ((p.side === 'BUY' ? px - p.avgEntry : p.avgEntry - px) * p.filledQuantity) as Paise;
   }
 
-  open(intent: TradeIntent): Promise<{ ok: true; position: ManagedPosition } | { ok: false; reason: string }> {
+  open(
+    intent: TradeIntent,
+    opts?: { readonly broker?: BrokerId },
+  ): Promise<{ ok: true; position: ManagedPosition } | { ok: false; reason: string }> {
     return this.serial(async () => {
       this.rollDay();
-      if (this.holds(intent.instrumentKey)) return { ok: false, reason: `already in ${intent.symbol}` };
+      const targetBroker: BrokerId = opts?.broker ?? this.active;
+      if (this.holds(intent.instrumentKey, targetBroker)) return { ok: false, reason: `already in ${intent.symbol}` };
       if (intent.quantity < 1) return { ok: false, reason: 'quantity below 1' };
-      const broker = this.brokers.get(this.active)!;
+      const broker = this.brokers.get(targetBroker);
+      if (!broker) return { ok: false, reason: `broker ${targetBroker} not registered` };
 
       const p: ManagedPosition = {
         id: newPositionId(),
@@ -317,7 +347,7 @@ export class Trader {
         style: intent.style,
         signalId: intent.signalId,
         product: intent.product,
-        broker: this.active,
+        broker: targetBroker,
         costPaise: intent.costPaise,
         timeStopMin: intent.timeStopMin,
         ...(intent.stall ? { stall: intent.stall } : {}),
@@ -332,6 +362,7 @@ export class Trader {
         ...(intent.strategyVersion ? { strategyVersion: intent.strategyVersion } : {}),
         ...(intent.quality !== undefined ? { quality: intent.quality } : {}),
         ...(intent.paperSkipped?.length ? { paperSkipped: intent.paperSkipped } : {}),
+        ...(intent.aiMeta ? { aiMeta: intent.aiMeta } : {}),
         mfePaise: 0,
         maePaise: 0,
         filledAt: null,
@@ -571,6 +602,26 @@ export class Trader {
         if (r.ok) n += r.value;
       }
       return n;
+    });
+  }
+
+  /**
+   * Broker-scoped flatten: closes ONLY positions on `brokerId` (e.g. 'UPSTOX'
+   * during Global Kill All Live while leaving 'PAPER' positions completely untouched).
+   */
+  flattenBroker(brokerId: BrokerId): Promise<number> {
+    return this.serial(async () => {
+      for (const p of this.live(brokerId)) {
+        if (p.state === 'MANAGING') {
+          p.exitReason = 'KILL_SWITCH';
+          await this.d.machine.transition(p, 'EXIT_TRIGGERED');
+        }
+      }
+      const b = this.brokers.get(brokerId);
+      if (!b) return 0;
+      const r = await b.exitAllPositions();
+      await b.sync();
+      return r.ok ? r.value : 0;
     });
   }
 

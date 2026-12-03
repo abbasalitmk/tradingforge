@@ -132,6 +132,92 @@ export function daysToExpiry(expiry: string, today: string): number {
   return Math.round((Date.parse(expiry) - Date.parse(today)) / 86_400_000);
 }
 
+export interface FnoUnderlyingInfo {
+  readonly symbol: string;
+  readonly underlyingKey: string;
+  readonly underlyingType: 'INDEX' | 'EQUITY';
+  readonly lotSize: number;
+  readonly nearestExpiry: string;
+}
+
+export interface FnoQuoteSample {
+  readonly ltp: number;
+  readonly prevClose?: number;
+  readonly volume: number;
+  readonly bid?: number;
+  readonly ask?: number;
+}
+
+export interface FnoAutoPick {
+  readonly symbol: string;
+  readonly underlyingKey: string;
+  readonly changePct: number;
+  readonly turnoverCr: number;
+  readonly score: number;
+}
+
+const INDEX_PRIORITY: Readonly<Record<string, number>> = {
+  NIFTY: 0,
+  BANKNIFTY: 1,
+  FINNIFTY: 2,
+  MIDCPNIFTY: 3,
+  NIFTYNXT50: 4,
+};
+
+/**
+ * Score all NSE F&O equity underlyings and return the top `limit` liquid
+ * directional movers (both bullish & bearish, since F&O trades CE + PE / FUT).
+ */
+export function pickFnoAutoUnderlyings(
+  universe: readonly FnoUnderlyingInfo[],
+  quotes: ReadonlyMap<string, FnoQuoteSample>,
+  opts: {
+    readonly exclude?: ReadonlySet<string>;
+    readonly limit: number;
+    readonly minTurnoverCr?: number;
+    readonly maxSpreadPct?: number;
+  },
+): FnoAutoPick[] {
+  if (opts.limit <= 0) return [];
+  const minTurnover = opts.minTurnoverCr ?? 10;
+  const maxSpread = opts.maxSpreadPct ?? 0.35;
+  const scored: FnoAutoPick[] = [];
+
+  for (const u of universe) {
+    if (u.underlyingType !== 'EQUITY') continue;
+    if (opts.exclude?.has(u.symbol)) continue;
+    const q = quotes.get(u.underlyingKey);
+    if (!q || !(q.ltp >= 50) || !(q.volume > 0)) continue;
+
+    const turnoverCr = (q.ltp * q.volume) / 1e7;
+    if (turnoverCr < minTurnover) continue;
+
+    if (q.bid && q.ask && q.bid > 0 && q.ask > q.bid) {
+      const spreadPct = ((q.ask - q.bid) / q.ltp) * 100;
+      if (spreadPct > maxSpread) continue;
+    }
+
+    const ref = q.prevClose && q.prevClose > 0 ? q.prevClose : q.ltp;
+    const changePct = ref > 0 ? ((q.ltp - ref) / ref) * 100 : 0;
+    const absMove = Math.abs(changePct);
+    // Avoid near-circuit extremes (> 9%) where option IV/spreads blow out.
+    if (absMove > 9) continue;
+    // Blend intraday movement (directional opportunity) with turnover depth (option liquidity).
+    const score = (absMove + 0.35) * Math.log10(Math.max(10, turnoverCr));
+    scored.push({
+      symbol: u.symbol,
+      underlyingKey: u.underlyingKey,
+      changePct: Math.round(changePct * 100) / 100,
+      turnoverCr: Math.round(turnoverCr * 10) / 10,
+      score: Math.round(score * 1000) / 1000,
+    });
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score || b.turnoverCr - a.turnoverCr)
+    .slice(0, opts.limit);
+}
+
 /** Lookup over one day's derivative contracts. */
 export class FnoUniverse {
   private readonly bySymbol = new Map<string, DerivativeContract[]>();
@@ -188,5 +274,32 @@ export class FnoUniverse {
     return (this.bySymbol.get(symbol) ?? []).find(
       (c) => c.instrumentType === type && c.expiry === expiry && c.strike === strike,
     ) ?? null;
+  }
+
+  /** Every tradeable F&O underlying in today's master (indices first, then stocks A–Z). */
+  underlyings(today: string): FnoUnderlyingInfo[] {
+    const out: FnoUnderlyingInfo[] = [];
+    for (const symbol of this.bySymbol.keys()) {
+      const fut = this.nearFuture(symbol, today);
+      if (!fut) continue;
+      const optExpiries = this.expiries(symbol, 'OPTION', today);
+      if (optExpiries.length === 0) continue;
+      out.push({
+        symbol,
+        underlyingKey: fut.underlyingKey,
+        underlyingType: fut.underlyingType,
+        lotSize: fut.lotSize,
+        nearestExpiry: optExpiries[0] ?? fut.expiry,
+      });
+    }
+    return out.sort((a, b) => {
+      if (a.underlyingType !== b.underlyingType) return a.underlyingType === 'INDEX' ? -1 : 1;
+      if (a.underlyingType === 'INDEX') {
+        const pa = INDEX_PRIORITY[a.symbol] ?? 99;
+        const pb = INDEX_PRIORITY[b.symbol] ?? 99;
+        if (pa !== pb) return pa - pb;
+      }
+      return a.symbol.localeCompare(b.symbol);
+    });
   }
 }

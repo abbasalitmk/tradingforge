@@ -1,356 +1,475 @@
-*, *::before, *::after {
-  box-sizing: border-box;
+@layer reset, tokens, base, components, utilities;
+
+@layer reset {
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
 }
 
 /* -------------------------------------------------------------------------- */
-/* Design Tokens & Theming System (Dark + Light White Mode)                   */
+/* Institutional Design Tokens & Dual Theme System (Dark + Light + System)    */
 /* -------------------------------------------------------------------------- */
 
-:root {
-  /* Default: System preference base (Light defaults with dark media query) */
-  color-scheme: light dark;
+@layer tokens {
+  :root {
+    color-scheme: light dark;
 
-  /* Surface Canvas & Panels */
-  --bg: #f8fafc;
-  --bg-subtle: #f1f5f9;
-  --panel: #ffffff;
-  --panel-hover: #f8fafc;
-  --panel-active: #f1f5f9;
-  --panel-subtle: #f1f5f9;
-  --panel-overlay: rgba(15, 23, 42, 0.45);
+    /* Surface Canvas & Panels (Light) */
+    --bg: #f4f6fa;
+    --bg-subtle: #ebeef5;
+    --panel: #ffffff;
+    --panel-hover: #f8fafd;
+    --panel-active: #eef2f8;
+    --panel-subtle: #f4f6fa;
+    --panel-overlay: rgba(9, 13, 22, 0.56);
 
-  /* Lines & Dividers */
-  --line: #e2e8f0;
-  --line-subtle: rgba(15, 23, 42, 0.06);
-  --line-strong: #cbd5e1;
+    /* Hairline Borders & Dividers */
+    --line: #dfe5ef;
+    --line-subtle: rgba(15, 23, 42, 0.06);
+    --line-strong: #c2ccd9;
+    --border: #dfe5ef;
 
-  /* Typography */
-  --fg: #0f172a;
-  --fg-secondary: #334155;
-  --muted: #64748b;
-  --muted-subtle: #94a3b8;
+    /* Typography */
+    --fg: #0b1220;
+    --fg-secondary: #334155;
+    --muted: #5f6f85;
+    --muted-subtle: #8b9bb1;
 
-  /* Primary Brand & Accents (Blue / Indigo) */
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-subtle: rgba(37, 99, 235, 0.08);
-  --accent-fg: #1d4ed8;
+    /* Primary Brand Accent (Institutional Sapphire) */
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-subtle: rgba(37, 99, 235, 0.1);
+    --accent-fg: #1d4ed8;
 
-  /* Semantic Feedback & Trading Direction */
-  --ok: #059669;
-  --ok-hover: #047857;
-  --ok-subtle: rgba(5, 150, 105, 0.1);
-  --ok-fg: #047857;
+    /* Semantic Trading Accents */
+    --ok: #059669;
+    --ok-hover: #047857;
+    --ok-subtle: rgba(5, 150, 105, 0.11);
+    --ok-fg: #047857;
 
-  --warn: #d97706;
-  --warn-hover: #b45309;
-  --warn-subtle: rgba(217, 119, 6, 0.1);
-  --warn-fg: #b45309;
+    --warn: #d97706;
+    --warn-hover: #b45309;
+    --warn-subtle: rgba(217, 119, 6, 0.11);
+    --warn-fg: #b45309;
 
-  --danger: #dc2626;
-  --danger-hover: #b91c1c;
-  --danger-subtle: rgba(220, 38, 38, 0.1);
-  --danger-fg: #b91c1c;
+    --danger: #dc2626;
+    --danger-hover: #b91c1c;
+    --danger-subtle: rgba(220, 38, 38, 0.11);
+    --danger-fg: #b91c1c;
 
-  /* Card Shadows & Elevation */
-  --card-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04), 0 1px 2px -1px rgba(0, 0, 0, 0.03);
-  --card-shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, 0.08), 0 8px 10px -6px rgba(0, 0, 0, 0.04);
-  --modal-shadow: 0 20px 40px -10px rgba(15, 23, 42, 0.2);
+    /* F&O Engine Distinct Accent (Indigo/Violet) */
+    --fno: #6366f1;
+    --fno-subtle: rgba(99, 102, 241, 0.12);
+    --fno-fg: #4f46e5;
 
-  /* Glassmorphism & Header */
-  --glass-bg: rgba(255, 255, 255, 0.88);
-  --glass-border: rgba(226, 232, 240, 0.85);
+    /* Elevation */
+    --card-shadow: 0 1px 2px rgba(11, 18, 32, 0.04), 0 1px 1px rgba(11, 18, 32, 0.02);
+    --card-shadow-lg: 0 10px 24px -6px rgba(11, 18, 32, 0.1);
+    --modal-shadow: 0 24px 56px -12px rgba(11, 18, 32, 0.28);
 
-  /* Chart & Telemetry Canvas */
-  --chart-bg: #f8fafc;
-  --chart-grid: rgba(15, 23, 42, 0.06);
-  --chart-text: #64748b;
-  --chart-crosshair: #94a3b8;
+    /* Top Bar Glass */
+    --glass-bg: rgba(255, 255, 255, 0.92);
+    --glass-border: rgba(203, 213, 225, 0.8);
 
-  /* Native UI Scrollbars & Accents */
-  --scrollbar-thumb: #cbd5e1;
-  --scrollbar-track: #f1f5f9;
-}
+    /* Charts */
+    --chart-bg: #f8fafc;
+    --chart-grid: rgba(15, 23, 42, 0.06);
+    --chart-text: #5f6f85;
+    --chart-crosshair: #94a3b8;
 
-/* System Dark Preference (when not explicitly pinned to light) */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+    /* Native Scrollbar Tokens */
+    --scrollbar-thumb: #cbd5e1;
+    --scrollbar-track: #eef2f6;
+  }
+
+  /* System Dark Mode (Institutional Deep Slate) */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+
+      --bg: #080c14;
+      --bg-subtle: #0c121e;
+      --panel: #0f1623;
+      --panel-hover: #141d2e;
+      --panel-active: #192438;
+      --panel-subtle: rgba(255, 255, 255, 0.035);
+      --panel-overlay: rgba(2, 6, 14, 0.78);
+
+      --line: #1c2638;
+      --line-subtle: rgba(255, 255, 255, 0.055);
+      --line-strong: #2d3c54;
+      --border: #1c2638;
+
+      --fg: #f1f5fb;
+      --fg-secondary: #cbd5e1;
+      --muted: #8b9bb4;
+      --muted-subtle: #607089;
+
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --accent-subtle: rgba(59, 130, 246, 0.16);
+      --accent-fg: #93c5fd;
+
+      --ok: #10b981;
+      --ok-hover: #34d399;
+      --ok-subtle: rgba(16, 185, 129, 0.15);
+      --ok-fg: #6ee7b7;
+
+      --warn: #f59e0b;
+      --warn-hover: #fbbf24;
+      --warn-subtle: rgba(245, 158, 11, 0.15);
+      --warn-fg: #fcd34d;
+
+      --danger: #ef4444;
+      --danger-hover: #f87171;
+      --danger-subtle: rgba(239, 68, 68, 0.16);
+      --danger-fg: #fca5a5;
+
+      --fno: #818cf8;
+      --fno-subtle: rgba(129, 140, 248, 0.16);
+      --fno-fg: #c7d2fe;
+
+      --card-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.4);
+      --card-shadow-lg: 0 14px 36px -6px rgba(0, 0, 0, 0.58);
+      --modal-shadow: 0 28px 64px -12px rgba(0, 0, 0, 0.8);
+
+      --glass-bg: rgba(11, 16, 27, 0.9);
+      --glass-border: rgba(255, 255, 255, 0.08);
+
+      --chart-bg: #0a0f18;
+      --chart-grid: rgba(255, 255, 255, 0.055);
+      --chart-text: #8b9bb4;
+      --chart-crosshair: #475569;
+
+      --scrollbar-thumb: #2b3950;
+      --scrollbar-track: #0c121e;
+    }
+  }
+
+  :root[data-theme="dark"],
+  :root:has(> head > meta[name="color-scheme"][content="dark"]) {
     color-scheme: dark;
 
-    --bg: #090d16;
-    --bg-subtle: #0d131f;
-    --panel: #111827;
-    --panel-hover: #162032;
-    --panel-active: #1c283f;
-    --panel-subtle: rgba(255, 255, 255, 0.04);
-    --panel-overlay: rgba(0, 0, 0, 0.7);
+    --bg: #080c14;
+    --bg-subtle: #0c121e;
+    --panel: #0f1623;
+    --panel-hover: #141d2e;
+    --panel-active: #192438;
+    --panel-subtle: rgba(255, 255, 255, 0.035);
+    --panel-overlay: rgba(2, 6, 14, 0.78);
 
-    --line: #1e293b;
-    --line-subtle: rgba(255, 255, 255, 0.06);
-    --line-strong: #334155;
+    --line: #1c2638;
+    --line-subtle: rgba(255, 255, 255, 0.055);
+    --line-strong: #2d3c54;
+    --border: #1c2638;
 
-    --fg: #f8fafc;
+    --fg: #f1f5fb;
     --fg-secondary: #cbd5e1;
-    --muted: #94a3b8;
-    --muted-subtle: #64748b;
+    --muted: #8b9bb4;
+    --muted-subtle: #607089;
 
     --accent: #3b82f6;
     --accent-hover: #60a5fa;
-    --accent-subtle: rgba(59, 130, 246, 0.14);
+    --accent-subtle: rgba(59, 130, 246, 0.16);
     --accent-fg: #93c5fd;
 
     --ok: #10b981;
     --ok-hover: #34d399;
-    --ok-subtle: rgba(16, 185, 129, 0.14);
+    --ok-subtle: rgba(16, 185, 129, 0.15);
     --ok-fg: #6ee7b7;
 
     --warn: #f59e0b;
     --warn-hover: #fbbf24;
-    --warn-subtle: rgba(245, 158, 11, 0.14);
+    --warn-subtle: rgba(245, 158, 11, 0.15);
     --warn-fg: #fcd34d;
 
     --danger: #ef4444;
     --danger-hover: #f87171;
-    --danger-subtle: rgba(239, 68, 68, 0.14);
+    --danger-subtle: rgba(239, 68, 68, 0.16);
     --danger-fg: #fca5a5;
 
-    --card-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.35);
-    --card-shadow-lg: 0 14px 34px -4px rgba(0, 0, 0, 0.5);
-    --modal-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.75);
+    --fno: #818cf8;
+    --fno-subtle: rgba(129, 140, 248, 0.16);
+    --fno-fg: #c7d2fe;
 
-    --glass-bg: rgba(17, 24, 39, 0.85);
+    --card-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.4);
+    --card-shadow-lg: 0 14px 36px -6px rgba(0, 0, 0, 0.58);
+    --modal-shadow: 0 28px 64px -12px rgba(0, 0, 0, 0.8);
+
+    --glass-bg: rgba(11, 16, 27, 0.9);
     --glass-border: rgba(255, 255, 255, 0.08);
 
-    --chart-bg: #0b0f19;
-    --chart-grid: rgba(255, 255, 255, 0.06);
-    --chart-text: #94a3b8;
+    --chart-bg: #0a0f18;
+    --chart-grid: rgba(255, 255, 255, 0.055);
+    --chart-text: #8b9bb4;
     --chart-crosshair: #475569;
 
-    --scrollbar-thumb: #334155;
-    --scrollbar-track: #0f172a;
+    --scrollbar-thumb: #2b3950;
+    --scrollbar-track: #0c121e;
+  }
+
+  :root[data-theme="light"],
+  :root:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
   }
 }
 
-/* Explicit Dark Mode Override */
-:root[data-theme="dark"],
-:root:has(> head > meta[name="color-scheme"][content="dark"]) {
-  color-scheme: dark;
+/* -------------------------------------------------------------------------- */
+/* Base Typography & Native UI Controls                                       */
+/* -------------------------------------------------------------------------- */
 
-  --bg: #090d16;
-  --bg-subtle: #0d131f;
-  --panel: #111827;
-  --panel-hover: #162032;
-  --panel-active: #1c283f;
-  --panel-subtle: rgba(255, 255, 255, 0.04);
-  --panel-overlay: rgba(0, 0, 0, 0.7);
+@layer base {
+  html, body {
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 13px;
+    line-height: 1.48;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    accent-color: var(--accent);
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+  }
 
-  --line: #1e293b;
-  --line-subtle: rgba(255, 255, 255, 0.06);
-  --line-strong: #334155;
+  /* Legacy scrollbar fallback scoped cleanly for browsers without scrollbar-color */
+  @supports not (scrollbar-color: auto) {
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: var(--scrollbar-track);
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 4px;
+    }
+  }
 
-  --fg: #f8fafc;
-  --fg-secondary: #cbd5e1;
-  --muted: #94a3b8;
-  --muted-subtle: #64748b;
+  .tabular-nums, .num, td, th {
+    font-variant-numeric: tabular-nums;
+  }
 
-  --accent: #3b82f6;
-  --accent-hover: #60a5fa;
-  --accent-subtle: rgba(59, 130, 246, 0.14);
-  --accent-fg: #93c5fd;
+  code, .mono {
+    font-family: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
 
-  --ok: #10b981;
-  --ok-hover: #34d399;
-  --ok-subtle: rgba(16, 185, 129, 0.14);
-  --ok-fg: #6ee7b7;
+  a {
+    color: var(--accent);
+    text-decoration: none;
+  }
+  a:hover {
+    color: var(--accent-hover);
+    text-decoration: underline;
+  }
 
-  --warn: #f59e0b;
-  --warn-hover: #fbbf24;
-  --warn-subtle: rgba(245, 158, 11, 0.14);
-  --warn-fg: #fcd34d;
+  button, input, select, textarea {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+  }
 
-  --danger: #ef4444;
-  --danger-hover: #f87171;
-  --danger-subtle: rgba(239, 68, 68, 0.14);
-  --danger-fg: #fca5a5;
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
 
-  --card-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.35);
-  --card-shadow-lg: 0 14px 34px -4px rgba(0, 0, 0, 0.5);
-  --modal-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.75);
+  /* Native <dialog> modal scroll containment & styling (Modern Web Guidance) */
+  dialog.tf-dialog {
+    padding: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: 14px;
+    background: var(--panel);
+    color: var(--fg);
+    box-shadow: var(--modal-shadow);
+    max-width: min(540px, calc(100vw - 24px));
+    width: 100%;
+    max-height: calc(100dvh - 32px);
+    overflow: auto;
+  }
 
-  --glass-bg: rgba(17, 24, 39, 0.85);
-  --glass-border: rgba(255, 255, 255, 0.08);
+  dialog.tf-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
 
-  --chart-bg: #0b0f19;
-  --chart-grid: rgba(255, 255, 255, 0.06);
-  --chart-text: #94a3b8;
-  --chart-crosshair: #475569;
+  dialog.tf-dialog:modal {
+    overscroll-behavior: contain;
+  }
 
-  --scrollbar-thumb: #334155;
-  --scrollbar-track: #0f172a;
-}
+  dialog.tf-dialog::backdrop {
+    background: var(--panel-overlay);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
 
-/* Explicit Light Mode Override */
-:root[data-theme="light"],
-:root:has(> head > meta[name="color-scheme"][content="light"]) {
-  color-scheme: light;
+  dialog.tf-dialog--danger {
+    border-color: var(--danger);
+  }
 
-  --bg: #f8fafc;
-  --bg-subtle: #f1f5f9;
-  --panel: #ffffff;
-  --panel-hover: #f8fafc;
-  --panel-active: #f1f5f9;
-  --panel-subtle: #f1f5f9;
-  --panel-overlay: rgba(15, 23, 42, 0.45);
+  dialog.tf-dialog--wide {
+    max-width: min(680px, calc(100vw - 24px));
+  }
 
-  --line: #e2e8f0;
-  --line-subtle: rgba(15, 23, 42, 0.06);
-  --line-strong: #cbd5e1;
+  /* Native [popover] top-layer panels */
+  .tf-popover {
+    margin: 0;
+    padding: 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    background: var(--panel);
+    color: var(--fg);
+    box-shadow: var(--card-shadow-lg);
+    width: min(360px, calc(100vw - 24px));
+    inset: 62px 16px auto auto;
+  }
 
-  --fg: #0f172a;
-  --fg-secondary: #334155;
-  --muted: #64748b;
-  --muted-subtle: #94a3b8;
-
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-subtle: rgba(37, 99, 235, 0.08);
-  --accent-fg: #1d4ed8;
-
-  --ok: #059669;
-  --ok-hover: #047857;
-  --ok-subtle: rgba(5, 150, 105, 0.1);
-  --ok-fg: #047857;
-
-  --warn: #d97706;
-  --warn-hover: #b45309;
-  --warn-subtle: rgba(217, 119, 6, 0.1);
-  --warn-fg: #b45309;
-
-  --danger: #dc2626;
-  --danger-hover: #b91c1c;
-  --danger-subtle: rgba(220, 38, 38, 0.1);
-  --danger-fg: #b91c1c;
-
-  --card-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04), 0 1px 2px -1px rgba(0, 0, 0, 0.03);
-  --card-shadow-lg: 0 10px 25px -5px rgba(0, 0, 0, 0.08), 0 8px 10px -6px rgba(0, 0, 0, 0.04);
-  --modal-shadow: 0 20px 40px -10px rgba(15, 23, 42, 0.2);
-
-  --glass-bg: rgba(255, 255, 255, 0.88);
-  --glass-border: rgba(226, 232, 240, 0.85);
-
-  --chart-bg: #f8fafc;
-  --chart-grid: rgba(15, 23, 42, 0.06);
-  --chart-text: #64748b;
-  --chart-crosshair: #94a3b8;
-
-  --scrollbar-thumb: #cbd5e1;
-  --scrollbar-track: #f1f5f9;
+  @supports not selector(:popover-open) {
+    [popover]:not(.\:popover-open) {
+      display: none;
+    }
+  }
 }
 
 /* -------------------------------------------------------------------------- */
-/* Global Element Styles & Reset                                              */
+/* Components & Institutional Shell                                           */
 /* -------------------------------------------------------------------------- */
 
-html, body {
-  margin: 0;
-  padding: 0;
-  background-color: var(--bg);
-  color: var(--fg);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  font-size: 13.5px;
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  accent-color: var(--accent);
-  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+@layer components {
+  .tf-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    min-height: 56px;
+    background: var(--glass-bg);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-bottom: 1px solid var(--line);
+    box-shadow: var(--card-shadow);
+  }
+
+  .tf-topbar-inner {
+    max-width: 1480px;
+    margin-inline: auto;
+    padding: 8px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .tf-main {
+    max-width: 1480px;
+    margin-inline: auto;
+    padding: 14px 18px 36px;
+    min-height: calc(100dvh - 56px);
+  }
+
+  .tf-engine-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: var(--panel-subtle);
+    color: var(--fg-secondary);
+    font-weight: 650;
+    font-size: 12.5px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+
+  .tf-engine-tab:hover:not(:disabled) {
+    background: var(--panel-hover);
+    border-color: var(--line-strong);
+  }
+
+  .tf-engine-tab[aria-selected="true"] {
+    background: var(--panel);
+    color: var(--fg);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent-subtle), var(--card-shadow);
+  }
+
+  .tf-engine-tab--fno[aria-selected="true"] {
+    border-color: var(--fno);
+    box-shadow: 0 0 0 1px var(--fno-subtle), var(--card-shadow);
+  }
+
+  .tf-subtab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 13px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 12.5px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+
+  .tf-subtab:hover:not(:disabled) {
+    background: var(--panel-subtle);
+    color: var(--fg);
+  }
+
+  .tf-subtab[aria-selected="true"] {
+    background: var(--panel);
+    color: var(--fg);
+    border-color: var(--line-strong);
+    font-weight: 700;
+    box-shadow: var(--card-shadow);
+  }
+
+  .tf-meter-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    overflow: hidden;
+  }
+
+  .tf-meter-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+
+  @keyframes tfPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.88); }
+  }
+
+  .pulse-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    animation: tfPulse 2s infinite ease-in-out;
+  }
 }
 
-/* Tabular figures for numbers, currency, timestamps, and metrics */
-.tabular-nums, .num, td, th {
-  font-variant-numeric: tabular-nums;
-}
-
-code, .mono {
-  font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Monaco, Consolas, monospace;
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-a {
-  color: var(--accent);
-  text-decoration: none;
-  transition: color 0.15s ease;
-}
-
-a:hover {
-  color: var(--accent-hover);
-  text-decoration: underline;
-}
-
-button, input, select, textarea {
-  font-family: inherit;
-  font-size: inherit;
-  color: inherit;
-}
-
-button:focus-visible, input:focus-visible, select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-/* Custom Scrollbars */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: var(--scrollbar-track);
-}
-
-::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb);
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: var(--muted);
-}
-
-/* Subtle transitions for theme switching */
-body, header, footer, section, div, button, input {
-  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.15s ease;
-}
-
-/* Animations */
-@keyframes tfPulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.5; transform: scale(0.9); }
-}
-
-.pulse-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  animation: tfPulse 2s infinite ease-in-out;
-}
-
-/* ── Compact, phone-friendly layout ───────────────────────────────────
-   Most components style themselves inline; these rules only tighten the
-   shell and rescue the few elements that cannot fit a phone screen. */
-html, body {
-  overflow-x: clip; /* never a sideways page scroll; wide tables scroll inside their own wrappers */
-  -webkit-text-size-adjust: 100%;
-}
-.tf-main { padding: 16px 20px 32px; }
-
-@media (max-width: 720px) {
-  .tf-header { padding: 6px 10px !important; gap: 8px; }
-  .tf-header > div, .tf-header > div > div:first-child { gap: 8px !important; }
-  .tf-hide-sm { display: none !important; }
-  .tf-main { padding: 10px 10px 24px !important; }
-  .tf-panel-body { padding: 10px !important; gap: 10px !important; }
-  .tf-dropdown { left: 0 !important; width: min(320px, calc(100vw - 28px)) !important; }
-  [role="tablist"] button { padding: 7px 11px !important; font-size: 12px !important; }
+@layer utilities {
+  @media (max-width: 760px) {
+    .tf-topbar-inner { padding: 8px 10px; gap: 8px; }
+    .tf-hide-sm { display: none !important; }
+    .tf-main { padding: 10px 10px 24px !important; }
+    .tf-panel-body { padding: 10px !important; gap: 10px !important; }
+    .tf-dropdown { left: 0 !important; width: min(320px, calc(100vw - 24px)) !important; }
+    .tf-popover { inset: 60px 10px auto 10px; width: auto; }
+  }
 }

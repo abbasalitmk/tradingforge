@@ -24,6 +24,8 @@ export interface BlotterPosition {
   exitReason?: string | null;
   product?: string;
   broker?: 'PAPER' | 'UPSTOX';
+  segment?: 'EQ' | 'FO';
+  engine?: 'equity' | 'fno';
   style?: 'INTRADAY' | 'SWING';
   strategyId?: string | null;
   quality?: number | null;
@@ -85,7 +87,8 @@ const sub: React.CSSProperties = { fontSize: 10.5, color: 'var(--muted)', margin
  * position live, and every trade closed today from the persistent trade log
  * (so it survives engine restarts), with charges and net P&L.
  */
-export default function TradeBlotter({ positions, realisedToday, unrealised, now, onExit, onResolve }: {
+export default function TradeBlotter({ engine, positions, realisedToday, unrealised, now, onExit, onResolve }: {
+  engine?: 'equity' | 'fno';
   positions: BlotterPosition[];
   realisedToday: number;
   unrealised: number;
@@ -96,13 +99,14 @@ export default function TradeBlotter({ positions, realisedToday, unrealised, now
   const narrow = useNarrow();
   const [trades, setTrades] = useState<TradeLogEntry[] | null>(null);
   const [tradesError, setTradesError] = useState<string | null>(null);
+  const segmentQuery = engine === 'fno' ? '&segment=FO' : engine === 'equity' ? '&segment=EQ' : '';
 
   const load = useCallback(async () => {
-    const r = await api<{ trades: TradeLogEntry[] }>('/api/proxy/memory/trades?limit=200');
+    const r = await api<{ trades: TradeLogEntry[] }>(`/api/proxy/memory/trades?limit=200${segmentQuery}`);
     if (!r.ok) { setTradesError(r.error); return; }
     setTradesError(null);
     setTrades(r.data.trades);
-  }, []);
+  }, [segmentQuery]);
 
   useEffect(() => {
     void load();
@@ -122,8 +126,12 @@ export default function TradeBlotter({ positions, realisedToday, unrealised, now
 
   return (
     <Panel
-      title="Trade blotter"
-      subtitle="Which stocks the engine bought or sold, live P&L on open positions, and every trade closed today (net of charges)."
+      title={engine === 'fno' ? 'F&O Trade Blotter' : engine === 'equity' ? 'Equity Trade Blotter' : 'Trade blotter'}
+      subtitle={
+        engine === 'fno'
+          ? 'Open option/futures contracts, live P&L, and closed F&O trades today (net of Indian F&O charges).'
+          : 'Open intraday & swing cash positions, live P&L, and closed equity trades today (net of charges).'
+      }
       right={<Pill color={open.length ? 'var(--accent)' : 'var(--muted)'}>{open.length} open · {closedToday.length} closed today</Pill>}
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 6 }}>
@@ -179,7 +187,7 @@ export default function TradeBlotter({ positions, realisedToday, unrealised, now
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 900 }}>
             <thead><tr style={{ borderBottom: '1px solid var(--line)' }}>
-              {['Stock', 'Position', 'Entry → LTP', 'P&L', 'Stop / Target', 'Strategy', 'Opened', 'Status', ''].map((h) => <th key={h} style={th}>{h}</th>)}
+              {[engine === 'fno' ? 'Contract' : 'Stock', 'Position', 'Entry → LTP', 'P&L', 'Stop / Target', 'Strategy', 'Opened', 'Status', ''].map((h) => <th key={h} style={th}>{h}</th>)}
             </tr></thead>
             <tbody>
               {open.map((p) => {
@@ -190,7 +198,9 @@ export default function TradeBlotter({ positions, realisedToday, unrealised, now
                     <td style={td}>
                       <strong>{p.contract?.tradingSymbol ?? p.symbol}</strong>{' '}
                       <span style={{ fontSize: 10, fontWeight: 700, color: p.broker === 'UPSTOX' ? 'var(--danger)' : 'var(--muted)' }}>{p.broker === 'UPSTOX' ? 'LIVE' : 'PAPER'}</span>
-                      <div style={sub}>{p.style === 'SWING' ? 'Swing · delivery' : 'Intraday · MIS'}{p.product ? ` (${p.product})` : ''}</div>
+                      <div style={sub}>
+                        {p.segment === 'FO' ? 'F&O · Derivative' : p.style === 'SWING' ? 'Swing · delivery' : 'Intraday · MIS'}{p.product ? ` (${p.product})` : ''}
+                      </div>
                     </td>
                     <td style={td}>
                       <span style={{ color: sideColor(p.side), fontWeight: 700 }}>{p.side === 'BUY' ? 'BOUGHT' : 'SOLD SHORT'}</span>

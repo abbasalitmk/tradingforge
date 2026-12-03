@@ -222,7 +222,14 @@ export class TradeMemory {
           ${e.stopLoss}, ${e.target}, ${e.exitTime !== null ? new Date(e.exitTime) : null}, ${e.exitPrice},
           ${e.exitReason}, ${e.slippage}, ${e.charges}, ${e.grossPnl}, ${e.netPnl}, ${e.rMultiple},
           ${e.maeR}, ${e.mfeR}, ${e.quality},
-          ${this.sql.json({ underlying: p.underlyingSymbol ?? null, contract: (p.contract ?? null) as never, product: p.product, paperSkipped: [...(e.paperSkipped ?? [])], analysis: analysis as never })}
+          ${this.sql.json({
+            underlying: p.underlyingSymbol ?? null,
+            contract: (p.contract ?? null) as never,
+            product: p.product,
+            paperSkipped: [...(e.paperSkipped ?? [])],
+            ai: (p.aiMeta ?? null) as never,
+            analysis: analysis as never,
+          })}
         ) ON CONFLICT (position_id) DO NOTHING`;
     } catch (err) {
       console.error('[trade memory] write failed', err instanceof Error ? err.message : err);
@@ -230,9 +237,12 @@ export class TradeMemory {
     return analysis;
   }
 
-  async recent(limit = 100): Promise<TradeLogEntry[]> {
-    const rows = await this.sql<Record<string, unknown>[]>`
-      SELECT * FROM trade_log ORDER BY exit_time DESC NULLS LAST LIMIT ${limit}`;
+  async recent(limit = 100, segment?: 'EQ' | 'FO'): Promise<TradeLogEntry[]> {
+    const rows = segment
+      ? await this.sql<Record<string, unknown>[]>`
+          SELECT * FROM trade_log WHERE segment = ${segment} ORDER BY exit_time DESC NULLS LAST LIMIT ${limit}`
+      : await this.sql<Record<string, unknown>[]>`
+          SELECT * FROM trade_log ORDER BY exit_time DESC NULLS LAST LIMIT ${limit}`;
     return rows.map((r) => {
       const entry: TradeLogEntry = {
         positionId: String(r['position_id']),
@@ -269,8 +279,12 @@ export class TradeMemory {
   }
 
   /** Live/paper performance per strategy, on the same metrics the backtester reports. */
-  async summary(capital: number, limit = 1000): Promise<Array<{ strategyId: string; mode: string; metrics: Metrics }>> {
-    const trades = await this.recent(limit);
+  async summary(
+    capital: number,
+    limit = 1000,
+    segment?: 'EQ' | 'FO',
+  ): Promise<Array<{ strategyId: string; mode: string; metrics: Metrics }>> {
+    const trades = await this.recent(limit, segment);
     const groups = new Map<string, TradeLogEntry[]>();
     for (const t of trades) {
       const k = `${t.strategyId ?? 'UNKNOWN'}|${t.mode}`;

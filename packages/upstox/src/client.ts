@@ -80,6 +80,8 @@ export class UpstoxClient {
       grant_type: 'authorization_code',
     });
 
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
     try {
       const res = await fetch('https://api.upstox.com/v2/login/authorization/token', {
         method: 'POST',
@@ -88,6 +90,7 @@ export class UpstoxClient {
           'content-type': 'application/x-www-form-urlencoded',
         },
         body: form.toString(),
+        signal: controller.signal,
       });
 
       const body = await res.json().catch(() => ({}));
@@ -105,7 +108,10 @@ export class UpstoxClient {
         userProfile: data,
       });
     } catch (e) {
-      return err(new UpstoxError('NETWORK', e instanceof Error ? e.message : String(e)));
+      const isAbort = e instanceof Error && e.name === 'AbortError';
+      return err(new UpstoxError(isAbort ? 'TIMEOUT' : 'NETWORK', e instanceof Error ? e.message : String(e)));
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -310,9 +316,16 @@ export class UpstoxClient {
     return ok({ requiredMargin: d.required_margin ?? 0, finalMargin: d.final_margin ?? d.required_margin ?? 0 });
   }
 
-  async placeOrder(body: Record<string, unknown>): Promise<Result<unknown, UpstoxError>> {
+  async placeOrder(
+    body: Record<string, unknown>,
+    opts: { algoName?: string } = {},
+  ): Promise<Result<unknown, UpstoxError>> {
     return this.http.request('/v3/order/place', {
-      method: 'POST', body, category: 'order', plane: 'trading',
+      method: 'POST',
+      body,
+      ...(opts.algoName ? { headers: { 'X-Algo-Name': opts.algoName } } : {}),
+      category: 'order',
+      plane: 'trading',
     });
   }
 
@@ -367,9 +380,19 @@ export class UpstoxClient {
     return uri ? ok(uri) : err(new UpstoxError('BAD_REQUEST', 'no authorized redirect URI in response'));
   }
 
-  async exitAllPositions(): Promise<Result<unknown, UpstoxError>> {
+  async exitAllPositions(opts?: {
+    segment?: 'NSE_EQ' | 'NSE_FO';
+    tag?: string;
+  }): Promise<Result<unknown, UpstoxError>> {
+    const query: Record<string, string | undefined> = {};
+    if (opts?.segment) query['segment'] = opts.segment;
+    if (opts?.tag) query['tag'] = opts.tag;
     return this.http.request('/v2/order/positions/exit', {
-      method: 'POST', body: {}, category: 'order', plane: 'trading',
+      method: 'POST',
+      ...(Object.keys(query).length > 0 ? { query } : {}),
+      body: {},
+      category: 'order',
+      plane: 'trading',
     });
   }
 

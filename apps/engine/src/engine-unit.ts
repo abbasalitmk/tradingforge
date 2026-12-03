@@ -1,0 +1,538 @@
+import { z } from 'zod';
+import {
+  type Clock,
+  type EngineId,
+  type Mode,
+  type Paise,
+  type Product,
+  type Side,
+  type SizingMode,
+  istDateKey,
+  pctOf,
+  rupeesToPaise,
+  paiseToRupees,
+} from '@tradeforger/core';
+import {
+  PaperBroker,
+  UpstoxBroker,
+  type BrokerId,
+} from '@tradeforger/broker';
+import type { UpstoxClient } from '@tradeforger/upstox';
+import type { PositionMachine } from '@tradeforger/execution';
+import {
+  type ArmState,
+  type Limits,
+  type RiskSnapshot,
+  type Verdict,
+  DEFAULT_LIMITS,
+  armUntilSessionEnd,
+  effectiveMode,
+  evaluate,
+} from '@tradeforger/safety';
+import type { AutoTradingStrategyMode } from '@tradeforger/strategy';
+import type { AiDecision } from '@tradeforger/ai';
+import {
+  AutoConfigSchema,
+  DEFAULT_AUTO,
+  type AutoConfig,
+} from './live.ts';
+import { Trader, type ManagedPosition } from './trader.ts';
+import { MAX_RISK_PCT, type EngineConfig } from './config.ts';
+
+export interface EntryTally {
+  count: number;
+  bySession: { MORNING: number; AFTERNOON: number };
+}
+
+export interface AutoLogEntry {
+  readonly at: number;
+  readonly symbol: string;
+  readonly style: 'INTRADAY' | 'SWING';
+  readonly side: Side;
+  readonly route: string;
+  readonly quality: number;
+  readonly strategyId: string;
+  readonly broker?: BrokerId;
+  readonly outcome: 'PLACED' | 'AI_BLOCKED' | 'REJECTED';
+  readonly detail: string;
+}
+
+export interface AiReviewLogEntry {
+  readonly at: number;
+  readonly mode: 'PAPER' | 'LIVE';
+  readonly symbol: string;
+  readonly strategyId: string;
+  readonly side: Side;
+  readonly verdict: 'CONFIRM' | 'CAUTION' | 'REJECT';
+  readonly grade: string | null;
+  readonly sizeMultiplier: number;
+  readonly enforced: boolean;
+  readonly remote: boolean;
+  readonly rationale: string;
+  readonly latencyMs: number;
+}
+
+export interface SignalWithAi {
+  readonly id: string;
+  readonly instrumentKey: string;
+  readonly symbol: string;
+  readonly style: 'INTRADAY' | 'SWING';
+  readonly side: Side;
+  readonly entry: Paise;
+  readonly stopLoss: Paise;
+  readonly target: Paise;
+  readonly confidence: number;
+  readonly reasons: readonly string[];
+  readonly ai: AiDecision;
+  readonly generatedAt: number;
+}
+
+export const EngineLimitsSchema = z.object({
+  maxSpendPerTrade: z.number().min(500).max(50_000_000),
+  maxDeployed: z.number().min(1_000).max(100_000_000),
+  dailyLossLimitPct: z.number().min(0.25).max(20),
+});
+export type EngineLimitsConfig = z.infer<typeof EngineLimitsSchema>;
+
+export const EngineSizingSchema = z.object({
+  mode: z.enum(['FIXED_QTY', 'FIXED_BUDGET', 'RISK_BASED']),
+  budget: z.number().min(500).max(50_000_000),
+  fixedQty: z.number().int().min(1).max(100_000),
+  riskPct: z.number().min(0.1).max(MAX_RISK_PCT),
+});
+export type EngineSizingConfig = z.infer<typeof EngineSizingSchema>;
+
+/** Complete F&O Desk + Option Plan settings editable live from Tab 2 without touching .env. */
+export const FnoEngineConfigSchema = z.object({
+  deskEnabled: z.boolean().default(true),
+  symbols: z.array(z.string().min(1).max(32)).min(1).max(25).default(['NIFTY', 'BANKNIFTY', 'FINNIFTY']),
+  instrument: z.enum(['OPTIONS', 'FUTURES']).default('OPTIONS'),
+  minDte: z.number().int().min(0).max(30).default(1),
+  targetDelta: z.number().min(0.2).max(0.85).default(0.5),
+  maxSpreadPct: z.number().min(0.2).max(15).default(3),
+  maxPremiumLossPct: z.number().min(5).max(80).default(35),
+  minPremiumLossPct: z.number().min(2).max(40).default(10),
+  maxIv: z.number().min(10).max(200).default(60),
+  maxThetaPctPerDay: z.number().min(1).max(50).default(12),
+  vetoBiasScore: z.number().min(10).max(100).default(50),
+  maxLots: z.number().int().min(1).max(50).default(2),
+  timeStopMin: z.number().int().min(0).max(360).default(30),
+  /** Automatically scan all ~180 NSE F&O equity underlyings every 10 min and rotate top trending liquid stocks alongside pinned symbols. */
+  autoUniverse: z.boolean().default(true),
+  /** How many trending F&O stocks to auto-pick (total pinned + auto capped at 25 to protect Upstox REST budget). */
+  autoUniverseSize: z.number().int().min(0).max(15).default(6),
+  chainRefreshSec: z.number().int().min(15).max(300).default(60),
+  trail: z.boolean().default(false),
+});
+export type FnoEngineConfig = z.infer<typeof FnoEngineConfigSchema>;
+
+export interface PersistedEngineUnitSettings {
+  auto: Omit<AutoConfig, 'enabled'>;
+  sizing: EngineSizingConfig;
+  limits: EngineLimitsConfig;
+  strategyMode?: AutoTradingStrategyMode;
+  watchlistExtra?: Array<{ instrumentKey: string; symbol: string; name: string }>;
+  fnoConfig?: FnoEngineConfig;
+}
+
+export interface EngineUnitDeps {
+  readonly id: EngineId;
+  readonly clock: Clock;
+  readonly cfg: EngineConfig;
+  readonly client: UpstoxClient;
+  readonly machine: PositionMachine;
+  readonly accountCapitalPaise: () => Paise | null;
+  readonly onDryRun: (engineId: EngineId, mode: Mode, kind: string, payload: unknown) => void;
+  readonly onPositionClosed: (engineId: EngineId, p: ManagedPosition) => void;
+  readonly log?: (msg: string) => void;
+}
+
+export interface SharedRiskInputs {
+  readonly ltpOf: (key: string) => number | null;
+  readonly lastTickMs: number | null;
+  readonly brokerDivergence: boolean;
+  readonly accountCapitalPaise: Paise | null;
+  readonly accountUsedPaise: Paise | null;
+  readonly accountAvailablePaise: Paise | null;
+}
+
+const UNBOUNDED_PAISE = 100_000_000_000 as Paise;
+
+/**
+ * Fully isolated runtime unit for ONE trading engine (`equity` or `fno`).
+ *
+ * Each unit owns its own:
+ *  - `arm` (`PAPER` / `LIVE_ARMED` / `LIVE`, independent arm expiry & confirmation)
+ *  - `auto` (`AutoConfig`, independent enabled toggle, filters, ranking settings)
+ *  - `sizing` & `limits` (independent budget/riskPct/maxSpend/maxDeployed/dailyLossPct)
+ *  - `paperBroker`, segment-scoped `upstoxBroker` (`NSE_EQ` vs `NSE_FO`), and `trader`
+ *  - `manualHalt`, `acting` mutex, `cooldown`, `lastExitAt`, `autoEntries`, `autoLog`, `aiReviewLog`
+ *
+ * Because `equity` and `fno` hold zero shared mutable trading state, they run
+ * simultaneously in any combination of PAPER/LIVE and Start/Pause without interference.
+ */
+export class EngineUnit {
+  readonly id: EngineId;
+  readonly segment: 'EQ' | 'FO';
+  readonly upstoxSegment: 'NSE_EQ' | 'NSE_FO';
+
+  arm: ArmState;
+  auto: AutoConfig;
+  sizing: EngineSizingConfig;
+  limits: EngineLimitsConfig;
+  strategyMode: AutoTradingStrategyMode;
+  fnoConfig: FnoEngineConfig;
+
+  manualHalt = false;
+  acting = false;
+  autoEntries: { day: string; byBroker: Partial<Record<BrokerId, EntryTally>> } = { day: '', byBroker: {} };
+  readonly cooldown = new Map<string, number>();
+  readonly lastExitAt = new Map<string, number>();
+  readonly autoLog: AutoLogEntry[] = [];
+  readonly aiReviewLog: AiReviewLogEntry[] = [];
+  readonly recentSignals: SignalWithAi[] = [];
+  signalsCount = 0;
+
+  readonly paperBroker: PaperBroker;
+  upstoxBroker: UpstoxBroker | null = null;
+  readonly trader: Trader;
+
+  private readonly clock: Clock;
+  private readonly client: UpstoxClient;
+  private readonly onDryRunCb: EngineUnitDeps['onDryRun'];
+
+  constructor(deps: EngineUnitDeps) {
+    this.id = deps.id;
+    this.segment = deps.id === 'fno' ? 'FO' : 'EQ';
+    this.upstoxSegment = deps.id === 'fno' ? 'NSE_FO' : 'NSE_EQ';
+    this.clock = deps.clock;
+    this.client = deps.client;
+    this.onDryRunCb = deps.onDryRun;
+
+    const wantsLive = deps.cfg.TF_MODE === 'LIVE' || deps.cfg.TF_MODE === 'LIVE_ARMED';
+    this.arm = {
+      mode: wantsLive ? 'LIVE_ARMED' : 'PAPER',
+      armedUntilMs: null,
+      armedBy: null,
+    };
+
+    const isFno = deps.id === 'fno';
+    this.strategyMode = isFno ? 'INTRADAY' : (deps.cfg.TF_AUTO_TRADING_MODE as AutoTradingStrategyMode);
+
+    this.auto = {
+      ...DEFAULT_AUTO,
+      enabled: deps.cfg.TF_AUTO_ENABLED && (!isFno || deps.cfg.TF_FNO_ENABLED),
+      minQuality: deps.cfg.TF_AUTO_MIN_QUALITY,
+      minRewardRisk: deps.cfg.TF_AUTO_MIN_RR,
+      tradeSide: isFno ? 'BOTH' : DEFAULT_AUTO.tradeSide,
+      segments: isFno
+        ? { intraday: false, swing: false, fno: true }
+        : {
+            intraday: deps.cfg.TF_AUTO_TRADING_MODE !== 'SWING',
+            swing: deps.cfg.TF_AUTO_TRADING_MODE !== 'INTRADAY',
+            fno: false,
+          },
+    };
+
+    this.sizing = {
+      mode: deps.cfg.TF_SIZING_MODE as SizingMode,
+      budget: deps.cfg.TF_BUDGET,
+      fixedQty: deps.cfg.TF_FIXED_QTY ?? 10,
+      riskPct: Math.min(deps.cfg.TF_RISK_PCT, MAX_RISK_PCT),
+    };
+
+    this.limits = {
+      maxSpendPerTrade: deps.cfg.TF_MAX_SPEND_PER_TRADE,
+      maxDeployed: deps.cfg.TF_MAX_DEPLOYED_CAPITAL,
+      dailyLossLimitPct: deps.cfg.TF_DAILY_LOSS_LIMIT_PCT,
+    };
+
+    this.fnoConfig = {
+      deskEnabled: true,
+      symbols: [...new Set(deps.cfg.TF_FNO_UNDERLYINGS.map((s) => s.toUpperCase()))],
+      instrument: deps.cfg.TF_FNO_INSTRUMENT,
+      minDte: deps.cfg.TF_FNO_MIN_DTE,
+      targetDelta: deps.cfg.TF_FNO_TARGET_DELTA,
+      maxSpreadPct: deps.cfg.TF_FNO_MAX_SPREAD_PCT,
+      maxPremiumLossPct: deps.cfg.TF_FNO_MAX_PREMIUM_LOSS_PCT,
+      minPremiumLossPct: 10,
+      maxIv: deps.cfg.TF_FNO_MAX_IV,
+      maxThetaPctPerDay: 12,
+      vetoBiasScore: 50,
+      maxLots: deps.cfg.TF_FNO_MAX_LOTS,
+      timeStopMin: deps.cfg.TF_FNO_TIME_STOP_MIN,
+      autoUniverse: true,
+      autoUniverseSize: 6,
+      chainRefreshSec: deps.cfg.TF_FNO_CHAIN_REFRESH_SEC,
+      trail: false,
+    };
+
+    this.paperBroker = new PaperBroker(this.clock);
+    this.trader = new Trader({
+      clock: this.clock,
+      broker: this.paperBroker,
+      brokerId: 'PAPER',
+      machine: deps.machine,
+      // Never tighter than risk sizing allows (uncapped in PAPER; real-money limits on UPSTOX even if disarmed).
+      perTradeLossPaise: (b) => (b ?? this.trader.activeBroker) === 'PAPER'
+        ? UNBOUNDED_PAISE
+        : pctOf(this.liveCapitalPaise(deps.accountCapitalPaise()), Math.max(deps.cfg.limits.perTradeLossPct, this.sizing.riskPct)),
+      onClosed: (p) => deps.onPositionClosed(this.id, p),
+      ...(deps.log ? { log: deps.log } : {}),
+    });
+  }
+
+  /** Effective execution mode right now (handles session-end arm expiry automatically). */
+  currentMode(): Mode {
+    return effectiveMode(this.arm, this.clock);
+  }
+
+  isLive(): boolean {
+    return this.currentMode() === 'LIVE';
+  }
+
+  ensureUpstoxBroker(): UpstoxBroker {
+    if (!this.upstoxBroker) {
+      this.upstoxBroker = new UpstoxBroker({
+        client: this.client,
+        clock: this.clock,
+        segment: this.upstoxSegment,
+        modeGate: () => this.currentMode(),
+        onDryRun: (kind, payload) => this.onDryRunCb(this.id, this.currentMode(), kind, payload),
+      });
+      this.trader.register('UPSTOX', this.upstoxBroker);
+    }
+    return this.upstoxBroker;
+  }
+
+  /** Arm ONLY this engine for LIVE trading until session end; open PAPER positions remain managed on PaperBroker. */
+  armLive(actor = 'user'): ArmState {
+    this.trader.setBroker('UPSTOX', this.ensureUpstoxBroker());
+    this.arm = armUntilSessionEnd(this.clock, actor);
+    return this.arm;
+  }
+
+  /** Disarm ONLY this engine back to PAPER; open UPSTOX positions remain managed on UpstoxBroker. */
+  disarmToPaper(): { mode: Mode; openLiveCount: number } {
+    this.arm = { mode: 'PAPER', armedUntilMs: null, armedBy: null };
+    this.trader.setBroker('PAPER', this.paperBroker);
+    return { mode: this.currentMode(), openLiveCount: this.trader.live('UPSTOX').length };
+  }
+
+  /**
+   * Reconcile session-end LIVE arm expiry: once `armedUntilMs` has passed,
+   * automatically switch `activeBroker` back to PAPER so the engine is never
+   * left dry-running against UPSTOX after 15:30 IST.
+   */
+  reconcileArmExpiry(): boolean {
+    if (this.arm.mode === 'LIVE' && effectiveMode(this.arm, this.clock) !== 'LIVE') {
+      this.disarmToPaper();
+      return true;
+    }
+    return false;
+  }
+
+  rollAutoDay(): void {
+    const today = istDateKey(this.clock.now());
+    if (this.autoEntries.day !== today) {
+      this.autoEntries = { day: today, byBroker: {} };
+    }
+  }
+
+  entryTally(broker: BrokerId = this.trader.activeBroker): EntryTally {
+    this.rollAutoDay();
+    return (this.autoEntries.byBroker[broker] ??= { count: 0, bySession: { MORNING: 0, AFTERNOON: 0 } });
+  }
+
+  exitKey(broker: BrokerId, symbol: string): string {
+    return `${broker}|${symbol}`;
+  }
+
+  recordExitTime(broker: BrokerId, symbol: string, atMs: number): void {
+    this.lastExitAt.set(this.exitKey(broker, symbol), atMs);
+  }
+
+  reentryWaitSec(symbol: string, broker: BrokerId = this.trader.activeBroker): number {
+    const cooldownMs = this.auto.reentryCooldownMin * 60_000;
+    const last = this.lastExitAt.get(this.exitKey(broker, symbol)) ?? 0;
+    return Math.max(0, Math.ceil((last + cooldownMs - this.clock.ms()) / 1000));
+  }
+
+  liveCapitalPaise(accountCapitalPaise: Paise | null): Paise {
+    const cap = rupeesToPaise(this.limits.maxDeployed);
+    if (accountCapitalPaise === null || accountCapitalPaise <= 0) return cap;
+    return Math.min(accountCapitalPaise, cap) as Paise;
+  }
+
+  capitalPaise(accountCapitalPaise: Paise | null, broker: BrokerId = this.trader.activeBroker): Paise {
+    return broker === 'PAPER'
+      ? rupeesToPaise(this.auto.paperCapital)
+      : this.liveCapitalPaise(accountCapitalPaise);
+  }
+
+  exposureRoomPaise(
+    product: Product,
+    accountCapitalPaise: Paise | null,
+    broker: BrokerId = this.trader.activeBroker,
+  ): Paise {
+    if (broker === 'PAPER') return UNBOUNDED_PAISE;
+    const deployed = this.trader.deployed('UPSTOX');
+    const ceiling = rupeesToPaise(this.limits.maxDeployed) - deployed;
+    const mult = product === 'I' ? this.auto.maxLeverage : 1;
+    return Math.max(0, Math.min(ceiling, this.capitalPaise(accountCapitalPaise, 'UPSTOX') * mult - deployed)) as Paise;
+  }
+
+  limitsNow(broker: BrokerId = this.trader.activeBroker): Limits {
+    const base: Limits = {
+      ...DEFAULT_LIMITS,
+      maxSpendPerTradePaise: rupeesToPaise(this.limits.maxSpendPerTrade),
+      maxDeployedCapitalPaise: rupeesToPaise(this.limits.maxDeployed),
+      dailyLossPct: this.limits.dailyLossLimitPct,
+    };
+    if (broker !== 'PAPER') {
+      return {
+        ...base,
+        maxConcurrentPositions: this.auto.maxOpenPositions,
+        qualityOffWindow: this.auto.offWindowQuality,
+      };
+    }
+    return {
+      ...base,
+      maxSpendPerTradePaise: UNBOUNDED_PAISE,
+      maxDeployedCapitalPaise: UNBOUNDED_PAISE,
+      maxConcurrentPositions: this.auto.paperMaxOpenPositions,
+      maxConsecutiveLosses: 1_000,
+      dailyLossPct: 100,
+      perTradeLossPct: 100,
+      maxOrdersPerDay: Math.max(base.maxOrdersPerDay, this.auto.paperMaxEntriesPerDay * 3),
+      maxOrdersPerMinute: Math.max(base.maxOrdersPerMinute, 30),
+      allowAnyMarketHour: true,
+    };
+  }
+
+  marginUtilisationPct(inputs: SharedRiskInputs, broker: BrokerId = this.trader.activeBroker): number {
+    if (broker === 'PAPER' || this.currentMode() !== 'LIVE') return 0;
+    if (!inputs.accountCapitalPaise || inputs.accountCapitalPaise <= 0 || inputs.accountUsedPaise === null) return 0;
+    return Math.round((inputs.accountUsedPaise / inputs.accountCapitalPaise) * 1000) / 10;
+  }
+
+  unrealisedTotal(ltpOf: (key: string) => number | null, broker: BrokerId = this.trader.activeBroker): Paise {
+    return this.trader
+      .live(broker)
+      .reduce((s, p) => s + this.trader.unrealised(p, ltpOf(p.instrumentKey)), 0) as Paise;
+  }
+
+  snapshot(inputs: SharedRiskInputs, broker: BrokerId = this.trader.activeBroker): RiskSnapshot {
+    const isPaper = broker === 'PAPER';
+    const cap = this.capitalPaise(inputs.accountCapitalPaise, broker);
+    const liveOpen = this.trader.live(broker);
+    const unreal = this.unrealisedTotal(inputs.ltpOf, broker);
+    const realised = this.trader.realisedPnlFor(broker);
+
+    let worst = 0;
+    for (const p of liveOpen) {
+      worst = Math.min(worst, this.trader.unrealised(p, inputs.ltpOf(p.instrumentKey)));
+    }
+
+    return {
+      startingCapitalPaise: cap,
+      realisedPnlPaise: realised,
+      unrealisedPnlPaise: unreal,
+      openPositions: liveOpen.length,
+      ordersToday: this.trader.ordersTodayFor(broker),
+      consecutiveLosses: this.trader.consecutiveLossesFor(broker),
+      rejectsLast5Min: this.trader.rejectsLast5MinFor(broker),
+      orderTimestamps: this.trader.orderTimestampsFor(broker),
+      lastTickMs: inputs.lastTickMs,
+      marginUtilisationPct: this.marginUtilisationPct(inputs, broker),
+      divergenceDetected: this.trader.hasOrphan() || (!isPaper && inputs.brokerDivergence),
+      manualHalt: this.manualHalt,
+      worstOpenLossPaise: Math.abs(worst) as Paise,
+    };
+  }
+
+  verdict(inputs: SharedRiskInputs, broker: BrokerId = this.trader.activeBroker): Verdict {
+    return evaluate(this.snapshot(inputs, broker), this.limitsNow(broker), this.clock);
+  }
+
+  logAuto(entry: AutoLogEntry): void {
+    this.autoLog.unshift(entry);
+    if (this.autoLog.length > 50) this.autoLog.pop();
+  }
+
+  logAiReview(entry: AiReviewLogEntry): void {
+    this.aiReviewLog.unshift(entry);
+    if (this.aiReviewLog.length > 40) this.aiReviewLog.pop();
+  }
+
+  recordRecentSignal(sig: SignalWithAi): void {
+    this.recentSignals.unshift(sig);
+    if (this.recentSignals.length > 50) this.recentSignals.pop();
+    this.signalsCount += 1;
+  }
+
+  toPersisted(extra?: { watchlistExtra?: Array<{ instrumentKey: string; symbol: string; name: string }> }): PersistedEngineUnitSettings {
+    const { enabled: _ignored, ...auto } = this.auto;
+    return {
+      auto,
+      sizing: { ...this.sizing },
+      limits: { ...this.limits },
+      ...(this.id === 'equity' ? { strategyMode: this.strategyMode } : {}),
+      ...(this.id === 'equity' && extra?.watchlistExtra ? { watchlistExtra: extra.watchlistExtra } : {}),
+      ...(this.id === 'fno' ? { fnoConfig: { ...this.fnoConfig, symbols: [...this.fnoConfig.symbols] } } : {}),
+    };
+  }
+
+  hydratePersisted(saved: Partial<PersistedEngineUnitSettings>): void {
+    if (saved.auto) {
+      const mergedSegments = this.id === 'fno'
+        ? { intraday: false, swing: false, fno: true }
+        : {
+            intraday: saved.auto.segments?.intraday ?? this.auto.segments.intraday,
+            swing: saved.auto.segments?.swing ?? this.auto.segments.swing,
+            fno: false,
+          };
+      const parsed = AutoConfigSchema.safeParse({
+        ...this.auto,
+        ...saved.auto,
+        enabled: this.auto.enabled, // Autonomy never auto-enables from DB across crash/restart unless TF_AUTO_ENABLED=true
+        segments: mergedSegments,
+      });
+      if (parsed.success) this.auto = parsed.data;
+    }
+
+    if (saved.sizing) {
+      const s = EngineSizingSchema.safeParse(saved.sizing);
+      if (s.success) this.sizing = s.data;
+    }
+
+    if (saved.limits) {
+      const l = EngineLimitsSchema.safeParse(saved.limits);
+      if (l.success) this.limits = l.data;
+    }
+
+    if (this.id === 'equity' && saved.strategyMode) {
+      this.strategyMode = saved.strategyMode;
+    }
+
+    if (this.id === 'fno' && saved.fnoConfig) {
+      const f = FnoEngineConfigSchema.safeParse({ ...this.fnoConfig, ...saved.fnoConfig });
+      if (f.success) this.fnoConfig = f.data;
+    }
+  }
+
+  /** Helper formatting capital metrics cleanly for API snapshots. */
+  summaryPnl(ltpOf: (key: string) => number | null, broker: BrokerId = this.trader.activeBroker): {
+    realised: number;
+    unrealised: number;
+    total: number;
+  } {
+    const realised = this.trader.realisedPnlFor(broker);
+    const unrealised = this.unrealisedTotal(ltpOf, broker);
+    return {
+      realised: paiseToRupees(realised),
+      unrealised: paiseToRupees(unrealised),
+      total: paiseToRupees((realised + unrealised) as Paise),
+    };
+  }
+}

@@ -25,14 +25,40 @@ export const INSTRUMENT_LIMITS: Record<FeedMode, number> = {
  */
 export const MAX_CONNECTIONS = 2;
 
+interface DecodedQuote {
+  readonly bidQ?: string | number;
+  readonly bidP?: number;
+  readonly askQ?: string | number;
+  readonly askP?: number;
+}
+
+interface DecodedGreeks {
+  readonly delta?: number;
+  readonly theta?: number;
+  readonly gamma?: number;
+  readonly vega?: number;
+}
+
 interface Decoded {
   type?: string;
   feeds?: Record<string, {
     ltpc?: { ltp?: number; ltt?: string | number; ltq?: string | number; cp?: number };
+    firstLevelWithGreeks?: {
+      ltpc?: { ltp?: number; ltt?: string | number; ltq?: string | number; cp?: number };
+      firstDepth?: DecodedQuote;
+      optionGreeks?: DecodedGreeks;
+      vtt?: string | number;
+      oi?: number;
+      iv?: number;
+    };
     fullFeed?: {
       marketFF?: {
         ltpc?: { ltp?: number; ltq?: string | number; cp?: number };
+        marketLevel?: { bidAskQuote?: DecodedQuote[] };
+        optionGreeks?: DecodedGreeks;
         vtt?: string | number;
+        oi?: number;
+        iv?: number;
         atp?: number;
       };
       indexFF?: { ltpc?: { ltp?: number; ltq?: string | number; cp?: number } };
@@ -50,12 +76,7 @@ export interface MarketFeedEvents {
 }
 
 /**
- * Upstox V3 market data feed.
- *
- * Two things this gets right that the previous stockwatch implementation did
- * not: it actually decodes the protobuf (the old one called JSON.parse on a
- * binary frame, so it never worked), and it sends subscription messages as
- * BINARY frames, which Upstox requires — a text frame is silently ignored.
+ * Upstox V3 market data feed (Protobuf + binary subscription frames).
  */
 export class MarketFeed extends EventEmitter {
   private ws: WebSocket | null = null;
@@ -70,12 +91,14 @@ export class MarketFeed extends EventEmitter {
   private connecting: Promise<void> | null = null;
   private readonly clock: Clock;
   private readonly getUrl: () => Promise<string>;
+  private readonly autoReconnect: boolean;
   private lastTickMs: number | null = null;
 
-  constructor(getUrl: () => Promise<string>, clock: Clock) {
+  constructor(getUrl: () => Promise<string>, clock: Clock, opts: { autoReconnect?: boolean } = {}) {
     super();
     this.getUrl = getUrl;
     this.clock = clock;
+    this.autoReconnect = opts.autoReconnect ?? true;
   }
 
   /** Milliseconds since the last tick — the feed-staleness breaker reads this. */
@@ -103,9 +126,6 @@ export class MarketFeed extends EventEmitter {
   private detachSocket(ws: WebSocket | null): void {
     if (!ws) return;
     ws.removeAllListeners();
-    // Terminating a socket still CONNECTING emits 'error' on the next tick; with
-    // no listener left, Node throws and the whole engine dies — e.g. arming
-    // LIVE or refreshing the token during a reconnect.
     ws.on('error', () => {});
     try {
       ws.terminate();
@@ -117,9 +137,6 @@ export class MarketFeed extends EventEmitter {
   private loadProto(): protobuf.Type {
     if (this.responseType) return this.responseType;
     const file = join(dirname(fileURLToPath(import.meta.url)), 'MarketDataFeedV3.proto');
-    // loadSync, not parse(readFileSync(...)): the schema imports
-    // google/protobuf/wrappers.proto, and only the loader resolves protobufjs's
-    // bundled common types. Parsing the raw string fails on DoubleValue.
     this.root = protobuf.loadSync(file);
     this.responseType = this.root.lookupType(
       'com.upstox.marketdatafeederv3udapi.rpc.proto.FeedResponse',
@@ -141,7 +158,7 @@ export class MarketFeed extends EventEmitter {
       const url = await this.getUrl();
       if (this.closing || myEpoch !== this.epoch) return;
 
-      const ws = new WebSocket(url);
+      const ws = new WebSocket(url, { followRedirects: true });
       ws.binaryType = 'nodebuffer';
       this.ws = ws;
 
@@ -156,7 +173,8 @@ export class MarketFeed extends EventEmitter {
         if (this.ws !== ws || myEpoch !== this.epoch) return;
         try {
           const decoded = type.decode(data);
-          const obj = type.toObject(decoded, { longs: String, defaults: true }) as Decoded;
+          // enums: String ensures FeedResponse.type decodes as 'live_feed'/'initial_feed' instead of 1/0.
+          const obj = type.toObject(decoded, { longs: String, enums: String, defaults: true }) as Decoded;
           this.handle(obj);
         } catch (e) {
           this.emit('error', e instanceof Error ? e : new Error(String(e)));
@@ -167,7 +185,7 @@ export class MarketFeed extends EventEmitter {
         if (this.ws !== ws || myEpoch !== this.epoch) return;
         this.ws = null;
         this.emit('close', code, reason.toString());
-        if (!this.closing) void this.scheduleReconnect();
+        if (!this.closing && this.autoReconnect) void this.scheduleReconnect();
       });
 
       ws.on('error', (e: Error) => {
@@ -188,19 +206,35 @@ export class MarketFeed extends EventEmitter {
     const ts = msg.currentTs ? Number(msg.currentTs) : this.clock.ms();
 
     for (const [instrumentKey, feed] of Object.entries(msg.feeds ?? {})) {
-      const ltpc = feed.ltpc
-        ?? feed.fullFeed?.marketFF?.ltpc
-        ?? feed.fullFeed?.indexFF?.ltpc;
+      const mff = feed.fullFeed?.marketFF;
+      const flg = feed.firstLevelWithGreeks;
+      const ltpc = feed.ltpc ?? flg?.ltpc ?? mff?.ltpc ?? feed.fullFeed?.indexFF?.ltpc;
       if (!ltpc?.ltp) continue;
+
+      const bestDepth = flg?.firstDepth ?? mff?.marketLevel?.bidAskQuote?.[0];
+      const greeks = flg?.optionGreeks ?? mff?.optionGreeks;
+      const volRaw = flg?.vtt ?? mff?.vtt;
+      const oi = flg?.oi ?? mff?.oi;
+      const iv = flg?.iv ?? mff?.iv;
 
       const tick: Tick = {
         instrumentKey,
         ltp: ltpc.ltp,
         ...(ltpc.ltq !== undefined ? { ltq: Number(ltpc.ltq) } : {}),
-        ...(feed.fullFeed?.marketFF?.vtt !== undefined
-          ? { volume: Number(feed.fullFeed.marketFF.vtt) }
-          : {}),
+        ...(volRaw !== undefined ? { volume: Number(volRaw) } : {}),
         ...(ltpc.cp !== undefined ? { close: ltpc.cp } : {}),
+        ...(bestDepth?.bidP ? { bid: bestDepth.bidP } : {}),
+        ...(bestDepth?.askP ? { ask: bestDepth.askP } : {}),
+        ...(bestDepth?.bidQ !== undefined ? { bidQty: Number(bestDepth.bidQ) } : {}),
+        ...(bestDepth?.askQ !== undefined ? { askQty: Number(bestDepth.askQ) } : {}),
+        ...(oi !== undefined && oi !== 0 ? { oi } : {}),
+        ...(iv !== undefined && iv !== 0 ? { iv } : {}),
+        ...(greeks?.delta !== undefined ? { delta: greeks.delta } : {}),
+        ...(greeks?.gamma !== undefined ? { gamma: greeks.gamma } : {}),
+        ...(greeks?.theta !== undefined ? { theta: greeks.theta } : {}),
+        ...(greeks?.vega !== undefined ? { vega: greeks.vega } : {}),
+        ...(mff?.atp !== undefined && mff.atp !== 0 ? { atp: mff.atp } : {}),
+        source: 'WS',
         ts,
       };
       this.lastTickMs = this.clock.ms();
@@ -208,15 +242,33 @@ export class MarketFeed extends EventEmitter {
     }
   }
 
-  /** Subscription messages MUST be binary; Upstox ignores text frames. */
+  /** Subscription messages MUST be binary; Upstox ignores text frames. Chunks <=500 keys per frame. */
   private send(method: 'sub' | 'unsub' | 'change_mode', mode: FeedMode, keys: string[]): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    const payload = {
-      guid: `tf-${this.clock.ms()}`,
-      method,
-      data: { mode, instrumentKeys: keys },
-    };
-    this.ws.send(Buffer.from(JSON.stringify(payload)));
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || keys.length === 0) return;
+    const CHUNK = 500;
+    for (let i = 0; i < keys.length; i += CHUNK) {
+      const slice = keys.slice(i, i + CHUNK);
+      const payload = {
+        guid: `tf-${this.clock.ms()}-${i}`,
+        method,
+        data: { mode, instrumentKeys: slice },
+      };
+      this.ws.send(Buffer.from(JSON.stringify(payload)));
+    }
+  }
+
+  /** Switch already-subscribed keys to a new FeedMode without unsubscribe/resubscribe churn. */
+  changeMode(keys: readonly string[], mode: FeedMode): string[] {
+    const changed: string[] = [];
+    for (const k of keys) {
+      const prev = this.subscriptions.get(k);
+      if (prev && prev !== mode) {
+        this.subscriptions.set(k, mode);
+        changed.push(k);
+      }
+    }
+    if (changed.length > 0) this.send('change_mode', mode, changed);
+    return changed;
   }
 
   subscribe(keys: readonly string[], mode: FeedMode = 'full'): { accepted: string[]; rejected: string[] } {
@@ -224,16 +276,24 @@ export class MarketFeed extends EventEmitter {
     const current = [...this.subscriptions.values()].filter((m) => m === mode).length;
     const room = Math.max(0, limit - current);
 
-    const accepted = keys.slice(0, room);
-    const rejected = keys.slice(room);
+    const fresh = keys.filter((k) => this.subscriptions.get(k) !== mode);
+    const already = keys.filter((k) => this.subscriptions.get(k) === mode);
+    const acceptedNew = fresh.slice(0, room);
+    const rejected = fresh.slice(room);
 
-    for (const k of accepted) this.subscriptions.set(k, mode);
-    if (accepted.length > 0) this.send('sub', mode, [...accepted]);
-    return { accepted: [...accepted], rejected: [...rejected] };
+    const toUpgrade: string[] = [];
+    const toSub: string[] = [];
+    for (const k of acceptedNew) {
+      const existing = this.subscriptions.get(k);
+      this.subscriptions.set(k, mode);
+      if (existing && existing !== mode) toUpgrade.push(k);
+      else toSub.push(k);
+    }
+    if (toSub.length > 0) this.send('sub', mode, toSub);
+    if (toUpgrade.length > 0) this.send('change_mode', mode, toUpgrade);
+    return { accepted: [...already, ...acceptedNew], rejected: [...rejected] };
   }
 
-  /** Unsubscribe aggressively as the watchlist rotates — the instrument budget
-   *  is the binding constraint on how wide the scanner can look. */
   unsubscribe(keys: readonly string[]): void {
     const byMode = new Map<FeedMode, string[]>();
     for (const k of keys) {
@@ -262,8 +322,6 @@ export class MarketFeed extends EventEmitter {
     const myEpoch = this.epoch;
     this.reconnecting = true;
     this.reconnects += 1;
-    // Cap at 30s. An unbounded backoff during market hours is worse than
-    // hammering: a feed that reconnects at minute 40 has missed the session.
     const delay = Math.min(1000 * 2 ** this.reconnects, 30_000);
     await new Promise<void>((r) => {
       this.reconnectTimer = setTimeout(() => {
@@ -299,5 +357,13 @@ export class MarketFeed extends EventEmitter {
 
   get subscribedCount(): number {
     return this.subscriptions.size;
+  }
+
+  subscriptionCountsByMode(): Record<'ltpc' | 'full' | 'option_greeks', number> {
+    const out = { ltpc: 0, full: 0, option_greeks: 0 };
+    for (const mode of this.subscriptions.values()) {
+      if (mode === 'ltpc' || mode === 'full' || mode === 'option_greeks') out[mode] += 1;
+    }
+    return out;
   }
 }
