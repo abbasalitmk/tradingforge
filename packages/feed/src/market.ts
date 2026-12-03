@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import protobuf from 'protobufjs';
 import WebSocket from 'ws';
 import type { Tick, Clock } from '@tradeforger/core';
+import { closeSocket, isRefusal, refusalBackoffMs } from './socket.ts';
 
 export type FeedMode = 'ltpc' | 'full' | 'option_greeks' | 'full_d30';
 
@@ -93,6 +94,11 @@ export class MarketFeed extends EventEmitter {
   private readonly getUrl: () => Promise<string>;
   private readonly autoReconnect: boolean;
   private lastTickMs: number | null = null;
+  /** Consecutive refusals by Upstox (401/403/429); reset when a socket opens. */
+  private refusals = 0;
+  private refusedUntilMs: number | null = null;
+  /** The previous socket's close handshake; a new socket never opens before it settles. */
+  private pendingClose: Promise<void> = Promise.resolve();
 
   constructor(getUrl: () => Promise<string>, clock: Clock, opts: { autoReconnect?: boolean } = {}) {
     super();
@@ -123,15 +129,19 @@ export class MarketFeed extends EventEmitter {
     this.reconnecting = false;
   }
 
-  private detachSocket(ws: WebSocket | null): void {
-    if (!ws) return;
-    ws.removeAllListeners();
-    ws.on('error', () => {});
-    try {
-      ws.terminate();
-    } catch {
-      try { ws.close(); } catch { /* ignore already closed */ }
-    }
+  /** Milliseconds left before Upstox may be asked again after a refusal; 0 when not backing off. */
+  refusalWaitMs(): number {
+    return this.refusedUntilMs === null ? 0 : Math.max(0, this.refusedUntilMs - this.clock.ms());
+  }
+
+  private noteRefusal(): void {
+    this.refusals += 1;
+    this.refusedUntilMs = this.clock.ms() + refusalBackoffMs(this.refusals);
+  }
+
+  /** Close `ws` gracefully in the background; the next connect waits for it. */
+  private retire(ws: WebSocket | null): void {
+    if (ws) this.pendingClose = closeSocket(ws);
   }
 
   private loadProto(): protobuf.Type {
@@ -152,7 +162,10 @@ export class MarketFeed extends EventEmitter {
     const run = (async () => {
       const old = this.ws;
       this.ws = null;
-      this.detachSocket(old);
+      this.retire(old);
+      // One socket at a time: Upstox counts a connection until its close completes.
+      await this.pendingClose;
+      if (this.closing || myEpoch !== this.epoch) return;
 
       const type = this.loadProto();
       const url = await this.getUrl();
@@ -165,6 +178,8 @@ export class MarketFeed extends EventEmitter {
       ws.on('open', () => {
         if (this.ws !== ws || myEpoch !== this.epoch) return;
         this.reconnects = 0;
+        this.refusals = 0;
+        this.refusedUntilMs = null;
         this.emit('open');
         if (this.subscriptions.size > 0) this.resubscribe();
       });
@@ -190,6 +205,8 @@ export class MarketFeed extends EventEmitter {
 
       ws.on('error', (e: Error) => {
         if (this.ws !== ws || myEpoch !== this.epoch) return;
+        // The handshake error arrives before 'close', so the reconnect it schedules already waits.
+        if (isRefusal(e)) this.noteRefusal();
         this.emit('error', e);
       });
     })().finally(() => {
@@ -322,7 +339,7 @@ export class MarketFeed extends EventEmitter {
     const myEpoch = this.epoch;
     this.reconnecting = true;
     this.reconnects += 1;
-    const delay = Math.min(1000 * 2 ** this.reconnects, 30_000);
+    const delay = Math.max(Math.min(1000 * 2 ** this.reconnects, 30_000), this.refusalWaitMs());
     await new Promise<void>((r) => {
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null;
@@ -334,7 +351,9 @@ export class MarketFeed extends EventEmitter {
     try {
       await this.connect();
     } catch (e) {
-      this.emit('error', e instanceof Error ? e : new Error(String(e)));
+      const err = e instanceof Error ? e : new Error(String(e));
+      if (isRefusal(err)) this.noteRefusal();
+      this.emit('error', err);
       void this.scheduleReconnect();
     }
   }
@@ -345,10 +364,24 @@ export class MarketFeed extends EventEmitter {
     this.clearReconnectTimer();
     const old = this.ws;
     this.ws = null;
-    this.detachSocket(old);
+    this.retire(old);
   }
 
-  async reconnect(): Promise<void> {
+  /** Close and wait for the close handshake (bounded), e.g. before the process exits. */
+  async closeGracefully(): Promise<void> {
+    this.close();
+    await this.pendingClose;
+  }
+
+  /**
+   * Drop the current socket and connect afresh. While Upstox is refusing us
+   * (see `refusalWaitMs`) an unforced call does nothing — the scheduled retry
+   * comes when the backoff ends. `force` is for an operator's retry or a new
+   * token, either of which may have fixed the refusal.
+   */
+  async reconnect(opts: { readonly force?: boolean } = {}): Promise<void> {
+    if (!opts.force && this.refusalWaitMs() > 0) return;
+    if (opts.force) this.refusedUntilMs = null;
     this.reconnects = 0;
     this.close();
     this.connecting = null;

@@ -228,7 +228,7 @@ export class UpstoxClient {
     if (!r.ok) return r;
     const parsed = S.wsAuthorizeResponse.safeParse(r.value);
     const uri = parsed.success
-      ? (parsed.data.data.authorizedRedirectUri ?? parsed.data.data.authorized_redirect_uri)
+      ? (parsed.data.data.authorized_redirect_uri ?? parsed.data.data.authorizedRedirectUri)
       : undefined;
     return uri ? ok(uri) : err(new UpstoxError('BAD_REQUEST', 'no authorized redirect URI in response'));
   }
@@ -375,7 +375,7 @@ export class UpstoxClient {
     if (!r.ok) return r;
     const parsed = S.wsAuthorizeResponse.safeParse(r.value);
     const uri = parsed.success
-      ? (parsed.data.data.authorizedRedirectUri ?? parsed.data.data.authorized_redirect_uri)
+      ? (parsed.data.data.authorized_redirect_uri ?? parsed.data.data.authorizedRedirectUri)
       : undefined;
     return uri ? ok(uri) : err(new UpstoxError('BAD_REQUEST', 'no authorized redirect URI in response'));
   }

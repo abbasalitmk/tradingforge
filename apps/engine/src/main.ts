@@ -484,7 +484,8 @@ async function reconcileLivePositions(): Promise<void> {
 
 const feed = new MarketFeed(async () => {
   const r = await client.marketFeedUrl();
-  if (!r.ok) throw new Error(r.error.message);
+  // The kind prefix (TOKEN_INVALID, RATE_LIMITED…) lets the feed tell a refusal from a blip.
+  if (!r.ok) throw new Error(`${r.error.kind}: ${r.error.message}`);
   return r.value;
 }, clock);
 
@@ -539,13 +540,14 @@ feed.on('error', (e) => {
   if (/\b403\b/.test(e.message)) {
     // Upstox answers 403 with an empty body when the account's WebSocket slots
     // are taken; say so once instead of logging the same line every reconnect.
+    const retryMin = Math.max(1, Math.round(feed.refusalWaitMs() / 60_000));
     if (!feedIssue?.startsWith('Upstox refused')) {
       console.error('[feed] Upstox refused the market-data WebSocket (HTTP 403, empty body). Upstox allows 2 WebSocket '
         + 'connections per account across every app and device; another session using this account or API key holds '
         + 'them, or Upstox is refusing this key — check other running engines/scripts, then ask Upstox support. '
-        + 'Prices fall back to REST polling every 2 s meanwhile.');
+        + `Prices fall back to REST polling meanwhile; the next WebSocket attempt is in ${retryMin} min (backoff 5 → 10 → 15 min).`);
     }
-    feedIssue = 'Upstox refused the WebSocket (HTTP 403) — another session on this Upstox account holds both connection slots, or Upstox is refusing this API key';
+    feedIssue = `Upstox refused the WebSocket (HTTP 403) — another session on this Upstox account holds both connection slots, or Upstox is refusing this API key. Next attempt in ${retryMin} min.`;
     return;
   }
   feedIssue = e.message;
@@ -578,7 +580,7 @@ feed.on('close', (c, r) => {
 // The second (and last) WebSocket the standard tier allows. Shared across Equity & F&O LIVE brokers.
 const portfolioFeed = new PortfolioFeed(async () => {
   const r = await client.portfolioFeedUrl();
-  if (!r.ok) throw new Error(r.error.message);
+  if (!r.ok) throw new Error(`${r.error.kind}: ${r.error.message}`);
   return r.value;
 }, clock);
 const syncAllUpstoxBrokers = (): void => {
@@ -3169,7 +3171,7 @@ const server = createServer(async (req, res) => {
   // Transport control routes
   if (url.pathname === '/transport/retry-ws') {
     transport.setForceHttp(false);
-    void feed.reconnect().catch((e) => console.error('[transport] retry-ws failed:', e));
+    void feed.reconnect({ force: true }).catch((e) => console.error('[transport] retry-ws failed:', e));
     return json(200, { ok: true, transport: transport.diagnostics(feed, portfolioFeed, client.http.limiterStats(), shared.lastTickMs) });
   }
 
@@ -3179,7 +3181,7 @@ const server = createServer(async (req, res) => {
     if (force) {
       feed.close();
     } else {
-      void feed.reconnect().catch((e) => console.error('[transport] resume-ws failed:', e));
+      void feed.reconnect({ force: true }).catch((e) => console.error('[transport] resume-ws failed:', e));
     }
     return json(200, { ok: true, forcedHttp: force, transport: transport.diagnostics(feed, portfolioFeed, client.http.limiterStats(), shared.lastTickMs) });
   }
@@ -3239,7 +3241,7 @@ const server = createServer(async (req, res) => {
       persistTradingToken(ex.value.accessToken);
       await audit(sql, { kind: 'TOKEN_REFRESH', actor: 'engine', mode: anyLiveMode(), payload: { success: true } });
       void startPortfolioFeed();
-      if (!transport.isForcedHttp) void feed.reconnect().catch((e) => console.error('[feed reconnect failed]', e));
+      if (!transport.isForcedHttp) void feed.reconnect({ force: true }).catch((e) => console.error('[feed reconnect failed]', e));
       void reverifyUpstox().catch((e) => console.error('[recovery] re-verify', e));
       return json(200, { ok: true, expiresAt: tokens.msUntilExpiry() });
     }
@@ -3739,7 +3741,7 @@ const server = createServer(async (req, res) => {
         persistTradingToken(candidate);
         await audit(sql, { kind: 'TOKEN_REFRESH', actor: 'webhook', mode: anyLiveMode(), payload: { success: true, verified: true } });
         void startPortfolioFeed();
-        if (!transport.isForcedHttp) void feed.reconnect().catch((e) => console.error('[feed reconnect failed]', e));
+        if (!transport.isForcedHttp) void feed.reconnect({ force: true }).catch((e) => console.error('[feed reconnect failed]', e));
         void reverifyUpstox().catch((e) => console.error('[recovery] re-verify', e));
         return json(200, { accepted: true, action: 'token_promoted', expiresAt: tokens.msUntilExpiry() });
       }
@@ -3863,8 +3865,8 @@ const shutdown = async (sig: string): Promise<void> => {
       fnoOpen: fno?.trader.live().length ?? 0,
     },
   });
-  feed.close();
-  portfolioFeed.close();
+  // Close frames let Upstox free both connection slots now, not at its own timeout.
+  await Promise.allSettled([feed.closeGracefully(), portfolioFeed.closeGracefully()]);
   server.close();
   await closeDb();
   process.exit(0);
