@@ -97,8 +97,9 @@ describe('production AutoPilot filters', () => {
     });
   }
   it('aggressive PAPER skips the market-context filters and records which, keeping the quality gates', () => {
+    // paperRespectFilters [] = the original fully aggressive PAPER (every context filter tag-only).
     const aggressive = (s: Partial<Setup>, c: Partial<DecisionContext> = {}) =>
-      decide({ ...clean, ...s }, target, { ...PRODUCTION, paperAggressive: true }, { ...ctx, ...c });
+      decide({ ...clean, ...s }, target, { ...PRODUCTION, paperAggressive: true, paperRespectFilters: [] }, { ...ctx, ...c });
     const against = aggressive({
       entry: 3500, stopLoss: 3465, target: 3587.5, barCloseEntry: 3500, signalEntry: 3500, marketSide: 'SELL', relStrengthPct: -0.4, vwapStretchAtr: 6,
       bias: { ...up, side: 'SELL', vwapSide: 'SELL', emaSide: 'SELL', reason: 'down' },
@@ -123,6 +124,23 @@ describe('production stock-picking filters', () => {
     maxPrice: PRODUCTION.maxPrice, side: PRODUCTION.tradeSide, maxSpreadPct: PRODUCTION.maxSpreadPct,
   }).map((x) => x.symbol);
 
+
+  it('aggressive PAPER still respects the NIFTY and entry-location filters LIVE applies (trade study, 3 Dec)', () => {
+    const cfg = { ...PRODUCTION, paperAggressive: true, entryLocationFilter: true };
+    const d = (s: Partial<Setup>, c: Partial<typeof cfg> = {}) => decide({ ...clean, ...s }, target, { ...cfg, ...c }, ctx);
+    // Against a falling NIFTY: refused in PAPER as in LIVE.
+    expect(d({ marketSide: 'SELL' }).blockers.join()).toMatch(/NIFTY is falling/);
+    // A long below VWAP: refused too.
+    expect(d({ vwapStretchAtr: -0.5 }).blockers.join()).toMatch(/long below the session VWAP/);
+    // The other context filters stay tag-only.
+    const weaker = d({ relStrengthPct: -0.4 });
+    expect(weaker.blockers).toEqual([]);
+    expect(weaker.paperSkipped).toContain('REL_STRENGTH');
+    // With the filter off for LIVE, PAPER only tags it again.
+    const off = d({ marketSide: 'SELL' }, { marketFilter: false });
+    expect(off.blockers).toEqual([]);
+    expect(off.paperSkipped).toContain('MARKET');
+  });
   it('keeps a liquid mover in the band and drops each one that breaks a rule', () => {
     expect(pick([
       q('GOOD', 500),

@@ -263,6 +263,16 @@ export const AutoConfigSchema = z.object({
    * R:R, minimum stop, chase, staleness, room left in the day — still apply.
    */
   paperAggressive: z.boolean().default(true),
+  /**
+   * Filters aggressive PAPER still applies — whenever LIVE applies them too.
+   * The trade study (20 Nov – 3 Dec 2026, 129 intraday trades on 1-minute
+   * paths) found the losses came from entries LIVE refuses: against the NIFTY
+   * since the open, or against the stock's own day. Those PAPER trades lost
+   * −15R and, since the LIVE ranking skips them (`rankLiveEligibleOnly`), added
+   * no evidence; the 35 LIVE-eligible ones made +0.39R a trade. Every other
+   * context filter stays tag-only. Empty: PAPER skips all of them again.
+   */
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION'])).default(['MARKET', 'ENTRY_LOCATION']),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(20),
   /** Virtual capital (₹) for PAPER sizing; PAPER also skips spend-per-trade and deployed ceilings. */
   paperCapital: z.number().min(10_000).max(10_000_000).default(200_000),
@@ -408,6 +418,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMaxEntriesPerDay: 100,
   paperMaxOpenPositions: 20,
   paperAggressive: true,
+  paperRespectFilters: ['MARKET', 'ENTRY_LOCATION'],
   paperCapital: 200_000,
   liveTopStrategies: 8,
   liveMinPaperTrades: 30,
@@ -1157,11 +1168,16 @@ export function decide(
   const filterCfg: AutoConfig = study
     ? { ...cfg, htfBias: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true }
     : cfg;
-  /** A market-context filter: blocks in LIVE, only noted in aggressive PAPER. */
+  const liveEnforced = study ? liveEnforcedSkips(cfg) : null;
+  /**
+   * A market-context filter: blocks in LIVE, only noted in aggressive PAPER —
+   * unless PAPER is told to respect it (`paperRespectFilters`) and LIVE has it on.
+   */
   const context = (code: PaperSkip, reasons: ReadonlyArray<string | null>): void => {
     const hit = reasons.filter((r): r is string => r !== null);
     if (hit.length === 0) return;
-    if (paper && cfg.paperAggressive) skipped.push(code);
+    const respected = liveEnforced !== null && liveEnforced.has(code) && cfg.paperRespectFilters.includes(code);
+    if (study && !respected) skipped.push(code);
     else blockers.push(...hit);
   };
   const { route, blocker } = routeFor(setup.style, target, cfg, allowPaperFno);

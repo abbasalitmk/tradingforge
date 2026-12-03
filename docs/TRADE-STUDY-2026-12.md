@@ -155,6 +155,38 @@ INSIDE_BAR_15M qualify; the other six slots fill as PAPER trades accumulate.
 Older results were earned under the fixed-target exits; as trades close under
 the R trail the 50-trade window replaces them.
 
+## 6. Follow-up: 3 Dec session (23 trades, −7.85R)
+
+13 stop-outs and 10 wins. All but one opened before the new rules went live
+(12:49), so they show the old exits and PAPER's old filters:
+
+- **All 16 longs were bought with NIFTY below its open** (NIFTY fell 0.98%):
+  −7.3R, nearly the whole day's loss. LIVE's market filter (now on) refuses
+  every one; aggressive PAPER did not.
+- 6 of 13 stop-outs were +0.55R to +0.94R in profit first; 5 trailing exits
+  under the old staged trail kept only +0.01R to +0.34R after +1.0–1.4R.
+
+Exit rules re-tested on all 129 intraday trades (leave-one-day-out):
+
+| Exit | Avg R (all) | Avg R (LIVE-eligible) |
+|---|---|---|
+| As traded | −0.117 | +0.083 |
+| **R trail 1.0R / 0.75R (deployed)** | **−0.027** | **+0.235** |
+| Breakeven at +0.5R, then trail | −0.074 | +0.143 |
+| Breakeven at +0.75R, then trail | −0.030 | +0.209 |
+| Trail 0.75R / 0.6R | −0.019 | +0.280 (within noise) |
+
+Breakeven moves cut winners that dip before running; the deployed trail stays.
+
+Under LIVE's rules (NIFTY with the trade, stop ≥ 0.2 ATR, entry location) and
+the R trail, the same 129 trades keep 35 at **+0.39R a trade (+13.7R)** —
+nearly every strategy positive, longs and shorts alike (+0.39R each). The
+−15R came from the 94 trades LIVE refuses, and those never count toward the
+LIVE ranking. So aggressive PAPER now also applies the NIFTY-direction and
+entry-location filters whenever LIVE does (`paperRespectFilters`, default
+`MARKET`, `ENTRY_LOCATION`); every other context filter stays tag-only, and
+every strategy still trades with PAPER's wide caps.
+
 ## 5. Reproducing
 
 Scripts used are in the session scratchpad; the method: export `trade_log`,
