@@ -113,7 +113,7 @@ interface FilterStudyRow {
 
 const FILTER_LABEL: Record<string, string> = {
   MARKET: 'NIFTY direction', REL_STRENGTH: 'Relative strength', HTF_BIAS: '15-min trend',
-  VWAP_STRETCH: 'VWAP stretch', PRICE_RANGE: 'Price range',
+  VWAP_STRETCH: 'VWAP stretch', PRICE_RANGE: 'Price range', ENTRY_LOCATION: 'Entry vs VWAP / day range',
 };
 
 interface ClosedTradeAnalysisView {

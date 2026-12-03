@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, paperLiveRanking, strategyRankScore, tradePriorityScore, learnedTargetR, filterStudy, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, paperLiveRanking, strategyRankScore, tradePriorityScore, learnedTargetR, filterStudy, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 
@@ -483,8 +483,8 @@ describe('session discipline', () => {
     expect(decide(short(-7.7), equity, both, paper).blockers.join()).toContain('chases a move 7.7 ATR from VWAP');
     // RATNAVEER: bought 4.2 ATR over VWAP — inside the limit, hit its target.
     expect(decide(setup({ vwapStretchAtr: 4.2 }), equity, on, paper).blockers).toEqual([]);
-    // Stretched the other way is not a chase; a fade strategy is exempt; 0 turns it off.
-    expect(decide(setup({ vwapStretchAtr: -7 }), equity, on, paper).blockers).toEqual([]);
+    // Stretched the other way is not a chase (the entry-location filter judges that side); a fade strategy is exempt; 0 turns it off.
+    expect(decide(setup({ vwapStretchAtr: -7 }), equity, { ...on, entryLocationFilter: false }, paper).blockers).toEqual([]);
     expect(decide(setup({ vwapStretchAtr: 9, primaryStrategyId: 'BB_RSI_REVERSION' }), equity, on, paper).blockers).toEqual([]);
     expect(decide(short(-7.7), equity, { ...both, maxVwapStretchAtr: 0 }, paper).blockers).toEqual([]);
   });
@@ -682,5 +682,56 @@ describe('session discipline', () => {
     });
     expect(late.target).toBe(110);
     expect(late.rewardRisk).toBe(2.5);
+  });
+});
+
+describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
+  it('blocks trend entries against the stock\'s own day, mirrored for shorts; fades are exempt', () => {
+    const block = (over: Partial<Parameters<typeof decide>[0]>) => decide(setup(over), equity, on, paper).blockers.join();
+    expect(block({ vwapStretchAtr: -0.4 })).toContain('long below the session VWAP');
+    expect(block({ vwapStretchAtr: 0.4, dayRangePos: 0.3 })).toContain('long in the lower half of today');
+    expect(block({ vwapStretchAtr: 0.4, dayRangePos: 0.8 })).not.toContain('today\'s range');
+    const both = { ...on, tradeSide: 'BOTH' as const };
+    const short = decide(setup({ side: 'SELL', bias: downBias, vwapStretchAtr: 0.3 }), equity, both, paper).blockers.join();
+    expect(short).toContain('short above the session VWAP');
+    expect(entryLocationBlocker({ style: 'INTRADAY', side: 'BUY', primaryStrategyId: 'BB_RSI_REVERSION', vwapStretchAtr: -2, dayRangePos: 0.1 }, on)).toBeNull();
+    expect(entryLocationBlocker({ style: 'SWING', side: 'BUY', primaryStrategyId: 'EMA_TREND_SWING', vwapStretchAtr: -2, dayRangePos: 0.1 }, on)).toBeNull();
+    expect(decide(setup({ vwapStretchAtr: -0.4 }), equity, { ...on, entryLocationFilter: false }, paper).blockers).toEqual([]);
+  });
+
+  it('aggressive PAPER trades every setup but tags each LIVE filter as if it were on, so the study measures them', () => {
+    const aggressive = { ...on, paperAggressive: true, marketFilter: false, relativeStrength: false, entryLocationFilter: false };
+    const d = decide(setup({ marketSide: 'SELL', relStrengthPct: -0.5, vwapStretchAtr: -0.3 }), equity, aggressive, paper);
+    expect(d.blockers).toEqual([]);
+    expect(d.paperSkipped).toEqual(expect.arrayContaining(['MARKET', 'REL_STRENGTH', 'ENTRY_LOCATION']));
+    // With the filters off, LIVE does not block on them.
+    const live = { ...paper, mode: 'LIVE' as const, approved: () => true };
+    expect(decide(setup({ marketSide: 'SELL', relStrengthPct: -0.5, vwapStretchAtr: -0.3 }), equity, { ...aggressive }, live).blockers.join())
+      .not.toMatch(/NIFTY|VWAP|vs NIFTY/);
+  });
+
+  it('refuses intraday stops inside the day\'s noise (< minStopDailyAtr × daily ATR)', () => {
+    // entry 100, stop 98: 2 rupees. Daily ATR 20 → 0.10×, ATR 8 → 0.25×.
+    expect(decide(setup({ dailyAtr: 20 }), equity, on, paper).blockers.join()).toContain('0.10× daily ATR');
+    expect(decide(setup({ dailyAtr: 8 }), equity, on, paper).blockers).toEqual([]);
+    expect(decide(setup({ dailyAtr: 20 }), equity, { ...on, minStopDailyAtr: 0 }, paper).blockers).toEqual([]);
+    expect(decide(setup({ dailyAtr: null }), equity, on, paper).blockers).toEqual([]);
+  });
+
+  it('places a price in today\'s range and lists ENTRY_LOCATION in the filter study', () => {
+    const day = '2026-12-02';
+    const ts = (m: number) => Date.parse(`${day}T03:45:00Z`) + m * 60_000;
+    const bars = [
+      { ts: ts(0), open: 100, high: 104, low: 99, close: 103, volume: 1 },
+      { ts: ts(5), open: 103, high: 110, low: 102, close: 108, volume: 1 },
+    ];
+    expect(dayRangePosition(bars, day, 106)).toBeCloseTo((106 - 99) / (110 - 99));
+    expect(dayRangePosition(bars, '2026-12-03', 106)).toBeNull();
+    expect(filterStudy([]).map((r) => r.filter)).toContain('ENTRY_LOCATION');
+  });
+
+  it('defaults intraday exits to the R trail', () => {
+    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 1, trailGapR: 0.75, runnerTargetR: 4, minStopDailyAtr: 0.2, entryLocationFilter: true });
+    expect(AutoConfigSchema.parse({ ...DEFAULT_AUTO, exitMode: undefined }).exitMode).toBe('TRAIL_R');
   });
 });

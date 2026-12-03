@@ -43,3 +43,9 @@
 ## Remaining / Operational Notes
 - **Deployment Window:** Remember `deploy-hostinger.sh` blocks production deploys during active NSE market hours (`09:00–15:35 IST`). Deploy to Hostinger VPS (`189.72.158.175`) outside market hours or with explicit operator override after committing to `main`.
 - **Database Migration:** `0014_two_engine_isolation.sql` runs automatically on engine boot via `runMigrations(sql)`.
+
+## Trade study changes (3 Dec 2026)
+- Study of 20 Nov – 3 Dec trades against 1-minute candles: [`docs/TRADE-STUDY-2026-12.md`](./TRADE-STUDY-2026-12.md).
+- New `AutoConfig` settings: `exitMode` (`TRAIL_R` default: trail 0.75R behind the best price from +1R, 4R runner target), `minStopDailyAtr` (0.2), `entryLocationFilter` (on; blocks in LIVE, tagged `ENTRY_LOCATION` in PAPER).
+- Aggressive PAPER now tags every context filter as if on, with the LIVE market definition (vs today's open), so the filter study measures what LIVE would apply.
+- Checks: `tsc` 0 errors (engine + web); Vitest 730/736 — the 6 failures are pre-existing (`intraday.test.ts`, `playbook.test.ts` expect the old `minConfidence` 65/60 that this branch raised to 70).

@@ -310,6 +310,32 @@ export const AutoConfigSchema = z.object({
   aiEnforcePaper: z.boolean().default(false),
   /** Consult external LLMs (Gemini/Grok/Groq) on PAPER entries too (otherwise local models only in PAPER). */
   aiLlmInPaper: z.boolean().default(false),
+  /**
+   * Intraday cash exits. TRAIL_R (trade study, 20 Nov – 3 Dec 2026): no fixed
+   * target — once a trade reaches +`trailStartR` the stop trails `trailGapR`
+   * behind its best price, and a far `runnerTargetR` bracket leg is only a
+   * backstop. Fixed 1.8R targets left a median +2.6R on the table after the
+   * exit; on the same 120 trades and real 1-minute paths the trail added
+   * +0.07–0.11R a trade with any single day left out. TARGET: the fixed
+   * target (plus `stagedTrail`, when on).
+   */
+  exitMode: z.enum(['TRAIL_R', 'TARGET']).default('TRAIL_R'),
+  trailStartR: z.number().min(0.25).max(5).default(1),
+  trailGapR: z.number().min(0.1).max(3).default(0.75),
+  runnerTargetR: z.number().min(1).max(20).default(4),
+  /**
+   * Minimum intraday stop distance as a share of the stock's average daily
+   * range (ATR-14): stops under 0.15 ATR averaged −0.59R in the study — noise
+   * takes them out. Applies in PAPER and LIVE. 0 turns it off.
+   */
+  minStopDailyAtr: z.number().min(0).max(2).default(0.2),
+  /**
+   * Trend entries on the wrong side of the stock's own day: a long below the
+   * session VWAP or in the lower half of today's range (a short mirrored).
+   * Those averaged −0.48R / −0.52R in the study. Blocks in LIVE; aggressive
+   * PAPER trades them and tags `ENTRY_LOCATION` so the study keeps measuring.
+   */
+  entryLocationFilter: z.boolean().default(true),
 });
 export type AutoConfig = z.infer<typeof AutoConfigSchema>;
 
@@ -387,6 +413,12 @@ export const DEFAULT_AUTO: AutoConfig = {
   aiReview: true,
   aiEnforcePaper: false,
   aiLlmInPaper: false,
+  exitMode: 'TRAIL_R',
+  trailStartR: 1,
+  trailGapR: 0.75,
+  runnerTargetR: 4,
+  minStopDailyAtr: 0.2,
+  entryLocationFilter: true,
 };
 
 export interface PaperRank {
@@ -615,7 +647,7 @@ export function filterStudy(
 ): FilterStudyRow[] {
   const avg = (rs: number[]): number | null =>
     rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
-  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE'];
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION'];
   return filters.map((filter) => {
     const blocked: number[] = [];
     const passed: number[] = [];
@@ -703,6 +735,10 @@ export interface LiveSetup extends HybridSetup {
   readonly marketSide?: Side | null;
   /** The stock's day change minus the NIFTY's, percentage points. */
   readonly relStrengthPct?: number | null;
+  /** Where the price sits in today's range: 0 = day low, 1 = day high; null before today has a bar. */
+  readonly dayRangePos?: number | null;
+  /** Average daily range (ATR-14 of prior sessions), rupees. */
+  readonly dailyAtr?: number | null;
   /** Set when the live price has already made the setup untradeable. */
   readonly invalidReason: string | null;
   /** What autonomous mode would do with it right now, and what stops it. */
@@ -717,7 +753,7 @@ export interface LiveSetup extends HybridSetup {
  * Market-context filters aggressive PAPER skips. Each paper trade records the
  * ones it failed, so its results show whether the filter earns its keep.
  */
-export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'VWAP_STRETCH' | 'PRICE_RANGE';
+export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION';
 
 export interface LiveAnalysis {
   readonly instrumentKey: string;
@@ -900,6 +936,27 @@ export function marketBlockers(
   return out;
 }
 
+/**
+ * A trend entry against the stock's own day: a long below the session VWAP or
+ * in the lower half of today's range, a short above VWAP or in the upper half.
+ * Counter-trend strategies fade exactly that, so they are exempt.
+ */
+export function entryLocationBlocker(
+  setup: Pick<LiveSetup, 'style' | 'side' | 'primaryStrategyId' | 'vwapStretchAtr' | 'dayRangePos'>, cfg: Pick<AutoConfig, 'entryLocationFilter'>,
+): string | null {
+  if (!cfg.entryLocationFilter || setup.style !== 'INTRADAY' || getStrategy(setup.primaryStrategyId)?.counterTrend) return null;
+  const long = setup.side === 'BUY';
+  const stretch = setup.vwapStretchAtr ?? null;
+  if (stretch !== null && (long ? stretch < 0 : stretch > 0)) {
+    return `${long ? 'long below' : 'short above'} the session VWAP — entering against the stock's own day`;
+  }
+  const pos = setup.dayRangePos ?? null;
+  if (pos !== null && (long ? pos < 0.5 : pos > 0.5)) {
+    return `${long ? 'long in the lower' : 'short in the upper'} half of today's range (${Math.round(pos * 100)}% of high−low)`;
+  }
+  return null;
+}
+
 /** Blockers that belong to the strategy itself, whatever the instrument. */
 function strategyBlockers(
   strategyId: string, style: RankCategory, cfg: AutoConfig, ctx: DecisionContext, strong = false,
@@ -1018,6 +1075,12 @@ export function decide(
   const paper = ctx.mode !== 'LIVE';
   const allowPaperFno = paper && cfg.paperAggressive;
   const skipped: PaperSkip[] = [];
+  // Aggressive PAPER tags every market-context filter as if it were on, so the
+  // filter study measures each one even while it is switched off for LIVE.
+  const study = paper && cfg.paperAggressive;
+  const filterCfg: AutoConfig = study
+    ? { ...cfg, htfBias: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true }
+    : cfg;
   /** A market-context filter: blocks in LIVE, only noted in aggressive PAPER. */
   const context = (code: PaperSkip, reasons: ReadonlyArray<string | null>): void => {
     const hit = reasons.filter((r): r is string => r !== null);
@@ -1029,12 +1092,13 @@ export function decide(
   if (blocker) blockers.push(blocker);
   const side = allowPaperFno && route === 'FNO' ? null : sideBlocker(setup.side, route, cfg);
   if (side) blockers.push(side);
-  context('HTF_BIAS', [biasBlocker(setup.style, setup.side, setup.bias, cfg, setup.primaryStrategyId)]);
+  context('HTF_BIAS', [biasBlocker(setup.style, setup.side, setup.bias, filterCfg, setup.primaryStrategyId)]);
   context('VWAP_STRETCH', [stretchBlocker(setup.style, setup.side, setup.vwapStretchAtr, cfg, setup.primaryStrategyId)]);
   const chase = chaseBlocker(setup, cfg);
   if (chase) blockers.push(chase);
-  context('MARKET', marketBlockers(setup, target, { ...cfg, relativeStrength: false }));
-  context('REL_STRENGTH', marketBlockers(setup, target, { ...cfg, marketFilter: false }));
+  context('MARKET', marketBlockers(setup, target, { ...filterCfg, relativeStrength: false }));
+  context('REL_STRENGTH', marketBlockers(setup, target, { ...filterCfg, marketFilter: false }));
+  context('ENTRY_LOCATION', [entryLocationBlocker(setup, filterCfg)]);
 
   if (setup.invalidReason) blockers.push(setup.invalidReason);
   if (!cfg.enabled) blockers.push('autonomous mode off');
@@ -1044,6 +1108,13 @@ export function decide(
   // Equity brokerage floor does not apply to F&O options (planOption sizes stop on option premium).
   if (setup.style === 'INTRADAY' && route !== 'FNO' && cfg.minStopPct > 0 && stopPct < cfg.minStopPct) {
     blockers.push(`stop ${stopPct.toFixed(2)}% from entry — charges eat the edge (min ${cfg.minStopPct}%)`);
+  }
+  const dAtr = setup.dailyAtr ?? null;
+  if (setup.style === 'INTRADAY' && route !== 'FNO' && cfg.minStopDailyAtr > 0 && dAtr !== null && dAtr > 0) {
+    const stopAtr = Math.abs(setup.entry - setup.stopLoss) / dAtr;
+    if (stopAtr < cfg.minStopDailyAtr) {
+      blockers.push(`stop ${stopAtr.toFixed(2)}× daily ATR from entry — inside the day's noise (min ${cfg.minStopDailyAtr}×)`);
+    }
   }
   if (setup.stableSeconds < cfg.confirmSeconds) blockers.push(`stable ${setup.stableSeconds}s < ${cfg.confirmSeconds}s`);
   if (setup.style === 'INTRADAY' && cfg.maxSetupAgeMin > 0 && setup.stableSeconds > cfg.maxSetupAgeMin * 60) {
@@ -1285,6 +1356,16 @@ export function signalAgeMs(
 }
 
 /** How far the price sits from today's VWAP in 5-min ATRs, signed, from closed bars. */
+/** Where the price sits in today's high–low range (0 = low, 1 = high), from today's closed bars. */
+export function dayRangePosition(closed: readonly Candle[], todayKey: string, ltp: number | null): number | null {
+  const today = closed.filter((c) => istDateKey(new Date(c.ts)) === todayKey);
+  if (today.length === 0) return null;
+  const price = ltp ?? today[today.length - 1]!.close;
+  const hi = Math.max(price, ...today.map((c) => c.high));
+  const lo = Math.min(price, ...today.map((c) => c.low));
+  return hi > lo ? (price - lo) / (hi - lo) : null;
+}
+
 export function vwapStretchAtr(closed: readonly Candle[], ltp: number | null): number | null {
   const a = latest(atr(closed, 14));
   const vw = latest(vwap(closed));
@@ -1334,9 +1415,10 @@ export class LiveAnalyzer {
     const out: LiveAnalysis[] = [];
     const seen = new Set<string>();
     const market = this.src.market ? this.src.market().filter((c) => c.ts + BAR_MS <= now) : null;
-    // PAPER collects forward records across all regimes; enforce the strict day-open check in LIVE only.
+    // One definition in both modes: PAPER's MARKET tag must be the filter LIVE would apply,
+    // or the filter study measures a different (laxer) rule than the one that trades money.
     const marketSide = market && market.length > 0
-      ? marketDirection(market, { requireAboveOpen: ctx.mode === 'LIVE' && cfg.marketAboveOpen })
+      ? marketDirection(market, { requireAboveOpen: cfg.marketAboveOpen })
       : undefined;
     const marketChange = market && market.length > 0 ? dayChangePct(market) : null;
 
@@ -1419,6 +1501,8 @@ export class LiveAnalyzer {
           bias: s.style === 'INTRADAY' ? bias : null,
           vwapStretchAtr: s.style === 'INTRADAY' ? stretch : null,
           ...(marketSide !== undefined ? { marketSide } : {}),
+          dayRangePos: s.style === 'INTRADAY' ? dayRangePosition(closed, todayKey, ltp) : null,
+          dailyAtr: dAtr,
           relStrengthPct: (() => {
             const own = dayChangePct(closed);
             return own !== null && marketChange !== null ? Math.round((own - marketChange) * 100) / 100 : null;

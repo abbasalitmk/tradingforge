@@ -1,0 +1,111 @@
+# Trade study: 20 Nov – 3 Dec 2026
+
+What two weeks of closed trades say about entries, stops, exits and filters,
+and what changed because of it. Every trade was replayed against Upstox
+1-minute candles for its day (plus NIFTY and daily candles for context).
+
+> **Read with care.** 120 intraday trades over 7 trading days in one market
+> phase (choppy to falling NIFTY; 2 Dec alone holds 70 trades). Structural
+> findings (exits, stop width, market direction) are worth acting on;
+> per-strategy numbers are not — let the ranking judge strategies.
+
+## 1. The data
+
+| Segment | Trades | Win % | Avg R | Profit factor | Net ₹ |
+|---|---|---|---|---|---|
+| LIVE equity intraday | 15 | 47 | +0.13 | 1.23 | +138 |
+| PAPER equity intraday | 122 | 47 | −0.07 | 0.84 | −17,713 |
+| PAPER equity swing | 11 | 45 | +0.01 | 1.08 | +1,605 |
+| PAPER F&O | 7 | 0 | −0.23 | 0.00 | −4,286 |
+
+Source: `trade_log` (155 rows), `positions` snapshots, `audit_log` (signals,
+AI verdicts, state changes), Upstox historical candles.
+
+## 2. Findings
+
+### Exits cut winners short (strongest, most robust finding)
+- After a **TARGET** exit, price kept going to a median **+2.6R**; trailing
+  exits left at a median +0.3R while price later reached +1.4R.
+- On the real 1-minute paths, replacing the fixed 1.8R target with **"trail
+  0.75R behind the best price once +1R is reached"** added **+0.07 to +0.11R a
+  trade with any single day left out** — the only finding that held on every split.
+- Losers rarely went far into profit first (3 of 62 reached +1R), so the
+  trail costs little on the way in.
+
+### Trading against NIFTY lost the most money
+- Entries with NIFTY moving against the trade since the open: 71 trades, −14R.
+  With NIFTY: 49 trades, +6R. 69 longs bought into a falling NIFTY lost −16R.
+- The market filter is **switched off** in the saved settings (`marketFilter:
+  false`), so LIVE has no NIFTY-direction check. PAPER also measured a weaker
+  rule than LIVE uses (it skipped the "vs today's open" check), so its filter
+  study could not show this.
+- Evidence is dominated by 2 Dec; on 23 Nov the filter would have hurt.
+
+### Entries against the stock's own day fail
+- Trend longs below the session VWAP: −0.48R avg (n=14). Longs in the lower
+  half of the day's range: −0.52R (n=13). Breakouts beyond the previous day's
+  high/low did better (+0.08R vs −0.21R).
+
+### Stops inside the day's noise
+- Stops under 0.15× the stock's daily ATR averaged −0.59R (n=9).
+- A stop-out costs ~0.21R beyond its planned 1R: entry slippage 0.035R, exit
+  beyond the stop 0.09R, charges 0.08R.
+
+### Signals that did not predict results
+- Quality score: the 90–99 band was the worst (−12R over 22 trades); 100 and
+  70–80 were mildly positive. Not monotonic — not a ranking key.
+- AI verdict: CONFIRMed trades averaged −0.14R; REJECT (n=4) −0.56R and
+  CAUTION (n=9) −0.17R. Directionally right, too few blocks to matter. Keep
+  recording (PAPER) and enforcing (LIVE).
+- The LIVE context filters as PAPER tagged them did not help: trades they
+  would have blocked made +1.55R (34 trades) against −3.06R for trades that
+  passed (71). See the market-filter note above for why that test was weak.
+
+### Swing and F&O have no usable record yet
+- All 11 swing trades were closed MANUAL through the position-exit API, most
+  within minutes or at 09:29 the next morning while settings were being
+  changed — none ran to its stop or target.
+- All 7 F&O trades left on the 30-minute time stop (one after reaching +1R).
+  The time stop now scales with expiry and bar size (75 min for 15-min
+  strategies on monthly options), which landed after these trades.
+
+### Strategies (small samples — for the ranking, not for hand-picking)
+Best: HOLY_GRAIL_15M +4.0R (11), SMC_STRUCTURE +2.9R (5), INSIDE_BAR_15M +2.0R (10).
+Worst: FAILED_BREAKOUT_TRAP −4.1R (8), PDH_PDL_CPR_15M −2.9R (4), GMMA_TREND −2.7R (13), RS_VWAP_PULLBACK_15M −2.5R (4).
+HOLY_GRAIL_15M and INSIDE_BAR_15M are the two strategies validation marked REJECTED.
+
+### Time of day and holding time
+10:30–11:00 entries −7.6R (28), 14:00–14:30 −3.4R (7); 10:00–10:30 +5.6R (21).
+Holds of 45–120 minutes −8.4R (39). Noisy at this size; not acted on.
+
+## 3. What changed (`apps/engine/src/live.ts`, `main.ts`)
+
+| Setting | Default | Applies | What it does |
+|---|---|---|---|
+| `exitMode` | `TRAIL_R` | Intraday cash, PAPER + LIVE | No fixed target: from +`trailStartR` (1R) the stop trails `trailGapR` (0.75R) behind the best price; the bracket target sits at `runnerTargetR` (4R) as a backstop. The planned target still gates R:R and costs. `TARGET` restores the old behaviour. |
+| `minStopDailyAtr` | 0.2 | Intraday cash, PAPER + LIVE | Refuses stops closer than 0.2× the stock's daily ATR. |
+| `entryLocationFilter` | on | Blocks in LIVE, tagged in PAPER | No trend long below the session VWAP or in the lower half of today's range (shorts mirrored). Counter-trend strategies exempt. |
+| Filter study | — | Aggressive PAPER | Every context filter (MARKET, REL_STRENGTH, HTF_BIAS, ENTRY_LOCATION) is tagged as if on, using the LIVE definition of "market direction" (vs today's open), so the dashboard's filter study measures the rules LIVE would apply. |
+
+Same 120 trades, same candles (in-sample, so optimistic):
+
+| Rules | Trades | Avg R | Win % | Total R |
+|---|---|---|---|---|
+| As traded | 120 | −0.065 | 48 | −7.8 |
+| + R trail exits | 120 | +0.018 | 55 | +2.2 |
+| + stop floor | 100 | +0.084 | 58 | +8.4 |
+| + entry location | 91 | +0.130 | 60 | +11.9 |
+| + market filter on | 33 | +0.434 | 85 | +14.3 |
+
+Not changed: the market filter stays as you set it (off) — turning it on is
+the biggest remaining lever, but it cuts LIVE entries hard and the evidence is
+mostly one day. Quality and AI weights are unchanged. Swing needs positions
+left open long enough to produce data.
+
+## 4. Reproducing
+
+Scripts used are in the session scratchpad; the method: export `trade_log`,
+`positions`, `audit_log`; fetch `v3/historical-candle/{key}/minutes/1/{day}/{day}`
+per trade day and `days/1` for 150 days; replay each trade's path minute by
+minute from entry (stop assumed first when a bar spans stop and target; exit
+slippage 0.09R as observed; charges scaled to the new risk).

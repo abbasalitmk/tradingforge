@@ -410,4 +410,30 @@ describe('exits outside the bracket', () => {
     expect(r.ok && r.position.state).toBe('CLOSED');
     expect(r.ok && r.position.exitReason).toBe('TRAILING_STOP');
   });
+
+  it('R trail (exitMode TRAIL_R): no lock before +1R, then trails 0.75R behind the best price', async () => {
+    const s = setup();
+    s.tick(100);
+    // 1R = ₹10; the runner target (₹140) is only a backstop.
+    const r = await s.trader.open(intent({
+      entry: P(100), stopLoss: P(90), target: P(140),
+      stagedTrail: { breakevenR: 1, breakevenLockR: 0.25, trailFromR: 1, trailGapPaise: P(7.5) },
+    }));
+    await s.settle();
+    await s.trader.manage(() => 109);
+    expect(r.ok && r.position.virtualStopPaise).toBeNull();
+    // +1R → stop to +0.25R (best 110 − 0.75R).
+    await s.trader.manage(() => 110);
+    expect(r.ok && r.position.virtualStopPaise).toBe(P(102.5));
+    // Runs to +2.5R → stop follows to 125 − 7.5 = 117.5; a dip that stays above it holds.
+    await s.trader.manage(() => 125);
+    expect(r.ok && r.position.virtualStopPaise).toBe(P(117.5));
+    s.tick(119);
+    await s.trader.manage(() => 119);
+    expect(r.ok && r.position.state).toBe('MANAGING');
+    s.tick(117);
+    await s.trader.manage(() => 117);
+    await s.settle();
+    expect(r.ok && r.position.exitReason).toBe('TRAILING_STOP');
+  });
 });
