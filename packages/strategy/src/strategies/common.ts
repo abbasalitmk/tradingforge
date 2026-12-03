@@ -236,6 +236,19 @@ export function clampStop(raw: number, atr: number, minAtr: number, maxAtr: numb
   return Math.min(maxAtr * atr, Math.max(minAtr * atr, raw));
 }
 
+/**
+ * Stop distance for a structural stop (`raw` = distance from price to the
+ * level that invalidates the setup, buffer included): floored at
+ * `minAtr`×ATR, and **null — skip the trade — when the structure is beyond
+ * `maxAtr`×ATR**. Pulling the stop inside the structure (as `clampStop`
+ * does) leaves a stop that means nothing; professionals pass on the trade.
+ */
+export function structuralStop(raw: number, atr: number, minAtr: number, maxAtr: number): number | null {
+  if (!(atr > 0) || !Number.isFinite(raw)) return null;
+  if (raw > maxAtr * atr) return null;
+  return Math.max(minAtr * atr, raw);
+}
+
 export interface Geometry {
   readonly entry: Paise;
   readonly stopLoss: Paise;

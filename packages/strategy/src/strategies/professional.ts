@@ -5,7 +5,7 @@ import {
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
 import {
-  intradayFrame, sessionVwap, priorSession, dayLevels, avgVolume, clampStop, riskGeometry, buildSignal, closeLocation, fmt,
+  intradayFrame, sessionVwap, priorSession, dayLevels, avgVolume, structuralStop, riskGeometry, buildSignal, closeLocation, fmt,
 } from './common.ts';
 
 /*
@@ -24,6 +24,8 @@ export interface HolyGrailParams {
   readonly minAdx: number;
   /** Bars back the pullback to the EMA may have touched it. */
   readonly touchBars: number;
+  /** The session high (low) must have been made within this many bars before the touch. */
+  readonly thrustBars: number;
   readonly stopBufferAtr: number;
   readonly minStopAtr: number;
   readonly maxStopAtr: number;
@@ -36,6 +38,7 @@ export const DEFAULT_HOLY_GRAIL: HolyGrailParams = {
   emaPeriod: 20,
   minAdx: 30,
   touchBars: 3,
+  thrustBars: 8,
   stopBufferAtr: 0.1,
   minStopAtr: 0.75,
   maxStopAtr: 2.5,
@@ -82,6 +85,7 @@ export class HolyGrailProfile implements StrategyProfile {
     // Restrict pullback touch strictly to today's session (prevents overnight gap leakage).
     let touched = false;
     let touchIdx = -1;
+    let firstTouchIdx = -1;
     for (let k = 2; k <= p.touchBars + 1 && n - k >= sessionStart; k++) {
       const b = candles[n - k]!;
       const ev = e[n - k];
@@ -89,9 +93,20 @@ export class HolyGrailProfile implements StrategyProfile {
       if (long ? b.low <= ev && b.close >= ev * 0.998 : b.high >= ev && b.close <= ev * 1.002) {
         touched = true;
         if (touchIdx < 0) touchIdx = n - k;
+        firstTouchIdx = n - k;
       }
     }
     if (!touched) return null;
+    // Raschke's pullback follows a THRUST: within the 8 bars before the touch a
+    // bar printed the session high (low), and ADX was still rising into it.
+    if (firstTouchIdx <= sessionStart) return null;
+    const before = candles.slice(sessionStart, firstTouchIdx);
+    const extremeIdx = sessionStart + (long
+      ? before.reduce((bi, b, i) => (b.high >= before[bi]!.high ? i : bi), 0)
+      : before.reduce((bi, b, i) => (b.low <= before[bi]!.low ? i : bi), 0));
+    if (extremeIdx < firstTouchIdx - p.thrustBars) return null;
+    const adxBack = dx.adx[n - 6];
+    if (adxBack == null || !(adxPrev > adxBack)) return null;
     if (long ? last.close <= pull.high : last.close >= pull.low) return null;
     // First trigger bar only: if an earlier bar after the touch already broke the prior bar's extreme, skip repeat chases.
     if (touchIdx >= 0 && touchIdx < n - 2) {
@@ -124,10 +139,11 @@ export class HolyGrailProfile implements StrategyProfile {
       { name: 'volume', passed: last.volume > pull.volume, weight: 2, detail: 'Trigger volume above the pullback bar' },
       { name: 'rsiRoom', passed: rsiNow === null || (long ? rsiNow < 68 : rsiNow > 32), weight: 1, detail: `RSI ${fmt(rsiNow, 1)} not stretched` },
     ];
-    const confidence = Math.round(50 + scoreConfluence(checks) / 2);
+    const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
-    const stopDistance = clampStop((price - swing) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    const stopDistance = structuralStop((price - swing) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
     return buildSignal({
@@ -141,6 +157,7 @@ export class HolyGrailProfile implements StrategyProfile {
 const HOLY_GRAIL_BOUNDS = {
   minAdx: { min: 20, max: 40, step: 1 },
   touchBars: { min: 1, max: 6, step: 1 },
+  thrustBars: { min: 4, max: 12, step: 1 },
   stopBufferAtr: { min: 0, max: 1, step: 0.1 },
   minStopAtr: { min: 0.25, max: 1.5, step: 0.25 },
   maxStopAtr: { min: 1.5, max: 4, step: 0.25 },
@@ -153,7 +170,7 @@ export const HOLY_GRAIL_15M: StrategyDefinition = {
   name: 'Holy Grail Pullback (15m)',
   style: 'INTRADAY',
   timeframe: '15m',
-  description: 'Raschke: ADX ≥ 30 trend, pullback to the 20-EMA, enter when a closed 15-min bar breaks the pullback bar; stop beyond the pullback swing.',
+  description: 'Raschke: ADX ≥ 30 and rising after a thrust to a session high/low, pullback to the 20-EMA, enter when a closed 15-min bar breaks the pullback bar; stop beyond the pullback swing.',
   defaults: DEFAULT_HOLY_GRAIL as unknown as StrategyDefinition['defaults'],
   bounds: HOLY_GRAIL_BOUNDS,
   create(params) {
@@ -251,11 +268,12 @@ export class InsideBarProfile implements StrategyProfile {
       { name: 'tightInside', passed: inside.high - inside.low <= 0.6 * (mother.high - mother.low), weight: 2, detail: 'Inside bar well inside the mother bar' },
       { name: 'volumeSurge', passed: volRatio >= p.minVolumeRatio * 1.2, weight: 1, detail: `Volume ${fmt(volRatio)}x average` },
     ];
-    const confidence = Math.round(50 + scoreConfluence(checks) / 2);
+    const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
     // 0.15 ATR stop buffer beyond the mother bar's extreme avoids exact-wick sweeps.
-    const stopDistance = clampStop((price - (long ? mother.low : mother.high)) * dir + 0.15 * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    const stopDistance = structuralStop((price - (long ? mother.low : mother.high)) * dir + 0.15 * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
     return buildSignal({

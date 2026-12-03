@@ -4,7 +4,7 @@ import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
-import { dailyVisibleCandles, clampStop, riskGeometry, buildSignal, fmt } from './common.ts';
+import { dailyVisibleCandles, structuralStop, riskGeometry, buildSignal, fmt } from './common.ts';
 
 export interface CandlestickParams {
   /** Body ≤ this share of the range reads as a doji / indecision. */
@@ -16,7 +16,9 @@ export interface CandlestickParams {
   readonly volumePeriod: number;
   readonly atrPeriod: number;
   readonly minStopAtr: number;
+  /** Widest pattern stop accepted, in ATRs; a pattern whose extreme is further away is skipped. */
   readonly stopAtrMultiple: number;
+  /** Target in R when the prior 20-day swing high is nearer than 1.5R. */
   readonly targetRR: number;
   /** 0/1. Equity delivery cannot be held short overnight in India, so off by default. */
   readonly allowShort: number;
@@ -48,10 +50,20 @@ const upper = (c: Candle): number => c.high - Math.max(c.open, c.close);
 const lower = (c: Candle): number => Math.min(c.open, c.close) - c.low;
 const mid = (c: Candle): number => (c.open + c.close) / 2;
 
+/** Bars searched for the prior swing high/low used as the target. */
+const SWING_TARGET_BARS = 20;
+/** The swing level is used as the target only when it pays at least this many R. */
+const MIN_SWING_RR = 1.5;
+
 /**
  * Patterns completing on the last bar, as names per side. `falling`/`rising`
  * is the short-term move into the pattern: a hammer is only a hammer after a
  * decline, the same shape after a rally is a hanging man.
+ *
+ * Three white soldiers / black crows are reversal patterns too: they need a
+ * decline (rally) in the closes BEFORE the first soldier (crow), so they are
+ * looked for only when `c` holds at least 8 bars. After a rally three up
+ * candles are the rally, not a signal.
  */
 export function detectPatterns(
   c: readonly Candle[], p: Pick<CandlestickParams, 'dojiBodyPct' | 'shadowRatio'>, falling: boolean, rising: boolean,
@@ -84,10 +96,13 @@ export function detectPatterns(
   // Three candles
   if (falling && bear(a) && real(a) && small(b) && bull(x) && real(x) && x.close > mid(a)) bullish.push('Morning star');
   if (rising && bull(a) && real(a) && small(b) && bear(x) && real(x) && x.close < mid(a)) bearish.push('Evening star');
-  if (bull(a) && bull(b) && bull(x) && real(a) && real(b) && real(x) && b.close > a.close && x.close > b.close && b.open >= a.open && x.open >= b.open) {
+  // Context before the first soldier/crow: closes of the 5 bars ending at n-4.
+  const fellBefore = n >= 8 && c[n - 4]!.close < c[n - 8]!.close;
+  const roseBefore = n >= 8 && c[n - 4]!.close > c[n - 8]!.close;
+  if (fellBefore && bull(a) && bull(b) && bull(x) && real(a) && real(b) && real(x) && b.close > a.close && x.close > b.close && b.open >= a.open && x.open >= b.open) {
     bullish.push('Three white soldiers');
   }
-  if (bear(a) && bear(b) && bear(x) && real(a) && real(b) && real(x) && b.close < a.close && x.close < b.close && b.open <= a.open && x.open <= b.open) {
+  if (roseBefore && bear(a) && bear(b) && bear(x) && real(a) && real(b) && real(x) && b.close < a.close && x.close < b.close && b.open <= a.open && x.open <= b.open) {
     bearish.push('Three black crows');
   }
   return { bullish, bearish };
@@ -174,9 +189,19 @@ export class CandlestickProfile implements StrategyProfile {
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
+    // Stop beyond the pattern extreme; a pattern too large to stop sensibly is skipped.
     const structural = (price - swingExtreme) * dir + 0.1 * atrNow;
-    const stopDistance = clampStop(structural, atrNow, p.minStopAtr, p.stopAtrMultiple);
-    const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
+    const stopDistance = structuralStop(structural, atrNow, p.minStopAtr, p.stopAtrMultiple);
+    if (stopDistance === null) return null;
+
+    // Target: the prior swing extreme the pullback came from, when it pays ≥ 1.5R; else targetRR.
+    const swingWindow = candles.slice(Math.max(0, n - 1 - SWING_TARGET_BARS), n - 1);
+    const swingLevel = long
+      ? Math.max(...swingWindow.map((k) => k.high))
+      : Math.min(...swingWindow.map((k) => k.low));
+    const swingRoom = (swingLevel - price) * dir;
+    const useSwing = swingRoom >= stopDistance * MIN_SWING_RR;
+    const geometry = riskGeometry(side, price, stopDistance, useSwing ? swingRoom : stopDistance * p.targetRR);
     if (!geometry) return null;
 
     return buildSignal({
@@ -189,6 +214,8 @@ export class CandlestickProfile implements StrategyProfile {
         pullbackEma: pNow ?? 0,
         rsi: rsiNow ?? 0,
         volumeRatio: volRatio,
+        swingLevel,
+        targetFromSwing: useSwing ? 1 : 0,
       },
     });
   }
@@ -199,7 +226,7 @@ export const CANDLESTICK_PATTERNS: StrategyDefinition = {
   name: 'Candlestick Patterns (trend pullback)',
   style: 'SWING',
   timeframe: '1d',
-  description: '15 classic daily candlestick patterns, traded only at a pullback inside the EMA50 trend; stop beyond the pattern extreme.',
+  description: '15 classic daily candlestick patterns, traded only at a pullback inside the EMA50 trend; stop beyond the pattern extreme (skipped if > 2 ATR), target the prior 20-day high when ≥ 1.5R, else 2R.',
   defaults: DEFAULT_CANDLESTICK as unknown as StrategyDefinition['defaults'],
   bounds: {
     dojiBodyPct: { min: 0.05, max: 0.2, step: 0.05 },
@@ -209,9 +236,8 @@ export const CANDLESTICK_PATTERNS: StrategyDefinition = {
     volumePeriod: { min: 10, max: 40, step: 5 },
     atrPeriod: { min: 7, max: 28, step: 1 },
     minStopAtr: { min: 0.25, max: 1.5, step: 0.25 },
-    stopAtrMultiple: { min: 1, max: 4, step: 0.25 },
-    targetRR: { min: 1.2, max: 4, step: 0.25 },
-    allowShort: { min: 0, max: 1, step: 1 },
+    stopAtrMultiple: { min: 1.5, max: 3, step: 0.25 },
+    targetRR: { min: 1.5, max: 4, step: 0.25 },
     minConfidence: { min: 40, max: 90, step: 5 },
     minBodyAtr: { min: 0, max: 1, step: 0.1 },
   },

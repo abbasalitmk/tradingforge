@@ -7,7 +7,7 @@ import {
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
 import {
-  intradayFrame, sessionVwap, clampStop, riskGeometry, buildSignal, closeLocation, fmt,
+  intradayFrame, sessionVwap, structuralStop, riskGeometry, buildSignal, closeLocation, fmt,
 } from './common.ts';
 
 export interface SupertrendMomentumParams {
@@ -23,7 +23,10 @@ export interface SupertrendMomentumParams {
   readonly adxRisingBars: number;
   readonly minAdx: number;
   readonly minStopAtr: number;
+  /** Supertrend line further than this many ATR (buffer included) → skip the trade. */
   readonly stopAtrMultiple: number;
+  /** Buffer beyond the Supertrend line, in ATR. */
+  readonly stopBufferAtr: number;
   readonly targetRR: number;
   readonly minConfidence: number;
 }
@@ -39,7 +42,11 @@ export const DEFAULT_SUPERTREND_MOMENTUM: SupertrendMomentumParams = {
   adxRisingBars: 3,
   minAdx: 15,
   minStopAtr: 0.5,
-  stopAtrMultiple: 1.5,
+  // Right after a flip the line sits 3×ATR(10) below hl2 by construction, so
+  // a strong-close flip bar is ~3.2–3.4 ATR from it before the buffer: a 3.0
+  // cap would skip nearly every flip. 3.5 skips only abnormally wide ones.
+  stopAtrMultiple: 3.5,
+  stopBufferAtr: 0.1,
   targetRR: 2,
   minConfidence: 60,
 };
@@ -157,10 +164,12 @@ export class SupertrendMomentumProfile implements StrategyProfile {
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
-    // The Supertrend line is where the regime call is invalidated; held inside
-    // an ATR band because right after a flip it can sit ~3 ATR away.
-    const raw = stLine !== null ? Math.abs(price - stLine) : p.stopAtrMultiple * atrNow;
-    const stopDistance = clampStop(raw, atrNow, p.minStopAtr, p.stopAtrMultiple);
+    // The Supertrend line is where the regime call is invalidated, so the stop
+    // sits just beyond it. Right after a flip it can be ~3 ATR away: a stop
+    // pulled inside it would mean nothing, so a line beyond the max is a skip.
+    if (stLine === null || (price - stLine) * dir <= 0) return null;
+    const stopDistance = structuralStop((price - stLine) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.stopAtrMultiple);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
@@ -187,7 +196,7 @@ export const SUPERTREND_MOMENTUM: StrategyDefinition = {
   name: 'Supertrend Flip Momentum',
   style: 'INTRADAY',
   timeframe: '5m',
-  description: 'Fresh Supertrend flip aligned with EMA21 slope, confirmed by RVOL expansion and rising ADX.',
+  description: 'Fresh Supertrend flip aligned with EMA21 slope, confirmed by RVOL expansion and rising ADX; stop 0.1 ATR beyond the Supertrend line (skip if > 3.5 ATR).',
   defaults: DEFAULT_SUPERTREND_MOMENTUM as unknown as StrategyDefinition['defaults'],
   bounds: {
     stPeriod: { min: 7, max: 14, step: 1 },
@@ -199,7 +208,8 @@ export const SUPERTREND_MOMENTUM: StrategyDefinition = {
     adxRisingBars: { min: 1, max: 6, step: 1 },
     minAdx: { min: 10, max: 30, step: 1 },
     minStopAtr: { min: 0.25, max: 1.0, step: 0.25 },
-    stopAtrMultiple: { min: 1.25, max: 3, step: 0.25 },
+    stopAtrMultiple: { min: 1.5, max: 4, step: 0.25 },
+    stopBufferAtr: { min: 0, max: 0.5, step: 0.05 },
     targetRR: { min: 1.2, max: 4, step: 0.25 },
     minConfidence: { min: 40, max: 90, step: 5 },
   },

@@ -29,6 +29,17 @@ export interface StrategyDefinition {
    * trend is flat or with it, and blocks it only when the trend runs against.
    */
   readonly counterTrend?: boolean;
+  /**
+   * A counter-trend strategy that still must not fade the NIFTY's direction:
+   * the engine's market filter applies to it like a trend strategy (a SELL
+   * fade needs the NIFTY not rising, a BUY fade needs it not falling).
+   */
+  readonly marketAware?: boolean;
+  /**
+   * An indicator vote with no price-structure trigger of its own: it may
+   * agree or disagree with a setup but never lead one.
+   */
+  readonly voteOnly?: boolean;
   readonly defaults: Params;
   readonly bounds: Readonly<Record<string, ParamBound>>;
   create(params?: Params): StrategyProfile;

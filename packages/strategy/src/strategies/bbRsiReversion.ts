@@ -4,7 +4,7 @@ import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
-import { intradayFrame, sessionVwap, clampStop, riskGeometry, buildSignal, rejectionWick, closeLocation, fmt } from './common.ts';
+import { intradayFrame, sessionVwap, structuralStop, riskGeometry, buildSignal, rejectionWick, closeLocation, fmt } from './common.ts';
 
 export interface BbRsiReversionParams {
   readonly atrPeriod: number;
@@ -20,6 +20,11 @@ export interface BbRsiReversionParams {
   readonly maxStopAtr: number;
   /** Reward to VWAP over risk; below this the target is too close to bother. */
   readonly minRewardRisk: number;
+  /**
+   * Session bars required before evaluating: in the first half hour the band
+   * is still mostly yesterday's, so a "pierce" is just the opening gap.
+   */
+  readonly minSessionBars: number;
   readonly minConfidence: number;
 }
 
@@ -34,7 +39,8 @@ export const DEFAULT_BB_RSI_REVERSION: BbRsiReversionParams = {
   stopBufferAtr: 0.2,
   minStopAtr: 0.5,
   maxStopAtr: 2.5,
-  minRewardRisk: 1.2,
+  minRewardRisk: 1.5,
+  minSessionBars: 6,
   minConfidence: 60,
 };
 
@@ -60,8 +66,8 @@ export class BbRsiReversionProfile implements StrategyProfile {
     const frame = intradayFrame(ctx, this.warmupBars);
     if (!frame) return null;
     const { candles, session, last } = frame;
-    if (session.length < 2) return null;
     const p = this.p;
+    if (session.length < Math.max(2, p.minSessionBars)) return null;
     const c = closes(candles);
     const n = c.length;
     const prevBar = session[session.length - 2]!;
@@ -93,7 +99,8 @@ export class BbRsiReversionProfile implements StrategyProfile {
     if (reward <= 0) return null;
     const extreme = long ? Math.min(last.low, prevBar.low) : Math.max(last.high, prevBar.high);
     const structural = (price - extreme) * dir + p.stopBufferAtr * atrNow;
-    const stopDistance = clampStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    const stopDistance = structuralStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     if (reward / stopDistance < p.minRewardRisk) return null;
 
     const rsiExtreme = long ? Math.min(r1, r0) : Math.max(r1, r0);
@@ -132,7 +139,8 @@ export const BB_RSI_REVERSION: StrategyDefinition = {
     stopBufferAtr: { min: 0, max: 1, step: 0.1 },
     minStopAtr: { min: 0.25, max: 1.5, step: 0.25 },
     maxStopAtr: { min: 1.5, max: 4, step: 0.25 },
-    minRewardRisk: { min: 0.8, max: 3, step: 0.1 },
+    minRewardRisk: { min: 1.2, max: 3, step: 0.1 },
+    minSessionBars: { min: 3, max: 12, step: 1 },
     minConfidence: { min: 40, max: 90, step: 5 },
   },
   create(params) {

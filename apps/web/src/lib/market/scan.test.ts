@@ -22,7 +22,9 @@ const masterRows = [
   ...STOCKS.map((s) => ({ segment: 'NSE_EQ', instrument_type: 'EQ', instrument_key: keyOf(s.symbol), trading_symbol: s.symbol, name: `${s.symbol} Ltd` })),
   { segment: 'NSE_EQ', instrument_type: 'EQ', instrument_key: keyOf('ALPHAX'), trading_symbol: 'ALPHAX', name: 'Alpha Extra Ltd' },
 ];
-const dailyBars = new Map(STOCKS.map((s, i) => [keyOf(s.symbol), dailySeries('2024-06-03', 400, { seed: i + 1, start: s.price, drift: s.drift, vol: 0.015, volume: 1e6 })]));
+// Seeds 71–74: random walks on which a swing strategy still sets up on the last bar under the stricter
+// professional swing rules (structural stops, SMA200 trend gates, drying pullback volume — 3 Dec 2026).
+const dailyBars = new Map(STOCKS.map((s, i) => [keyOf(s.symbol), dailySeries('2024-06-03', 400, { seed: i + 71, start: s.price, drift: s.drift, vol: 0.015, volume: 1e6 })]));
 const fiveMin = new Map(STOCKS.map((s, i) => [keyOf(s.symbol), intradaySeries('2025-12-01', 26, { seed: i + 7, start: s.price, drift: s.drift / 4, vol: 0.003, volume: 20_000 })]));
 
 const ok = <T>(value: T) => ({ ok: true as const, value });

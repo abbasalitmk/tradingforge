@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 
@@ -515,7 +515,8 @@ describe('session discipline', () => {
 
   it('measures how long a signal has stood from earlier closed bars, on first sight', () => {
     const def = getStrategy('ORB_SUPERTREND')!;
-    const bars = intraday('2026-01-05', 8, { seed: 1, start: 1000, drift: 0.0006, vol: 0.003, volume: 20_000 });
+    // Seed 13: a session where ORB (morning-only and chase-capped since 3 Dec 2026) holds a BUY for three bars.
+    const bars = intraday('2026-01-05', 8, { seed: 13, start: 1000, drift: 0.0006, vol: 0.003, volume: 20_000 });
     const fires = (i: number) => def.create().evaluate({
       instrumentKey: 'K', symbol: 'S', candles: bars.slice(0, i + 1), higherTf: [], clock: new FixedClock(new Date(closeOf(bars[i]!, '5m'))),
     });
@@ -776,5 +777,50 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
   it('defaults intraday exits to the R trail', () => {
     expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 1, trailGapR: 0.75, runnerTargetR: 0, minStopDailyAtr: 0.2, entryLocationFilter: true });
     expect(AutoConfigSchema.parse({ ...DEFAULT_AUTO, exitMode: undefined }).exitMode).toBe('TRAIL_R');
+  });
+});
+
+describe('swing entry confirmation (professional swing practice)', () => {
+  const cfg = { swingConfirmation: true };
+  const swing = (over: Partial<Parameters<typeof swingConfirmationBlocker>[0]>) => swingConfirmationBlocker({
+    style: 'SWING', side: 'BUY', entry: 101, barCloseEntry: 100, signalEntry: 100.5, atr: 2, primaryStrategyId: 'EMA_TREND_SWING', ...over,
+  }, cfg);
+
+  it('a pullback/pattern setup must trade through the signal bar and not run more than 0.5 ATR past it', () => {
+    expect(swing({ entry: 100.4 })).toMatch(/not confirmed/);
+    expect(swing({ entry: 101 })).toBeNull();
+    expect(swing({ entry: 102 })).toMatch(/0\.75 ATR past the signal bar/);
+  });
+
+  it('a breakout must hold its pivot and not be more than 1 ATR past it', () => {
+    const b = (entry: number) => swing({ primaryStrategyId: 'DONCHIAN_BREAKOUT', signalEntry: 100, entry });
+    expect(b(99)).toMatch(/back below the breakout pivot/);
+    expect(b(100)).toBeNull();
+    expect(b(101.9)).toBeNull();
+    expect(b(102.5)).toMatch(/past the breakout pivot/);
+  });
+
+  it('a mean-reversion buy is not chased once the dip has bounced', () => {
+    expect(swing({ primaryStrategyId: 'RSI_MEAN_REVERSION', entry: 100.4 })).toBeNull();
+    expect(swing({ primaryStrategyId: 'RSI_MEAN_REVERSION', entry: 101 })).toMatch(/dip has bounced/);
+  });
+
+  it('intraday setups and the switch off are untouched', () => {
+    expect(swing({ style: 'INTRADAY', entry: 90 })).toBeNull();
+    expect(swingConfirmationBlocker({ style: 'SWING', side: 'BUY', entry: 90, barCloseEntry: 100, signalEntry: 100.5, atr: 2, primaryStrategyId: 'EMA_TREND_SWING' }, { swingConfirmation: false })).toBeNull();
+    expect(DEFAULT_AUTO).toMatchObject({ swingConfirmation: true, swingTrailAtr: 3 });
+  });
+});
+
+describe('market-aware counter-trend fades', () => {
+  it('FAILED_BREAKOUT_TRAP no longer fades against the NIFTY; other fades stay exempt', () => {
+    const cfg = { ...on, tradeSide: 'BOTH' as const };
+    const fade = (id: string, marketSide: 'BUY' | 'SELL') =>
+      decide(setup({ primaryStrategyId: id, side: 'SELL', bias: downBias, marketSide, relStrengthPct: -1 }), equity, cfg, paper).blockers.join();
+    // Shorting a failed upside break while the NIFTY rises: refused.
+    expect(fade('FAILED_BREAKOUT_TRAP', 'BUY')).toMatch(/NIFTY is rising/);
+    expect(fade('FAILED_BREAKOUT_TRAP', 'SELL')).not.toMatch(/NIFTY/);
+    // A plain band fade keeps its counter-trend exemption.
+    expect(fade('BB_RSI_REVERSION', 'BUY')).not.toMatch(/NIFTY/);
   });
 });

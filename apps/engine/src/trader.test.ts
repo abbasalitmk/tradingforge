@@ -411,6 +411,27 @@ describe('exits outside the bracket', () => {
     expect(r.ok && r.position.exitReason).toBe('TRAILING_STOP');
   });
 
+  it('swing chandelier: the stop follows a fixed ATR distance below the best price, never down', async () => {
+    const s = setup();
+    s.tick(100);
+    // As enterEquity builds it for SWING: no breakeven lock, trail from the start, gap = 3 × daily ATR (₹4).
+    const r = await s.trader.open(intent({
+      entry: P(100), stopLoss: P(90), target: P(130),
+      stagedTrail: { breakevenR: Number.POSITIVE_INFINITY, breakevenLockR: 0, trailFromR: 0, trailGapPaise: P(12) },
+    }));
+    await s.settle();
+    await s.trader.manage(() => 101);
+    expect(r.ok && r.position.virtualStopPaise).toBeNull(); // 101 − 12 = 89 is below the initial stop
+    await s.trader.manage(() => 110);
+    expect(r.ok && r.position.virtualStopPaise).toBe(P(98));
+    await s.trader.manage(() => 104);
+    expect(r.ok && r.position.virtualStopPaise).toBe(P(98)); // never moves down
+    s.tick(97);
+    await s.trader.manage(() => 97);
+    await s.settle();
+    expect(r.ok && r.position.exitReason).toBe('TRAILING_STOP');
+  });
+
   it('R trail (exitMode TRAIL_R): no lock before +1R, then trails 0.75R behind the best price', async () => {
     const s = setup();
     s.tick(100);

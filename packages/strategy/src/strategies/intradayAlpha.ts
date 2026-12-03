@@ -6,7 +6,7 @@ import {
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
 import {
   intradayFrame, priorSession, dayLevels, sessionVwap, sessionVwapBands,
-  timeOfDayRvol, avgVolume, clampStop, riskGeometry, buildSignal,
+  timeOfDayRvol, avgVolume, openingVolumes, structuralStop, riskGeometry, buildSignal,
   rejectionWick, closeLocation, fmt,
 } from './common.ts';
 
@@ -20,7 +20,10 @@ export interface RsVwapPullbackParams {
   readonly atrPeriod: number;
   readonly minAdx: number;
   readonly minRvol: number;
+  /** The pullback bar's low must come within this many ATRs of VWAP or EMA20. */
   readonly touchAtr: number;
+  /** Refuse a trigger closing more than this many ATRs beyond VWAP. */
+  readonly maxStretchAtr: number;
   readonly stopBufferAtr: number;
   readonly minStopAtr: number;
   readonly maxStopAtr: number;
@@ -32,7 +35,8 @@ export const DEFAULT_RS_VWAP_PULLBACK: RsVwapPullbackParams = {
   atrPeriod: 14,
   minAdx: 18,
   minRvol: 1.2,
-  touchAtr: 0.5,
+  touchAtr: 0.1,
+  maxStretchAtr: 0.8,
   stopBufferAtr: 0.2,
   minStopAtr: 0.75,
   maxStopAtr: 2.5,
@@ -67,6 +71,7 @@ export class RsVwapPullbackProfile implements StrategyProfile {
     const atrNow = latest(atr(candles, p.atrPeriod));
     const adxNow = latest(adx(candles, 14).adx);
     const e9 = latest(ema(c, 9));
+    const e20Series = ema(c, 20);
     const e21 = latest(ema(c, 21));
     const e50 = latest(ema(c, 50));
     const rsiNow = latest(rsi(c, 14));
@@ -93,18 +98,36 @@ export class RsVwapPullbackProfile implements StrategyProfile {
 
     if (rsiNow !== null && (long ? rsiNow < 48 || rsiNow >= 74 : rsiNow > 52 || rsiNow <= 26)) return null;
 
-    // Pullback bar touched rising VWAP or EMA9 zone without closing through VWAP.
+    // A real pullback: the bar before the trigger came down to VWAP or EMA20
+    // (each on its own — not 0.5 ATR above whichever is higher, which almost any
+    // bar satisfies), made a lower high than the bar before it, and did not
+    // close through VWAP.
     const pull = session[n - 2]!;
-    const refZone = long ? Math.max(vw[n - 2]!, e9) : Math.min(vw[n - 2]!, e9);
-    const touched = long
-      ? pull.low <= refZone + p.touchAtr * atrNow && pull.close >= vw[n - 2]! - 0.25 * atrNow
-      : pull.high >= refZone - p.touchAtr * atrNow && pull.close <= vw[n - 2]! + 0.25 * atrNow;
-    if (!touched) return null;
+    const pullPrior = session[n - 3]!;
+    const vwPull = vw[n - 2]!;
+    const e20Pull = e20Series[sessionStart + n - 2];
+    const reaches = (zone: number | null | undefined): boolean => zone != null
+      && (long ? pull.low <= zone + p.touchAtr * atrNow : pull.high >= zone - p.touchAtr * atrNow);
+    if (!reaches(vwPull) && !reaches(e20Pull)) return null;
+    if (long ? pull.high >= pullPrior.high : pull.low <= pullPrior.low) return null;
+    if (long ? pull.close < vwPull - 0.25 * atrNow : pull.close > vwPull + 0.25 * atrNow) return null;
+
+    // First pullback only: once price first closed on the trend side of VWAP,
+    // no earlier bar may already have come back to test it.
+    let firstSide = -1;
+    for (let i = 0; i < n - 2; i++) {
+      if ((session[i]!.close - vw[i]!) * dir > 0) { firstSide = i; break; }
+    }
+    if (firstSide < 0) return null;
+    for (let i = firstSide + 1; i < n - 2; i++) {
+      const b = session[i]!;
+      if (long ? b.low <= vw[i]! + p.touchAtr * atrNow : b.high >= vw[i]! - p.touchAtr * atrNow) return null;
+    }
 
     // Trigger bar reclaims prior bar extreme with directional close & time-of-day RVOL.
     if ((last.close - last.open) * dir <= 0) return null;
     if (long ? last.close <= pull.high : last.close >= pull.low) return null;
-    if ((price - vwNow) * dir > 1.6 * atrNow) return null;
+    if ((price - vwNow) * dir > p.maxStretchAtr * atrNow) return null;
 
     const rvol = timeOfDayRvol(candles, sessionStart, 20);
     if (rvol === null || rvol < p.minRvol) return null;
@@ -120,8 +143,10 @@ export class RsVwapPullbackProfile implements StrategyProfile {
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
-    const extreme = long ? Math.min(pull.low, last.low, vwNow) : Math.max(pull.high, last.high, vwNow);
-    const stopDistance = clampStop((price - extreme) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    // Stop beyond the pullback / trigger bar extreme — VWAP is not the invalidation.
+    const extreme = long ? Math.min(pull.low, last.low) : Math.max(pull.high, last.high);
+    const stopDistance = structuralStop((price - extreme) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
@@ -137,12 +162,13 @@ export const RS_VWAP_PULLBACK_15M: StrategyDefinition = {
   name: 'RS-Leader VWAP Pullback (15m)',
   style: 'INTRADAY',
   timeframe: '15m',
-  description: 'Trend-day leader pulling back on contracting volume to rising VWAP/EMA9 and reclaiming prior bar high/low on time-of-day RVOL.',
+  description: 'Trend-day leader making its first pullback (lower high) to rising VWAP/EMA20 and reclaiming the pullback bar high/low within 0.8 ATR of VWAP on time-of-day RVOL.',
   defaults: DEFAULT_RS_VWAP_PULLBACK as unknown as StrategyDefinition['defaults'],
   bounds: {
     minAdx: { min: 14, max: 32, step: 2 },
     minRvol: { min: 1.0, max: 2.5, step: 0.1 },
-    touchAtr: { min: 0.2, max: 1.0, step: 0.1 },
+    touchAtr: { min: 0, max: 0.4, step: 0.05 },
+    maxStretchAtr: { min: 0.5, max: 1.5, step: 0.1 },
     stopBufferAtr: { min: 0.1, max: 0.6, step: 0.1 },
     minStopAtr: { min: 0.5, max: 1.5, step: 0.25 },
     maxStopAtr: { min: 1.5, max: 3.5, step: 0.25 },
@@ -161,6 +187,8 @@ export const RS_VWAP_PULLBACK_15M: StrategyDefinition = {
 export interface Nr7InsideDayParams {
   readonly atrPeriod: number;
   readonly lookbackDays: number;
+  /** Compression resolves in the morning: on 15m bars 8 bars = until ~11:15 IST. */
+  readonly maxSessionBars: number;
   readonly minRvol: number;
   readonly stopBufferAtr: number;
   readonly minStopAtr: number;
@@ -172,6 +200,7 @@ export interface Nr7InsideDayParams {
 export const DEFAULT_NR7_INSIDE_DAY: Nr7InsideDayParams = {
   atrPeriod: 14,
   lookbackDays: 7,
+  maxSessionBars: 8,
   minRvol: 1.3,
   stopBufferAtr: 0.2,
   minStopAtr: 0.75,
@@ -199,8 +228,8 @@ export class Nr7InsideDayProfile implements StrategyProfile {
     const frame = intradayFrame(ctx, this.warmupBars);
     if (!frame) return null;
     const { candles, session, sessionStart, last } = frame;
-    if (session.length < 2) return null;
     const p = this.p;
+    if (session.length < 2 || session.length > p.maxSessionBars) return null;
 
     const daily = ctx.higherTf ?? [];
     if (daily.length < p.lookbackDays + 1) return null;
@@ -244,7 +273,8 @@ export class Nr7InsideDayProfile implements StrategyProfile {
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
-    const stopDistance = clampStop((price - level) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    const stopDistance = structuralStop((price - level) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
@@ -260,10 +290,11 @@ export const NR7_INSIDE_DAY_15M: StrategyDefinition = {
   name: 'NR7 / Inside-Day Expansion (15m)',
   style: 'INTRADAY',
   timeframe: '15m',
-  description: 'Daily NR7 or Inside-Day volatility compression resolving via the first 15m breakout of PDH/PDL on >=1.3x RVOL and VWAP alignment.',
+  description: 'Daily NR7 or Inside-Day volatility compression resolving via the first 15m breakout of PDH/PDL (until ~11:15 IST) on >=1.3x RVOL and VWAP alignment.',
   defaults: DEFAULT_NR7_INSIDE_DAY as unknown as StrategyDefinition['defaults'],
   bounds: {
     lookbackDays: { min: 4, max: 10, step: 1 },
+    maxSessionBars: { min: 4, max: 12, step: 1 },
     minRvol: { min: 1.0, max: 2.5, step: 0.1 },
     stopBufferAtr: { min: 0.1, max: 0.6, step: 0.1 },
     minStopAtr: { min: 0.5, max: 1.5, step: 0.25 },
@@ -285,6 +316,8 @@ export interface GapPullbackParams {
   readonly minGapPct: number;
   readonly maxGapPct: number;
   readonly maxSessionBars: number;
+  /** Opening-bar volume versus earlier sessions' opening bars: a gap nobody traded is no catalyst. */
+  readonly minOpeningRvol: number;
   readonly touchAtr: number;
   readonly stopBufferAtr: number;
   readonly minStopAtr: number;
@@ -298,6 +331,7 @@ export const DEFAULT_GAP_PULLBACK: GapPullbackParams = {
   minGapPct: 1.2,
   maxGapPct: 4.5,
   maxSessionBars: 10,
+  minOpeningRvol: 1.5,
   touchAtr: 0.6,
   stopBufferAtr: 0.2,
   minStopAtr: 0.75,
@@ -337,6 +371,13 @@ export class GapPullbackProfile implements StrategyProfile {
     const long = side === 'BUY';
     const dir = long ? 1 : -1;
 
+    // Hard catalyst check: the opening bar traded ≥ 1.5× a normal opening bar.
+    const openingBaseline = openingVolumes(candles, sessionStart, 1);
+    if (openingBaseline.length === 0) return null;
+    const baseOpen = openingBaseline.reduce((a, b) => a + b, 0) / openingBaseline.length;
+    const openingRvol = baseOpen > 0 ? session[0]!.volume / baseOpen : 0;
+    if (openingRvol < p.minOpeningRvol) return null;
+
     // Gap must remain completely unfilled.
     const sessLow = Math.min(...session.map((b) => b.low));
     const sessHigh = Math.max(...session.map((b) => b.high));
@@ -371,13 +412,14 @@ export class GapPullbackProfile implements StrategyProfile {
     if (confidence < p.minConfidence) return null;
 
     const extreme = long ? Math.min(pull.low, last.low) : Math.max(pull.high, last.high);
-    const stopDistance = clampStop((price - extreme) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    const stopDistance = structuralStop((price - extreme) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
     return buildSignal({
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
-      indicators: { atr: atrNow, gapPct, vwap: vwNow, openMid, triggerPrice, rvol },
+      indicators: { atr: atrNow, gapPct, vwap: vwNow, openMid, triggerPrice, rvol, openingRvol },
     });
   }
 }
@@ -387,12 +429,13 @@ export const GAP_PULLBACK_15M: StrategyDefinition = {
   name: 'Gap-and-Go First Pullback (15m)',
   style: 'INTRADAY',
   timeframe: '15m',
-  description: '1.2–4.5% unfilled opening gap that pulls back cleanly to VWAP/opening midpoint and reclaims the prior 15m bar extreme.',
+  description: '1.2–4.5% unfilled opening gap on >=1.5x opening RVOL that pulls back cleanly to VWAP/opening midpoint and reclaims the prior 15m bar extreme.',
   defaults: DEFAULT_GAP_PULLBACK as unknown as StrategyDefinition['defaults'],
   bounds: {
     minGapPct: { min: 0.75, max: 3.0, step: 0.25 },
     maxGapPct: { min: 3.0, max: 7.0, step: 0.5 },
     maxSessionBars: { min: 5, max: 16, step: 1 },
+    minOpeningRvol: { min: 1.2, max: 3.0, step: 0.1 },
     touchAtr: { min: 0.2, max: 1.2, step: 0.1 },
     stopBufferAtr: { min: 0.1, max: 0.6, step: 0.1 },
     minStopAtr: { min: 0.5, max: 1.5, step: 0.25 },
@@ -423,8 +466,8 @@ export interface AfternoonBoxParams {
 
 export const DEFAULT_AFTERNOON_BOX: AfternoonBoxParams = {
   atrPeriod: 14,
-  boxBars: 4,
-  maxBoxAtr: 2.0,
+  boxBars: 6,
+  maxBoxAtr: 1.0,
   minRvol: 1.4,
   stopBufferAtr: 0.15,
   minStopAtr: 0.75,
@@ -434,8 +477,10 @@ export const DEFAULT_AFTERNOON_BOX: AfternoonBoxParams = {
 };
 
 /**
- * Tight midday box consolidation (holding VWAP side) breaking out during
- * European-overlap / MOC institutional flow (13:15–14:40 IST) on expanding RVOL.
+ * Tight lunch-hour box (6–8 bars, ≤ 1 ATR tall, holding VWAP side) breaking
+ * out 13:15–14:15 IST on expanding RVOL — only WITH the day: beyond the
+ * opening range and in the outer 40% of the day's range on the breakout side.
+ * Paper had it shorting above VWAP in the upper half of the day.
  */
 export class AfternoonBoxProfile implements StrategyProfile {
   readonly style: TradingStyle = 'INTRADAY';
@@ -453,8 +498,8 @@ export class AfternoonBoxProfile implements StrategyProfile {
     if (!frame) return null;
     const { candles, session, sessionStart, last } = frame;
     const mins = istMinutes(ctx.clock.now());
-    // Strictly afternoon European-overlap breakout window (13:15–14:45 IST).
-    if (mins < 13 * 60 + 15 || mins > 14 * 60 + 45) return null;
+    // Afternoon breakout window, 13:15–14:15 IST: later leaves too little day for the move.
+    if (mins < 13 * 60 + 15 || mins > 14 * 60 + 15) return null;
     const p = this.p;
     if (session.length < p.boxBars + 2) return null;
 
@@ -479,30 +524,40 @@ export class AfternoonBoxProfile implements StrategyProfile {
     if ((price - vwNow) * dir <= 0) return null;
     if ((last.close - last.open) * dir <= 0) return null;
 
+    // With the day only: beyond the opening range on the breakout side, and in
+    // the upper 40% of today's range for a long (lower 40% for a short).
+    const orb = openingRange(candles, 30);
+    if (!orb || !(long ? price > orb.high : price < orb.low)) return null;
+    const dayHigh = Math.max(...session.map((b) => b.high));
+    const dayLow = Math.min(...session.map((b) => b.low));
+    if (!(dayHigh > dayLow)) return null;
+    const rangePos = (price - dayLow) / (dayHigh - dayLow);
+    if (long ? rangePos < 0.6 : rangePos > 0.4) return null;
+
     const rvol = timeOfDayRvol(candles, sessionStart, 20);
     if (rvol === null || rvol < p.minRvol) return null;
 
     const boxAvgVol = box.reduce((s, b) => s + b.volume, 0) / box.length;
     const level = long ? boxHigh : boxLow;
-    const orb = openingRange(candles, 30);
 
     const checks: Confluence[] = [
       { name: 'tightBox', passed: boxHeight <= p.maxBoxAtr * 0.75 * atrNow, weight: 2, detail: `Tight midday box (${fmt(boxHeight / atrNow, 1)} ATR)` },
       { name: 'boxVolSurge', passed: last.volume >= boxAvgVol * 1.5, weight: 3, detail: `Breakout volume ${fmt(last.volume / Math.max(1, boxAvgVol), 1)}x box avg` },
       { name: 'closeStrong', passed: closeLocation(last, side) >= 0.65, weight: 3, detail: 'Decisive afternoon expansion close' },
-      { name: 'withDayTrend', passed: orb === null || (long ? price > orb.high : price < orb.low), weight: 2, detail: 'Aligned with opening-range trend' },
+      { name: 'withDayTrend', passed: long ? rangePos >= 0.8 : rangePos <= 0.2, weight: 2, detail: `Beyond the opening range, at ${fmt(rangePos * 100, 0)}% of the day's range` },
     ];
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
     const stopRef = long ? boxLow : boxHigh;
-    const stopDistance = clampStop((price - stopRef) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    const stopDistance = structuralStop((price - stopRef) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
     return buildSignal({
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
-      indicators: { atr: atrNow, boxHigh, boxLow, triggerPrice: level, rvol, vwap: vwNow },
+      indicators: { atr: atrNow, boxHigh, boxLow, triggerPrice: level, rvol, vwap: vwNow, rangePos },
     });
   }
 }
@@ -512,11 +567,11 @@ export const AFTERNOON_BOX_15M: StrategyDefinition = {
   name: 'Afternoon Tight-Box Breakout (15m)',
   style: 'INTRADAY',
   timeframe: '15m',
-  description: 'Tight midday consolidation holding VWAP side breaking out during 13:15–14:45 IST institutional flow on >=1.4x RVOL.',
+  description: 'Tight (<=1 ATR, 6–8 bar) lunch box holding VWAP side breaking out 13:15–14:15 IST with the day (beyond the opening range, outer 40% of the day range) on >=1.4x RVOL.',
   defaults: DEFAULT_AFTERNOON_BOX as unknown as StrategyDefinition['defaults'],
   bounds: {
-    boxBars: { min: 3, max: 8, step: 1 },
-    maxBoxAtr: { min: 1.0, max: 3.0, step: 0.25 },
+    boxBars: { min: 6, max: 8, step: 1 },
+    maxBoxAtr: { min: 0.5, max: 1.5, step: 0.25 },
     minRvol: { min: 1.1, max: 2.5, step: 0.1 },
     stopBufferAtr: { min: 0.1, max: 0.5, step: 0.05 },
     minStopAtr: { min: 0.5, max: 1.5, step: 0.25 },
@@ -550,7 +605,7 @@ export const DEFAULT_VWAP_SD_REVERSION: VwapSdReversionParams = {
   maxAdx: 24,
   rsiOversold: 15,
   rsiOverbought: 85,
-  minRewardRisk: 1.3,
+  minRewardRisk: 1.5,
   stopBufferAtr: 0.2,
   minStopAtr: 0.6,
   maxStopAtr: 2.5,
@@ -598,9 +653,10 @@ export class VwapSdReversionProfile implements StrategyProfile {
     if (rNow == null || rPrev == null) return null;
 
     let side: Side;
-    if ((last.low <= l2Now || prev.low <= l2Prev) && Math.min(rNow, rPrev) <= p.rsiOversold && last.close > last.open && last.close > prev.low) {
+    // The reclaim must close back INSIDE the ±2σ band: a bar still closing beyond it is the trend, not the fade.
+    if ((last.low <= l2Now || prev.low <= l2Prev) && Math.min(rNow, rPrev) <= p.rsiOversold && last.close > last.open && last.close > prev.low && last.close > l2Now) {
       side = 'BUY';
-    } else if ((last.high >= u2Now || prev.high >= u2Prev) && Math.max(rNow, rPrev) >= p.rsiOverbought && last.close < last.open && last.close < prev.high) {
+    } else if ((last.high >= u2Now || prev.high >= u2Prev) && Math.max(rNow, rPrev) >= p.rsiOverbought && last.close < last.open && last.close < prev.high && last.close < u2Now) {
       side = 'SELL';
     } else return null;
     const long = side === 'BUY';
@@ -613,7 +669,8 @@ export class VwapSdReversionProfile implements StrategyProfile {
     if (reward <= 0) return null;
 
     const extreme = long ? Math.min(last.low, prev.low) : Math.max(last.high, prev.high);
-    const stopDistance = clampStop((price - extreme) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    const stopDistance = structuralStop((price - extreme) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     if (reward / stopDistance < p.minRewardRisk) return null;
 
     const avgVol = avgVolume(candles, candles.length - 1, 20);
@@ -651,7 +708,7 @@ export const VWAP_SD_REVERSION_15M: StrategyDefinition = {
     maxAdx: { min: 15, max: 30, step: 1 },
     rsiOversold: { min: 5, max: 25, step: 2 },
     rsiOverbought: { min: 75, max: 95, step: 2 },
-    minRewardRisk: { min: 1.0, max: 2.5, step: 0.1 },
+    minRewardRisk: { min: 1.2, max: 2.5, step: 0.1 },
     stopBufferAtr: { min: 0.1, max: 0.6, step: 0.1 },
     minStopAtr: { min: 0.4, max: 1.5, step: 0.1 },
     maxStopAtr: { min: 1.5, max: 3.5, step: 0.25 },

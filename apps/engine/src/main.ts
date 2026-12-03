@@ -806,7 +806,11 @@ async function enterEquity(
   const orderTarget = runner
     ? (signal.entry + (long ? 1 : -1) * Math.round(Math.max(auto.runnerTargetR * riskPaise, Math.abs(signal.target - signal.entry)))) as Paise
     : signal.target;
-  const stagedTrail = trailR
+  // Swing chandelier: the stop follows swingTrailAtr daily ATRs below the best price since entry.
+  const swingTrail = signal.style === 'SWING' && auto.swingTrailAtr > 0 && signal.atr > 0
+    ? { breakevenR: Number.POSITIVE_INFINITY, breakevenLockR: 0, trailFromR: 0, trailGapPaise: rupeesToPaise(signal.atr * auto.swingTrailAtr) }
+    : null;
+  const stagedTrail = swingTrail ?? (trailR
     ? {
         breakevenR: auto.trailStartR,
         breakevenLockR: Math.round((auto.trailStartR - auto.trailGapR) * 100) / 100,
@@ -822,7 +826,7 @@ async function enterEquity(
         trailFromR: 1.55,
         trailGapPaise: rupeesToPaise(signal.atr * 1.15),
       }
-    : null;
+    : null);
   const r = await engine.trader.open({
     segment: 'EQ',
     style: signal.style,

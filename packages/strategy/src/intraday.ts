@@ -1,10 +1,10 @@
 import {
-  type Signal, type TradingStyle, type Paise,
+  type Candle, type Signal, type TradingStyle, type Paise,
   rupeesToPaise, istMinutes, istDateKey, SESSION,
 } from '@tradeforger/core';
 import {
   closes, latest, ema, atr, supertrend, adx,
-  rsi, relativeVolume, openingRange, orbState,
+  rsi, openingRange, orbState,
 } from '@tradeforger/indicators';
 import {
   type StrategyProfile, type StrategyContext, type Confluence,
@@ -12,15 +12,34 @@ import {
 } from './profile.ts';
 import { type StrategyDefinition, type Params, tagged, clampParams } from './definition.ts';
 import {
-  inEntryWindow, sessionStartIndex, sessionVwap,
+  inEntryWindow, sessionStartIndex, sessionVwap, timeOfDayRvol,
   riskGeometry, buildSignal,
 } from './strategies/common.ts';
+
+/**
+ * Daily ATR from the higher-timeframe (daily) bars an intraday strategy is
+ * handed, ignoring any bar stamped `todayKey` — a partial daily bar would
+ * leak an unfinished range. Null when there is not enough history.
+ */
+export function dailyAtr(daily: readonly Candle[] | undefined, todayKey: string, period = 14): number | null {
+  if (!daily || daily.length === 0) return null;
+  let end = daily.length;
+  while (end > 0 && istDateKey(new Date(daily[end - 1]!.ts)) >= todayKey) end--;
+  if (end < period + 1) return null;
+  const v = latest(atr(daily.slice(0, end), period));
+  return v !== null && v > 0 ? v : null;
+}
 
 export interface IntradayParams {
   readonly orbMinutes: number;
   readonly atrPeriod: number;
+  /**
+   * Upper bound on the range-anchored stop, in 5m/15m ATR, used only when no
+   * daily ATR is available (with daily bars the bound is `maxStopDailyAtr`).
+   */
   readonly stopAtrMultiple: number;
   readonly targetRR: number;
+  /** Time-of-day relative volume of the breakout bar (same slot, prior sessions). */
   readonly minRelativeVolume: number;
   readonly minAdx: number;
   readonly rsiUpper: number;
@@ -29,6 +48,17 @@ export interface IntradayParams {
   readonly freshBars: number;
   /** Minimum confluence score to emit a signal at all. */
   readonly minConfidence: number;
+  /** Stop buffer beyond the opening-range anchor, in ATR. */
+  readonly stopBufferAtr: number;
+  /** Skip when the range-anchored stop is further than this many daily ATRs. */
+  readonly maxStopDailyAtr: number;
+  /** Opening-range width bounds in daily ATR (hard gate; skipped without daily bars). */
+  readonly minRangeDailyAtr: number;
+  readonly maxRangeDailyAtr: number;
+  /** Skip when the signal close is more than this many ATR past the range edge. */
+  readonly maxChaseAtr: number;
+  /** ORB is a morning trade: no signal from a bar starting at/after this IST minute-of-day. */
+  readonly lastEntryMinute: number;
 }
 
 export const DEFAULT_INTRADAY: IntradayParams = {
@@ -38,10 +68,16 @@ export const DEFAULT_INTRADAY: IntradayParams = {
   targetRR: 2,
   minRelativeVolume: 1.5,
   minAdx: 20,
-  rsiUpper: 72,
-  rsiLower: 28,
+  rsiUpper: 80,
+  rsiLower: 20,
   freshBars: 3,
   minConfidence: 70,
+  stopBufferAtr: 0.1,
+  maxStopDailyAtr: 0.6,
+  minRangeDailyAtr: 0.15,
+  maxRangeDailyAtr: 1.0,
+  maxChaseAtr: 0.5,
+  lastEntryMinute: 11 * 60 + 15,
 };
 
 /**
@@ -49,17 +85,28 @@ export const DEFAULT_INTRADAY: IntradayParams = {
  *
  * Entry is an Opening Range Breakout confirmed by four independent things:
  * trend (Supertrend + EMA), strength (ADX), participation (relative volume),
- * and location (VWAP side). Hard exhaustion (RSI), participation (RVOL) and
- * freshness gates block late overbought chases (e.g. RSI > 72 or 90-min stale).
+ * and location (VWAP side). Hard exhaustion (RSI 80/20), participation
+ * (time-of-day RVOL), freshness, chase (≤ 0.5 ATR past the range) and
+ * morning-only gates block late chases.
  *
  * A breakout is only taken once the opening range is CLOSED. Trading a range
  * that is still forming means breaking out of a level that is still moving.
+ * The range itself must be a sensible size against the daily ATR (0.15–1.0×),
+ * and the stop is anchored to it — the range midpoint (15-min range) or the
+ * opposite end (30-min range) — skipping the trade when that is more than
+ * 0.6 daily ATR away rather than pulling the stop inside the structure.
  */
 export interface IntradayOptions {
   /** Enforce Supertrend, EMA9/21, VWAP, ADX and close-location as hard prerequisites (used by 15m v2). */
   readonly hardGates?: boolean;
   /** Minimum volatility/cost stop floor as % of entry price (e.g. 0.75 on 15m). */
   readonly minStopPct?: number;
+  /**
+   * Where the stop is anchored: the range midpoint ('mid', default — the
+   * 15-min range on 5m bars) or the opposite end of the range ('opposite',
+   * the 30-min range on 15m bars).
+   */
+  readonly rangeStop?: 'mid' | 'opposite';
 }
 
 export class IntradayProfile implements StrategyProfile {
@@ -92,8 +139,16 @@ export class IntradayProfile implements StrategyProfile {
     const price = last.close;
     const c = closes(candles);
 
+    // Morning only: an opening-range break after late morning is a different trade.
+    if (istMinutes(new Date(last.ts)) >= this.p.lastEntryMinute) return null;
+
     const range = openingRange(candles, this.p.orbMinutes);
     if (!range || !range.complete) return null;
+
+    // Range size in daily ATR: a tiny range is noise, a huge one has no edge left.
+    const orbWidth = range.high - range.low;
+    const dAtr = dailyAtr(ctx.higherTf, todayKey);
+    if (dAtr !== null && (orbWidth > this.p.maxRangeDailyAtr * dAtr || orbWidth < this.p.minRangeDailyAtr * dAtr)) return null;
 
     const state = orbState(range, price);
     if (state === 'INSIDE') return null;
@@ -123,7 +178,9 @@ export class IntradayProfile implements StrategyProfile {
     // Hard exhaustion gate: refuse vertical moves already overbought/oversold.
     if (rsiNow === null || (long ? rsiNow >= this.p.rsiUpper : rsiNow <= this.p.rsiLower)) return null;
 
-    const rvol = latest(relativeVolume(candles, 20));
+    // Same-time-of-day RVOL: the opening is always loud, so the breakout bar is
+    // compared with the same slot of earlier sessions, not yesterday's afternoon.
+    const rvol = timeOfDayRvol(candles, sessionStart);
     // Hard participation gate: low-volume ORB pokes reverse frequently.
     if (this.p.minRelativeVolume > 0 && (rvol === null || rvol < this.p.minRelativeVolume)) return null;
 
@@ -138,7 +195,6 @@ export class IntradayProfile implements StrategyProfile {
     const closeLoc = barRange > 0
       ? (long ? (last.close - last.low) / barRange : (last.high - last.close) / barRange)
       : 0.5;
-    const orbWidth = range.high - range.low;
 
     // Never trade directly against both Supertrend and session VWAP.
     if (vwapNow !== null && (long ? price < vwapNow : price > vwapNow) && stDir !== (long ? 1 : -1)) return null;
@@ -152,10 +208,15 @@ export class IntradayProfile implements StrategyProfile {
     }
 
     const triggerPrice = long ? range.high : range.low;
+    const dir = long ? 1 : -1;
+    // Do not chase: the signal close must still be near the range edge.
+    if ((price - triggerPrice) * dir > this.p.maxChaseAtr * atrNow) return null;
+
     const checks: Confluence[] = [
       {
         name: 'orb',
-        passed: orbWidth <= atrNow * 6,
+        // Hard-gated in daily ATR above; without daily bars fall back to a loose 5m-ATR sanity check.
+        passed: dAtr !== null || orbWidth <= atrNow * 6,
         weight: 2,
         detail: `ORB ${state} (${range.low.toFixed(2)}–${range.high.toFixed(2)})`,
       },
@@ -206,9 +267,16 @@ export class IntradayProfile implements StrategyProfile {
     const confidence = scoreConfluence(checks);
     if (confidence < this.p.minConfidence) return null;
 
-    const rawStop = atrNow * this.p.stopAtrMultiple;
+    // Stop anchored to the opening range: midpoint (15-min range) or the
+    // opposite end (30-min range), plus a small buffer.
+    const anchor = this.opts.rangeStop === 'opposite'
+      ? (long ? range.low : range.high)
+      : (range.high + range.low) / 2;
+    const structural = (price - anchor) * dir + this.p.stopBufferAtr * atrNow;
+    const maxStop = dAtr !== null ? this.p.maxStopDailyAtr * dAtr : this.p.stopAtrMultiple * atrNow;
+    if (!(structural > 0) || structural > maxStop) return null;
     const minFloor = this.opts.minStopPct && this.opts.minStopPct > 0 ? price * (this.opts.minStopPct / 100) : 0;
-    const stopDistance = Math.max(rawStop, minFloor);
+    const stopDistance = Math.max(structural, minFloor);
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * this.p.targetRR);
     if (!geometry) return null;
 
@@ -225,6 +293,8 @@ export class IntradayProfile implements StrategyProfile {
         orbHigh: range.high,
         orbLow: range.low,
         triggerPrice,
+        orbStop: anchor,
+        dailyAtr: dAtr ?? 0,
         supertrend: st.value[st.value.length - 1] ?? 0,
       },
     });
@@ -236,18 +306,19 @@ export const ORB_SUPERTREND_15M: StrategyDefinition = {
   name: 'ORB + Supertrend + VWAP (15m)',
   style: 'INTRADAY',
   timeframe: '15m',
-  description: '30-min opening range breakout on closed 15m bars (first breakout bar only) with hard Supertrend, EMA9/21, ADX >= 25, RVOL >= 1.5x, VWAP alignment, RSI room (<72 / >28), close strength and >= 0.75% volatility floor.',
+  description: '30-min opening range (0.15–1.0x daily ATR) breakout on closed 15m bars until 11:30 IST (first breakout bar only, <= 0.5 ATR past the range) with hard Supertrend, EMA9/21, ADX >= 25, time-of-day RVOL >= 1.5x, VWAP alignment, RSI room (<80 / >20), close strength; stop beyond the opposite end of the range (skip if > 0.6 daily ATR), >= 0.75% floor.',
   defaults: {
     ...DEFAULT_INTRADAY,
     orbMinutes: 30,
     minRelativeVolume: 1.5,
     minAdx: 25,
-    rsiUpper: 72,
-    rsiLower: 28,
+    rsiUpper: 80,
+    rsiLower: 20,
     freshBars: 1,
     stopAtrMultiple: 2.0,
     targetRR: 2.0,
     minConfidence: 70,
+    lastEntryMinute: 11 * 60 + 30,
   } as unknown as Params,
   bounds: {
     orbMinutes: { min: 15, max: 45, step: 15 },
@@ -255,15 +326,15 @@ export const ORB_SUPERTREND_15M: StrategyDefinition = {
     targetRR: { min: 1.5, max: 3, step: 0.25 },
     minRelativeVolume: { min: 1.3, max: 2.5, step: 0.2 },
     minAdx: { min: 20, max: 32, step: 2 },
-    rsiUpper: { min: 66, max: 78, step: 2 },
-    rsiLower: { min: 22, max: 34, step: 2 },
+    rsiUpper: { min: 66, max: 85, step: 2 },
+    rsiLower: { min: 15, max: 34, step: 2 },
     freshBars: { min: 1, max: 3, step: 1 },
     minConfidence: { min: 60, max: 85, step: 5 },
   },
   create(params) {
     return tagged(
       this.id,
-      new IntradayProfile(clampParams(this, params) as unknown as IntradayParams, { hardGates: true, minStopPct: 0.75 }),
+      new IntradayProfile(clampParams(this, params) as unknown as IntradayParams, { hardGates: true, minStopPct: 0.75, rangeStop: 'opposite' }),
     );
   },
 };

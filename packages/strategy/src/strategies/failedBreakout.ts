@@ -5,7 +5,7 @@ import {
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
 import {
-  intradayFrame, priorSession, dayLevels, avgVolume, sessionVwap, clampStop, riskGeometry, buildSignal,
+  intradayFrame, priorSession, dayLevels, timeOfDayRvol, sessionVwap, structuralStop, riskGeometry, buildSignal,
   rejectionWick, closeLocation, fmt,
 } from './common.ts';
 
@@ -22,6 +22,10 @@ export interface FailedBreakoutParams {
   readonly minStopAtr: number;
   readonly maxStopAtr: number;
   readonly targetRR: number;
+  /** Below this reward-to-risk to the mean-reversion magnet the fade is not worth taking. */
+  readonly minRewardRisk: number;
+  /** The reclaim bar must close at least this many ATRs back inside the level. */
+  readonly reclaimAtr: number;
   readonly minConfidence: number;
   /** Refuse to fade a day whose ADX before the break is at least this — a trend day, not a trap. */
   readonly maxFadeAdx: number;
@@ -37,6 +41,8 @@ export const DEFAULT_FAILED_BREAKOUT: FailedBreakoutParams = {
   minStopAtr: 0.5,
   maxStopAtr: 2.5,
   targetRR: 2,
+  minRewardRisk: 1.5,
+  reclaimAtr: 0.25,
   minConfidence: 70,
   maxFadeAdx: 30,
 };
@@ -70,8 +76,10 @@ export class FailedBreakoutProfile implements StrategyProfile {
     if (n < p.openingBars + 2) return null;
 
     const levels: Level[] = [];
+    let orMid: number | null = null;
     if (istMinutes(new Date(session[0]!.ts)) <= SESSION.OPEN + 5) {
       const opening = session.slice(0, p.openingBars);
+      orMid = (Math.max(...opening.map((b) => b.high)) + Math.min(...opening.map((b) => b.low))) / 2;
       levels.push(
         { name: 'opening-range high', price: Math.max(...opening.map((b) => b.high)), fade: 'SELL' },
         { name: 'opening-range low', price: Math.min(...opening.map((b) => b.low)), fade: 'BUY' },
@@ -94,11 +102,12 @@ export class FailedBreakoutProfile implements StrategyProfile {
         const outside = session.slice(firstOut, n - 1);
         if (!outside.every((b) => !inside(b))) continue;
         if (!inside(session[firstOut - 1]!)) continue;
+        // Time-of-day RVOL: a trailing average makes every opening poke look loud
+        // and every lunchtime break look thin.
         const idx = sessionStart + firstOut;
-        const avg = avgVolume(candles, idx, p.volumePeriod);
-        const volRatio = avg ? candles[idx]!.volume / avg : Infinity;
+        const volRatio = timeOfDayRvol(candles.slice(0, idx + 1), sessionStart, p.volumePeriod) ?? Infinity;
         if (volRatio >= p.maxBreakoutVolumeRatio) continue;
-        const sig = this.signal(ctx, candles, session, last, lv, outside, volRatio, k);
+        const sig = this.signal(ctx, candles, session, last, lv, outside, volRatio, k, orMid);
         if (sig) return sig;
       }
     }
@@ -107,7 +116,7 @@ export class FailedBreakoutProfile implements StrategyProfile {
 
   private signal(
     ctx: StrategyContext, candles: readonly Candle[], session: readonly Candle[], last: Candle,
-    lv: Level, outside: readonly Candle[], volRatio: number, barsOutside: number,
+    lv: Level, outside: readonly Candle[], volRatio: number, barsOutside: number, orMid: number | null,
   ): Signal | null {
     const p = this.p;
     const side = lv.fade;
@@ -121,10 +130,18 @@ export class FailedBreakoutProfile implements StrategyProfile {
     if (adxPre !== null && adxPre >= p.maxFadeAdx) return null;
     if ((last.close - last.open) * dir <= 0) return null;
     if (closeLocation(last, side) < 0.5) return null;
+    // A real reclaim, not a tick back over the line: the close is ≥ 0.25 ATR back
+    // inside the level AND beyond the first breakout bar's open (engulfing the break).
+    if ((last.close - lv.price) * dir < p.reclaimAtr * atrNow) return null;
+    if ((last.close - outside[0]!.open) * dir <= 0) return null;
 
     const price = last.close;
     const extreme = long ? Math.min(...outside.map((b) => b.low), last.low) : Math.max(...outside.map((b) => b.high), last.high);
     const vwNow = sessionVwap(session)[session.length - 1]!;
+    // Mean-reversion magnet: session VWAP, else the opening-range midpoint, on the target side.
+    const magnet = (vwNow - last.close) * dir > 0 ? vwNow
+      : orMid !== null && (orMid - last.close) * dir > 0 ? orMid : null;
+    if (magnet === null) return null;
 
     const checks: Confluence[] = [
       { name: 'thinBreakout', passed: volRatio <= Math.min(1.0, p.maxBreakoutVolumeRatio), weight: 2, detail: `Breakout volume only ${fmt(volRatio, 2)}x average (trapped ${barsOutside} bar${barsOutside > 1 ? 's' : ''})` },
@@ -137,13 +154,18 @@ export class FailedBreakoutProfile implements StrategyProfile {
     if (confidence < p.minConfidence) return null;
 
     const structural = (price - extreme) * dir + p.stopBufferAtr * atrNow;
-    const stopDistance = clampStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
-    const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
+    const stopDistance = structuralStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
+    // Counter-trend: the engine keeps this target, so aim at the nearer of 2R
+    // and the magnet — a fade rarely runs through VWAP — and skip when that is < 1.5R.
+    const targetDistance = Math.min(stopDistance * p.targetRR, (magnet - price) * dir);
+    if (targetDistance < stopDistance * p.minRewardRisk) return null;
+    const geometry = riskGeometry(side, price, stopDistance, targetDistance);
     if (!geometry) return null;
 
     return buildSignal({
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
-      indicators: { atr: atrNow, level: lv.price, triggerPrice: lv.price, breakoutVolumeRatio: volRatio, trapExtreme: extreme, vwap: vwNow, adx: adxPre ?? 0 },
+      indicators: { atr: atrNow, level: lv.price, triggerPrice: lv.price, breakoutVolumeRatio: volRatio, trapExtreme: extreme, vwap: vwNow, magnet, adx: adxPre ?? 0 },
     });
   }
 }
@@ -153,8 +175,11 @@ export const FAILED_BREAKOUT_TRAP: StrategyDefinition = {
   name: 'Failed Breakout Trap',
   style: 'INTRADAY',
   timeframe: '5m',
-  description: 'A low-volume (<1.2x) close beyond the opening-range or previous-day high/low that closes back inside within 2 bars; fade it, stop beyond the failed extreme.',
+  description: 'A low time-of-day-RVOL (<1.2x) close beyond the opening-range or previous-day high/low that is engulfed back inside (>= 0.25 ATR) within 2 bars; fade it toward VWAP (>= 1.5R), stop beyond the failed extreme. Respects the NIFTY direction.',
   counterTrend: true,
+  // Paper: n=8, −0.51R fading against the NIFTY. The engine's market filter
+  // applies, so a SELL fade needs the NIFTY not rising (and vice versa).
+  marketAware: true,
   defaults: DEFAULT_FAILED_BREAKOUT as unknown as StrategyDefinition['defaults'],
   bounds: {
     maxBreakoutVolumeRatio: { min: 0.8, max: 1.8, step: 0.1 },
@@ -162,7 +187,9 @@ export const FAILED_BREAKOUT_TRAP: StrategyDefinition = {
     stopBufferAtr: { min: 0, max: 1, step: 0.1 },
     minStopAtr: { min: 0.25, max: 1.5, step: 0.25 },
     maxStopAtr: { min: 1.5, max: 4, step: 0.25 },
-    targetRR: { min: 1.2, max: 4, step: 0.25 },
+    targetRR: { min: 1.5, max: 4, step: 0.25 },
+    minRewardRisk: { min: 1.2, max: 3, step: 0.1 },
+    reclaimAtr: { min: 0, max: 1, step: 0.05 },
     minConfidence: { min: 40, max: 90, step: 5 },
     maxFadeAdx: { min: 20, max: 100, step: 5 },
   },

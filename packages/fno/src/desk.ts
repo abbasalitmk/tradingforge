@@ -257,6 +257,9 @@ export class FnoDesk {
     spot: number; callWall: number; putWall: number;
     callWallOiChange: number; putWallOiChange: number; at: number;
     callWallDeltaOi15m?: number; putWallDeltaOi15m?: number;
+    prevCallWall?: number; prevPutWall?: number;
+    prevCallWallDeltaOi15m?: number; prevPutWallDeltaOi15m?: number;
+    basis?: number;
     nearPcrOi?: number; nearPcrDelta15m?: number;
     straddle?: number | null; straddleDeltaPct15m?: number | null;
     callBuildup?: string; putBuildup?: string; atmIv?: number | null; biasScore?: number;
@@ -268,6 +271,16 @@ export class FnoDesk {
       return q ? q.oi - q.prevOi : 0;
     };
     const d = s.delta15m;
+    // Signal bars are the near future for an index, the cash stock otherwise.
+    // Strikes are in spot terms, so a strategy needs the futures-spot basis
+    // measured at one instant (never last bar close minus a minutes-old spot).
+    let basis: number | undefined;
+    if (s.signalKey === s.underlyingKey) basis = 0;
+    else {
+      const sig = this.ltpOf(s.signalKey);
+      const und = this.ltpOf(s.underlyingKey);
+      if (sig !== null && und !== null && sig > 0 && und > 0) basis = sig - und;
+    }
     return {
       spot: s.chain.spot,
       callWall: s.analytics.callWall,
@@ -278,9 +291,14 @@ export class FnoDesk {
       ...(d ? {
         callWallDeltaOi15m: d.callWallDeltaOi,
         putWallDeltaOi15m: d.putWallDeltaOi,
+        prevCallWall: d.prevCallWall,
+        prevPutWall: d.prevPutWall,
+        prevCallWallDeltaOi15m: d.prevCallWallDeltaOi,
+        prevPutWallDeltaOi15m: d.prevPutWallDeltaOi,
         nearPcrDelta15m: d.nearPcrDelta,
         straddleDeltaPct15m: d.straddleDeltaPct,
       } : {}),
+      ...(basis !== undefined ? { basis } : {}),
       ...(s.analytics.nearPcrOi !== undefined ? { nearPcrOi: s.analytics.nearPcrOi } : {}),
       straddle: s.analytics.straddle,
       callBuildup: s.analytics.callBuildup,

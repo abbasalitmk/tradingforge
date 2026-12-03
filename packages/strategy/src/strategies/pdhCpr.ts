@@ -5,7 +5,7 @@ import {
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
 import {
-  intradayFrame, priorSession, dayLevels, avgVolume, sessionVwap, clampStop, riskGeometry, buildSignal, closeLocation, fmt,
+  intradayFrame, priorSession, dayLevels, timeOfDayRvol, sessionVwap, structuralStop, riskGeometry, buildSignal, closeLocation, fmt,
 } from './common.ts';
 
 export interface PdhCprParams {
@@ -16,9 +16,14 @@ export interface PdhCprParams {
    * after a 2.7%+ day; floor traders call a CPR under ~0.3% narrow.
    */
   readonly maxCprWidthPct: number;
-  /** Breakout bar volume versus the average of the bars before it. */
+  /**
+   * Breakout bar volume versus the same time-of-day slot of earlier sessions
+   * (falls back to the trailing `volumePeriod` bars when there are too few).
+   */
   readonly minVolumeRatio: number;
   readonly volumePeriod: number;
+  /** A clean break: the signal close is at most this many ATR past the level. */
+  readonly maxBreakAtr: number;
   readonly stopBufferAtr: number;
   readonly minStopAtr: number;
   readonly maxStopAtr: number;
@@ -31,6 +36,7 @@ export const DEFAULT_PDH_CPR: PdhCprParams = {
   maxCprWidthPct: 0.3,
   minVolumeRatio: 1.3,
   volumePeriod: 20,
+  maxBreakAtr: 1.0,
   stopBufferAtr: 0.3,
   minStopAtr: 1.0,
   maxStopAtr: 3.0,
@@ -76,7 +82,6 @@ export class PdhCprProfile implements StrategyProfile {
     // Require at least 2 bars today so bar-0 never compares against yesterday's 15:25 close (gap-open bug).
     if (session.length < 2) return null;
 
-    const n = candles.length;
     const before = session[session.length - 2]!;
     let side: Side;
     if (last.close > prev.high && before.close <= prev.high) side = 'BUY';
@@ -91,11 +96,14 @@ export class PdhCprProfile implements StrategyProfile {
       if ((session[i]!.close - level) * dir > 0) return null;
     }
 
-    const avg = avgVolume(candles, n - 1, p.volumePeriod);
-    const volRatio = avg ? last.volume / avg : 0;
+    // Time-of-day RVOL: a morning break compared with yesterday's quiet
+    // afternoon would always look loud.
+    const volRatio = timeOfDayRvol(candles, sessionStart, p.volumePeriod) ?? 0;
     if (volRatio < p.minVolumeRatio) return null;
     const atrNow = latest(atr(candles, p.atrPeriod));
     if (atrNow === null || atrNow <= 0) return null;
+    // Clean break only: a close already far past the level is a chase.
+    if ((last.close - level) * dir > p.maxBreakAtr * atrNow) return null;
 
     // Avoid wide balanced outside days that have narrow CPR despite huge prior-day range.
     const prevRange = prev.high - prev.low;
@@ -114,13 +122,14 @@ export class PdhCprProfile implements StrategyProfile {
       { name: 'tightCpr', passed: range.widthPct <= p.maxCprWidthPct * 0.75, weight: 2, detail: `Narrow CPR ${fmt(range.widthPct)}% of pivot` },
       { name: 'volumeSurge', passed: volRatio >= Math.max(p.minVolumeRatio, 1.5), weight: 3, detail: `Breakout volume ${fmt(volRatio, 1)}x average` },
       { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 3, detail: 'Breakout bar closed near its extreme' },
-      { name: 'cleanBreak', passed: (price - level) * dir <= 2.5 * atrNow, weight: 2, detail: `Fresh break beyond ${long ? 'PDH' : 'PDL'} ₹${level.toFixed(2)}` },
+      { name: 'cleanBreak', passed: true, weight: 2, detail: `Fresh break beyond ${long ? 'PDH' : 'PDL'} ₹${level.toFixed(2)} (≤ ${p.maxBreakAtr} ATR past it)` },
     ];
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
     const structural = (price - level) * dir + p.stopBufferAtr * atrNow;
-    const stopDistance = clampStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    const stopDistance = structuralStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
@@ -139,10 +148,11 @@ export const PDH_PDL_CPR: StrategyDefinition = {
   name: 'PDH/PDL Narrow-CPR Breakout',
   style: 'INTRADAY',
   timeframe: '5m',
-  description: 'On a narrow central-pivot-range day (<=0.3%), the first 5-min close beyond the previous day high or low on 1.3x volume; 1.0+ ATR structural stop.',
+  description: 'On a narrow central-pivot-range day (<=0.3%), the first 5-min close beyond the previous day high or low (<= 1 ATR past it) on 1.3x time-of-day volume; structural stop back inside the level (skip if > 3 ATR).',
   defaults: DEFAULT_PDH_CPR as unknown as StrategyDefinition['defaults'],
   bounds: {
     maxCprWidthPct: { min: 0.15, max: 1.5, step: 0.05 },
+    maxBreakAtr: { min: 0.5, max: 1.5, step: 0.1 },
     minVolumeRatio: { min: 1.1, max: 2.5, step: 0.1 },
     stopBufferAtr: { min: 0.1, max: 1, step: 0.1 },
     minStopAtr: { min: 0.5, max: 1.75, step: 0.25 },
@@ -160,7 +170,7 @@ export const PDH_PDL_CPR_15M: StrategyDefinition = {
   name: 'PDH/PDL Narrow-CPR Breakout (15m)',
   style: 'INTRADAY',
   timeframe: '15m',
-  description: '15-minute narrow-CPR PDH/PDL breakout on >=1.5x volume with wider ATR stops to lower transaction cost drag.',
+  description: '15-minute narrow-CPR PDH/PDL breakout (<= 1 ATR past the level) on >=1.5x time-of-day volume; structural stop back inside the level (skip if > 2.5 ATR).',
   defaults: {
     ...DEFAULT_PDH_CPR,
     minVolumeRatio: 1.5,

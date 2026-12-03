@@ -17,8 +17,15 @@ export interface RsiMeanReversionParams {
   /** Short MA the close should be stretched beyond (Connors-style). */
   readonly exitMaPeriod: number;
   readonly atrPeriod: number;
+  /**
+   * Catastrophic stop, in ATRs. A mean-reversion buy is wrong when the trend
+   * breaks, not when the dip dips a little further — the stop is wide on purpose.
+   * 2 by default: at 3 the 10-day high would have to sit 4.5 ATR above the dip
+   * to clear 1.5R, which an RSI(2) pullback almost never offers.
+   */
   readonly stopAtrMultiple: number;
-  readonly targetRR: number;
+  /** The prior swing high must pay at least this many R, or the setup is skipped. */
+  readonly minSwingRR: number;
   /** Bars searched for the prior swing high/low used as the reversion target. */
   readonly swingLookback: number;
   /** 0/1. Equity delivery cannot be held short overnight in India, so off by default. */
@@ -35,7 +42,7 @@ export const DEFAULT_RSI_MEAN_REVERSION: RsiMeanReversionParams = {
   exitMaPeriod: 5,
   atrPeriod: 14,
   stopAtrMultiple: 2,
-  targetRR: 2,
+  minSwingRR: 1.5,
   swingLookback: 10,
   allowShort: 0,
   minConfidence: 60,
@@ -49,9 +56,11 @@ export const DEFAULT_RSI_MEAN_REVERSION: RsiMeanReversionParams = {
  * the most robust documented daily edges in equities. The trend filter is the
  * whole point: the same oversold reading in a downtrend is a falling knife.
  *
- * The natural objective of a reversion trade is the level price fell from, so
- * the target is the prior swing high when that is a reachable, worthwhile
- * (≥ 1R) objective nearer than the R:R target; otherwise the R:R target.
+ * The natural objective of a reversion trade is the level price fell from:
+ * the target is the prior `swingLookback`-bar high, and the stop is a wide
+ * catastrophic ATR stop (2–4 ATR, 2 by default). A dip too shallow for that
+ * high to pay ≥ `minSwingRR` (1.5R) is skipped — there is no synthetic R:R
+ * target beyond the reversion level, and no cap below it.
  */
 export class RsiMeanReversionProfile implements StrategyProfile {
   readonly style: TradingStyle = 'SWING';
@@ -106,10 +115,9 @@ export class RsiMeanReversionProfile implements StrategyProfile {
       ? Math.max(...lookback.map((b) => b.high))
       : Math.min(...lookback.map((b) => b.low));
     const swingRoom = (swing - price) * dir;
-    const rrDistance = stopDistance * p.targetRR;
-    // Fix backwards target paradox: never jump a shallow dip (< 1R swingRoom) to a massive 4-ATR target.
-    const useSwing = swingRoom >= stopDistance * 0.8 && swingRoom < rrDistance;
-    const targetDistance = useSwing ? Math.max(stopDistance, swingRoom) : Math.min(rrDistance, stopDistance * 1.6);
+    // The reversion target IS the prior swing high; a dip too shallow to pay ≥ minSwingRR is no trade.
+    if (swingRoom < stopDistance * p.minSwingRR) return null;
+    const targetDistance = swingRoom;
 
     const checks: Confluence[] = [
       {
@@ -130,8 +138,8 @@ export class RsiMeanReversionProfile implements StrategyProfile {
         detail: `${against} consecutive ${long ? 'down' : 'up'} closes`,
       },
       {
-        name: 'room', passed: swingRoom >= stopDistance, weight: 2,
-        detail: `Prior swing ${long ? 'high' : 'low'} ₹${swing.toFixed(2)} at least 1R away`,
+        name: 'room', passed: swingRoom >= stopDistance * 2, weight: 2,
+        detail: `Prior swing ${long ? 'high' : 'low'} ₹${swing.toFixed(2)} at least 2R away`,
       },
       {
         name: 'orderly', passed: drop3 <= 3.5 * atrNow, weight: 1,
@@ -155,7 +163,7 @@ export class RsiMeanReversionProfile implements StrategyProfile {
         exitMa: shortMa ?? 0,
         triggerPrice: price,
         swingLevel: swing,
-        targetFromSwing: useSwing ? 1 : 0,
+        targetFromSwing: 1,
       },
     });
   }
@@ -166,7 +174,7 @@ export const RSI_MEAN_REVERSION: StrategyDefinition = {
   name: 'RSI Mean Reversion',
   style: 'SWING',
   timeframe: '1d',
-  description: 'Short-period RSI deeply oversold while above the 200-day trend (EMA100 on short history); target the prior swing high or R:R.',
+  description: 'Short-period RSI deeply oversold while above the 200-day trend (EMA100 on short history); target the prior 10-day high (skipped below 1.5R) with a wide catastrophic ATR stop.',
   defaults: DEFAULT_RSI_MEAN_REVERSION as unknown as StrategyDefinition['defaults'],
   bounds: {
     rsiPeriod: { min: 2, max: 4, step: 1 },
@@ -175,10 +183,9 @@ export const RSI_MEAN_REVERSION: StrategyDefinition = {
     trendPeriod: { min: 100, max: 250, step: 10 },
     fallbackTrendPeriod: { min: 50, max: 150, step: 10 },
     exitMaPeriod: { min: 3, max: 10, step: 1 },
-    stopAtrMultiple: { min: 1, max: 4, step: 0.25 },
-    targetRR: { min: 1, max: 4, step: 0.25 },
+    stopAtrMultiple: { min: 2, max: 4, step: 0.25 },
+    minSwingRR: { min: 1.5, max: 3, step: 0.25 },
     swingLookback: { min: 5, max: 30, step: 1 },
-    allowShort: { min: 0, max: 1, step: 1 },
     minConfidence: { min: 40, max: 90, step: 5 },
   },
   create(params) {

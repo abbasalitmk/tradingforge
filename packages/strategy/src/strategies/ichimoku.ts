@@ -4,7 +4,7 @@ import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
-import { dailyVisibleCandles, clampStop, riskGeometry, buildSignal, fmt } from './common.ts';
+import { dailyVisibleCandles, structuralStop, riskGeometry, buildSignal, fmt } from './common.ts';
 
 export interface IchimokuParams {
   readonly tenkanPeriod: number;
@@ -27,7 +27,7 @@ export const DEFAULT_ICHIMOKU: IchimokuParams = {
   senkouBPeriod: 52,
   displacement: 26,
   atrPeriod: 14,
-  minStopAtr: 0.75,
+  minStopAtr: 1.25,
   stopAtrMultiple: 2.5,
   targetRR: 2,
   allowShort: 0,
@@ -50,10 +50,12 @@ function midpoint(candles: readonly Candle[], end: number, period: number): numb
  *
  * Fires only on a Tenkan/Kijun cross. The cloud under today's bar is the one
  * projected `displacement` bars ago, so nothing here reads the future: Senkou
- * spans are computed from bars that had already closed. Being above a rising
- * (A > B) cloud and a Chikou above the price it is compared with turn a bare
- * cross into a trend entry; without them the cross is noise inside a range.
- * The stop sits beyond the Kijun, the system's own equilibrium line.
+ * spans are computed from bars that had already closed. Price above the cloud
+ * and the Kijun, and a free Chikou — today's close above the close
+ * `displacement` bars ago AND above the cloud as it stood then — are hard
+ * gates: without them the cross is noise inside a range. The stop sits 0.25
+ * ATR beyond the Kijun, the system's own equilibrium line; when that is
+ * further than `stopAtrMultiple` ATR the trade is skipped, not tightened.
  */
 export class IchimokuProfile implements StrategyProfile {
   readonly style: TradingStyle = 'SWING';
@@ -63,7 +65,9 @@ export class IchimokuProfile implements StrategyProfile {
 
   constructor(params: IchimokuParams = DEFAULT_ICHIMOKU) {
     this.p = params;
-    this.warmupBars = params.senkouBPeriod + params.displacement + 2;
+    // The Chikou is checked against the cloud as it stood `displacement` bars ago,
+    // itself projected from `displacement` bars before that.
+    this.warmupBars = params.senkouBPeriod + params.displacement * 2 + 2;
   }
 
   evaluate(ctx: StrategyContext): Signal | null {
@@ -95,14 +99,25 @@ export class IchimokuProfile implements StrategyProfile {
 
     const last = candles[n - 1]!;
     const price = last.close;
-    const chikouRef = candles[n - 1 - p.displacement]!.close;
+    const chikouBar = candles[n - 1 - p.displacement]!;
+    const chikouRef = chikouBar.close;
     const kijunThen = kijun(n - 6);
+
+    // The cloud under the Chikou's bar: projected from `displacement` bars before it.
+    const atC = n - 1 - p.displacement * 2;
+    const tC = tenkan(atC), kC = kijun(atC);
+    const spanBC = midpoint(candles, atC, p.senkouBPeriod);
+    if (tC === null || kC === null || spanBC === null) return null;
+    const chikouCloudTop = Math.max((tC + kC) / 2, spanBC);
+    const chikouCloudBottom = Math.min((tC + kC) / 2, spanBC);
 
     const atrNow = latest(atr(candles, p.atrPeriod));
     if (atrNow === null || atrNow <= 0) return null;
 
     // Hard gates: price must be cleanly outside the Kumo cloud AND on the right side of Kijun.
     if (long ? price <= cloudTop || price <= kNow : price >= cloudBottom || price >= kNow) return null;
+    // Chikou hard gate: free of the price and the cloud `displacement` bars back.
+    if (long ? price <= chikouRef || price <= chikouCloudTop : price >= chikouRef || price >= chikouCloudBottom) return null;
 
     // Leading cloud projected forward from today's bar (future Kumo color).
     const leadSpanA = (tNow + kNow) / 2;
@@ -121,8 +136,9 @@ export class IchimokuProfile implements StrategyProfile {
         detail: `${long ? 'Bullish' : 'Bearish'} cloud (Span A ${long ? '>' : '<'} Span B)`,
       },
       {
-        name: 'chikou', passed: (price - chikouRef) * dir > 0, weight: 2,
-        detail: `Chikou ${long ? 'above' : 'below'} price ${p.displacement} bars ago`,
+        // The gate needs the close clear; a Chikou clear of that bar's whole range has open space.
+        name: 'chikouClear', passed: long ? price > chikouBar.high : price < chikouBar.low, weight: 2,
+        detail: `Chikou clear of the ${p.displacement}-bars-ago range and cloud`,
       },
       {
         name: 'kijunSlope', passed: kijunThen !== null && (kNow - kijunThen) * dir > 0, weight: 2,
@@ -138,13 +154,18 @@ export class IchimokuProfile implements StrategyProfile {
     if (confidence < p.minConfidence) return null;
 
     const structural = (price - kNow) * dir + 0.25 * atrNow;
-    const stopDistance = clampStop(structural, atrNow, p.minStopAtr, p.stopAtrMultiple);
+    const stopDistance = structuralStop(structural, atrNow, p.minStopAtr, p.stopAtrMultiple);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
     return buildSignal({
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
-      indicators: { atr: atrNow, tenkan: tNow, kijun: kNow, spanA, spanB, chikouRef, triggerPrice: kNow, volumeRatio: volRatio },
+      indicators: {
+        atr: atrNow, tenkan: tNow, kijun: kNow, spanA, spanB, chikouRef, volumeRatio: volRatio,
+        // A trend-continuation cross: the live price must trade through the signal bar.
+        triggerPrice: Number((long ? last.high + 0.05 : last.low - 0.05).toFixed(2)),
+      },
     });
   }
 }
@@ -154,7 +175,7 @@ export const ICHIMOKU_CLOUD: StrategyDefinition = {
   name: 'Ichimoku Cloud',
   style: 'SWING',
   timeframe: '1d',
-  description: 'Daily Tenkan/Kijun cross confirmed by price vs the cloud, cloud colour and the Chikou span; stop beyond the Kijun.',
+  description: 'Daily Tenkan/Kijun cross above the cloud with a free Chikou (above price and cloud 26 bars back); stop 0.25 ATR beyond the Kijun, skipped if wider than 2.5 ATR.',
   defaults: DEFAULT_ICHIMOKU as unknown as StrategyDefinition['defaults'],
   bounds: {
     tenkanPeriod: { min: 5, max: 20, step: 1 },
@@ -162,10 +183,9 @@ export const ICHIMOKU_CLOUD: StrategyDefinition = {
     senkouBPeriod: { min: 30, max: 80, step: 2 },
     displacement: { min: 15, max: 35, step: 1 },
     atrPeriod: { min: 7, max: 28, step: 1 },
-    minStopAtr: { min: 0.25, max: 1.5, step: 0.25 },
-    stopAtrMultiple: { min: 1, max: 4, step: 0.25 },
-    targetRR: { min: 1.2, max: 4, step: 0.25 },
-    allowShort: { min: 0, max: 1, step: 1 },
+    minStopAtr: { min: 0.75, max: 1.5, step: 0.25 },
+    stopAtrMultiple: { min: 1.5, max: 4, step: 0.25 },
+    targetRR: { min: 1.5, max: 4, step: 0.25 },
     minConfidence: { min: 40, max: 90, step: 5 },
   },
   create(params) {

@@ -5,7 +5,7 @@ import {
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
 import {
-  intradayFrame, sessionVwap, clampStop, riskGeometry, buildSignal,
+  intradayFrame, sessionVwap, structuralStop, riskGeometry, buildSignal,
   percentileRank, closeLocation, fmt,
 } from './common.ts';
 
@@ -21,7 +21,10 @@ export interface BbSqueezeParams {
   readonly minRelativeVolume: number;
   readonly atrPeriod: number;
   readonly minStopAtr: number;
+  /** Consolidation stop further than this many (stop-basis) ATR → skip the trade. */
   readonly stopAtrMultiple: number;
+  /** Buffer beyond the consolidation extreme, in ATR. */
+  readonly stopBufferAtr: number;
   readonly targetRR: number;
   readonly minConfidence: number;
 }
@@ -35,7 +38,8 @@ export const DEFAULT_BB_SQUEEZE: BbSqueezeParams = {
   minRelativeVolume: 1.5,
   atrPeriod: 14,
   minStopAtr: 0.5,
-  stopAtrMultiple: 1.5,
+  stopAtrMultiple: 2,
+  stopBufferAtr: 0.1,
   targetRR: 2,
   minConfidence: 65,
 };
@@ -54,6 +58,11 @@ export const DEFAULT_BB_SQUEEZE: BbSqueezeParams = {
  * lookback deliberately spans prior sessions. Only a FRESH break is taken —
  * a close outside the band after several bars already outside is "walking
  * the band", a late entry with the stop far away.
+ *
+ * The stop goes beyond the far side of the squeeze consolidation (the bars
+ * just before the break): a breakout that falls back through the whole box
+ * has failed, whereas the middle band sits inside the noise. If the box is
+ * wider than the allowed stop the trade is skipped.
  */
 export class BbSqueezeProfile implements StrategyProfile {
   readonly style: TradingStyle = 'INTRADAY';
@@ -155,8 +164,12 @@ export class BbSqueezeProfile implements StrategyProfile {
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
-    // Use max(atr14, atr50) so a tight squeeze does not produce a razor-thin stop.
-    const stopDistance = clampStop(Math.abs(price - middle), stopAtrBasis, p.minStopAtr, p.stopAtrMultiple);
+    // Beyond the far side of the squeeze consolidation. The ATR basis is
+    // max(atr14, atr50) so a tight squeeze does not produce a razor-thin stop.
+    const box = candles.slice(Math.max(0, n - 1 - p.squeezeWithinBars), n - 1);
+    const boxExtreme = long ? Math.min(...box.map((b) => b.low)) : Math.max(...box.map((b) => b.high));
+    const stopDistance = structuralStop((price - boxExtreme) * dir + p.stopBufferAtr * atrNow, stopAtrBasis, p.minStopAtr, p.stopAtrMultiple);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
@@ -167,6 +180,7 @@ export class BbSqueezeProfile implements StrategyProfile {
         bbUpper: upper,
         bbLower: lower,
         bbMiddle: middle,
+        squeezeBoxExtreme: boxExtreme,
         bandwidth: bwNow ?? 0,
         squeezePercentile: squeezePct,
         rvol,
@@ -182,7 +196,7 @@ export const BB_SQUEEZE_BREAKOUT: StrategyDefinition = {
   name: 'Bollinger Squeeze Breakout',
   style: 'INTRADAY',
   timeframe: '5m',
-  description: 'Bollinger bandwidth in the lowest percentile of its lookback, then a fresh close outside the band on expanding volume.',
+  description: 'Bollinger bandwidth in the lowest percentile of its lookback, then a fresh close outside the band on expanding volume; stop beyond the squeeze box (skip if > 2 ATR).',
   defaults: DEFAULT_BB_SQUEEZE as unknown as StrategyDefinition['defaults'],
   bounds: {
     bbPeriod: { min: 14, max: 30, step: 1 },
@@ -193,6 +207,7 @@ export const BB_SQUEEZE_BREAKOUT: StrategyDefinition = {
     minRelativeVolume: { min: 1, max: 3, step: 0.25 },
     minStopAtr: { min: 0.25, max: 1.0, step: 0.25 },
     stopAtrMultiple: { min: 1.25, max: 3, step: 0.25 },
+    stopBufferAtr: { min: 0, max: 0.5, step: 0.05 },
     targetRR: { min: 1.2, max: 4, step: 0.25 },
     minConfidence: { min: 40, max: 90, step: 5 },
   },

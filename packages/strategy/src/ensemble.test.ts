@@ -69,13 +69,14 @@ describe('hybrid analysis', () => {
       return { input, r: analyzeHybrid(input) };
     };
     const busy = [...series.keys()].slice(100).map(firingAt)
-      .find(({ r: x }) => x.votes.filter((v) => v.style === 'INTRADAY' && v.signal).length >= 2);
+      .find(({ r: x }) => x.votes.filter((v) => v.style === 'INTRADAY' && v.signal && !getStrategy(v.strategyId)?.voteOnly).length >= 2);
     expect(busy).toBeDefined();
     const { input, r: base } = busy!;
     const top = base.best.INTRADAY!.primaryStrategyId;
     expect(analyzeHybrid(input, { canLead: () => false }).best.INTRADAY!.primaryStrategyId).toBe(top);
 
-    const others = base.votes.filter((v) => v.style === 'INTRADAY' && v.signal && v.strategyId !== top);
+    // A vote-only strategy (e.g. TECHNICAL_COMPOSITE) can never lead.
+    const others = base.votes.filter((v) => v.style === 'INTRADAY' && v.signal && v.strategyId !== top && !getStrategy(v.strategyId)?.voteOnly);
     const next = others.reduce((a, b) => (b.confidence > a.confidence ? b : a));
     const setup = analyzeHybrid(input, { canLead: (v) => v.strategyId !== top }).best.INTRADAY!;
     expect(setup.primaryStrategyId).toBe(next.strategyId);
@@ -256,5 +257,25 @@ describe('screener', () => {
     expect(r.atrPct).toBeGreaterThan(0);
     expect(r.changePct).toBeCloseTo(((trending.ltp - 1000) / 1000) * 100, 2);
     expect(r.turnoverCr).toBeCloseTo((trending.ltp * 1e6) / 1e7, 2);
+  });
+});
+
+describe('vote-only strategies', () => {
+  it('can agree or disagree but never lead a setup (TECHNICAL_COMPOSITE)', () => {
+    expect(getStrategy('TECHNICAL_COMPOSITE')?.voteOnly).toBe(true);
+    let checked = 0;
+    for (let seed = 1; seed <= 12; seed++) {
+      const bars = intraday('2026-01-05', 6, { seed, start: 1000, drift: 0.0008, vol: 0.003, volume: 20_000 });
+      for (let i = 150; i < bars.length; i += 7) {
+        const r = analyzeHybrid({
+          instrumentKey: 'K', symbol: 'S', intraday: bars.slice(0, i + 1), daily: [], clock: new FixedClock(new Date(closeOf(bars[i]!, '5m'))),
+        });
+        const composite = r.votes.find((v) => v.strategyId === 'TECHNICAL_COMPOSITE' && v.signal);
+        if (!composite) continue;
+        checked++;
+        expect(r.best.INTRADAY?.primaryStrategyId).not.toBe('TECHNICAL_COMPOSITE');
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 });

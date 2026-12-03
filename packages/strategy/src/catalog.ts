@@ -45,7 +45,7 @@ export const ORB_SUPERTREND: StrategyDefinition = {
   name: 'ORB + Supertrend + VWAP',
   style: 'INTRADAY',
   timeframe: '5m',
-  description: '15-min opening range breakout confirmed by Supertrend, EMA9/21, ADX, >=1.5x RVOL, VWAP side and fresh RSI room.',
+  description: '15-min opening range breakout before 11:15, range 0.15–1.0x daily ATR, same-time-of-day RVOL, Supertrend/VWAP agreement; stop at the range midpoint (skipped beyond 0.6x daily ATR), no chase past 0.5 ATR.',
   defaults: DEFAULT_INTRADAY as unknown as Params,
   bounds: {
     orbMinutes: { min: 10, max: 30, step: 5 },
@@ -68,7 +68,7 @@ export const EMA_TREND_SWING: StrategyDefinition = {
   name: 'EMA Trend + MACD + RSI Pullback',
   style: 'SWING',
   timeframe: '1d',
-  description: 'Daily EMA20/50 trend with MACD and RSI pullback confirmation.',
+  description: 'Daily EMA20/50 uptrend above a rising SMA200: pullback on drying volume with MACD turning up; stop under the 5-day low or EMA50 (skipped beyond 2 ATR), target the 20-day swing high.',
   defaults: DEFAULT_SWING as unknown as Params,
   bounds: {
     emaFastPeriod: { min: 10, max: 30, step: 2 },

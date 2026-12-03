@@ -30,6 +30,24 @@ export interface OptionWalls {
   /** Rolling ~15-min intraday OI change at the call/put wall (negative = short covering / unwinding). */
   readonly callWallDeltaOi15m?: number;
   readonly putWallDeltaOi15m?: number;
+  /**
+   * Wall strikes of the ~15-min-earlier chain snapshot. The chain always
+   * re-picks `callWall` strictly above (and `putWall` strictly below) the
+   * CURRENT spot, so once price breaks a wall the strike it broke is only
+   * known from the earlier snapshot.
+   */
+  readonly prevCallWall?: number;
+  readonly prevPutWall?: number;
+  /** Intraday OI change over the same window at `prevCallWall` / `prevPutWall`. */
+  readonly prevCallWallDeltaOi15m?: number;
+  readonly prevPutWallDeltaOi15m?: number;
+  /**
+   * Price of the instrument whose bars the strategy reads minus the
+   * underlying's spot, both sampled at the same instant: 0 when the bars are
+   * the cash/index underlying itself, the futures basis when they are the
+   * near-month future. Absent when it could not be measured.
+   */
+  readonly basis?: number;
   /** Near-ATM PCR (±5 strikes) and its ~15-min intraday change. */
   readonly nearPcrOi?: number;
   readonly nearPcrDelta15m?: number;

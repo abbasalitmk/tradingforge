@@ -4,7 +4,7 @@ import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
-import { intradayFrame, sessionVwap, clampStop, riskGeometry, buildSignal, closeLocation, fmt } from './common.ts';
+import { intradayFrame, sessionVwap, structuralStop, riskGeometry, buildSignal, closeLocation, fmt } from './common.ts';
 
 export interface TechnicalCompositeParams {
   readonly emaFast: number;
@@ -17,7 +17,11 @@ export interface TechnicalCompositeParams {
   readonly atrPeriod: number;
   readonly minRelativeVolume: number;
   readonly minStopAtr: number;
+  /** Swing stop further than this many ATR → skip (the stop is never pulled inside the swing). */
   readonly stopAtrMultiple: number;
+  /** Bars of today's session the swing stop sits beyond. */
+  readonly swingBars: number;
+  readonly stopBufferAtr: number;
   readonly targetRR: number;
   readonly minConfidence: number;
 }
@@ -33,7 +37,9 @@ export const DEFAULT_TECHNICAL_COMPOSITE: TechnicalCompositeParams = {
   atrPeriod: 14,
   minRelativeVolume: 1.2,
   minStopAtr: 1,
-  stopAtrMultiple: 1.5,
+  stopAtrMultiple: 2.5,
+  swingBars: 6,
+  stopBufferAtr: 0.1,
   targetRR: 1.8,
   minConfidence: 60,
 };
@@ -46,6 +52,11 @@ export const DEFAULT_TECHNICAL_COMPOSITE: TechnicalCompositeParams = {
  * The skill holds a position while all three agree; a signal engine has to
  * say when, so this fires on the bar where trend and OBV first line up —
  * every later bar of the same alignment is the same trade, already late.
+ *
+ * An indicator vote has no structural trigger of its own, so the definition
+ * is `voteOnly`: in the ensemble it agrees or disagrees with a setup but never
+ * leads one. Its stop is structural — beyond the 6-bar swing — and the
+ * signal is skipped when that swing is more than 2.5 ATR away.
  */
 export class TechnicalCompositeProfile implements StrategyProfile {
   readonly style: TradingStyle = 'INTRADAY';
@@ -131,10 +142,11 @@ export class TechnicalCompositeProfile implements StrategyProfile {
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
-    const swing = f.session.slice(-6);
+    // Structural stop: beyond the swing extreme of the last few session bars.
+    const swing = f.session.slice(-Math.max(1, p.swingBars));
     const extreme = long ? Math.min(...swing.map((k) => k.low)) : Math.max(...swing.map((k) => k.high));
-    const structural = (price - extreme) * dir;
-    const stopDistance = clampStop(structural > 0 ? structural : p.stopAtrMultiple * atrNow, atrNow, p.minStopAtr, p.stopAtrMultiple);
+    const stopDistance = structuralStop((price - extreme) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.stopAtrMultiple);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
@@ -149,6 +161,7 @@ export class TechnicalCompositeProfile implements StrategyProfile {
         rvol: rvol ?? 0,
         obv: ob[n - 1] ?? 0,
         vwap: vwapNow,
+        swing: extreme,
         triggerPrice: emaFastNow,
       },
     });
@@ -160,7 +173,8 @@ export const TECHNICAL_COMPOSITE: StrategyDefinition = {
   name: 'Technical Composite (EMA/ADX + RSI/BB + OBV)',
   style: 'INTRADAY',
   timeframe: '5m',
-  description: 'Fires when EMA12/26 trend and OBV first align, weighted by ADX strength, RSI and Bollinger room and VWAP side.',
+  voteOnly: true,
+  description: 'Vote-only: fires when EMA12/26 trend and OBV first align, weighted by ADX strength, RSI and Bollinger room and VWAP side; stop beyond the 6-bar swing (skip if > 2.5 ATR).',
   defaults: DEFAULT_TECHNICAL_COMPOSITE as unknown as StrategyDefinition['defaults'],
   bounds: {
     emaFast: { min: 5, max: 14, step: 1 },
@@ -173,7 +187,9 @@ export const TECHNICAL_COMPOSITE: StrategyDefinition = {
     atrPeriod: { min: 7, max: 28, step: 1 },
     minRelativeVolume: { min: 0.8, max: 2.5, step: 0.1 },
     minStopAtr: { min: 0.5, max: 1.0, step: 0.25 },
-    stopAtrMultiple: { min: 1.25, max: 3, step: 0.25 },
+    stopAtrMultiple: { min: 1.5, max: 3.5, step: 0.25 },
+    swingBars: { min: 3, max: 12, step: 1 },
+    stopBufferAtr: { min: 0, max: 0.5, step: 0.05 },
     targetRR: { min: 1.2, max: 4, step: 0.2 },
     minConfidence: { min: 40, max: 90, step: 5 },
   },

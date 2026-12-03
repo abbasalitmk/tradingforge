@@ -35,8 +35,10 @@ const history = (px: number, volume = 1000): Candle[] => [
 ];
 
 describe('Gap and Go', () => {
-  // Previous close ≈ 100; today gaps 2.5% up on 3x opening volume.
-  const opening: Bar[] = [[102.5, 103.2, 102.1, 103.0, 3000], [103.0, 103.5, 102.6, 103.2, 3000], [103.2, 103.4, 102.8, 103.1, 3000]];
+  // Previous close ≈ 100; today gaps 2.65% up on 3x opening volume. The first
+  // candle (102.6–103.5) keeps the structural stop within 3 ATR (a wider one is
+  // a skip — see coreFixes.test.ts).
+  const opening: Bar[] = [[102.65, 103.2, 102.6, 103.0, 3000], [103.0, 103.5, 102.7, 103.2, 3000], [103.2, 103.4, 102.8, 103.1, 3000]];
   const breakBar: Bar = [103.1, 103.9, 103.0, 103.8, 4000];
 
   it('buys the break of the first 15-minute candle after a 1.5–4% gap on heavy volume', () => {
@@ -67,7 +69,8 @@ describe('PDH/PDL narrow-CPR breakout', () => {
   });
 
   it('buys the first close above the previous-day high on 1.8x volume when the CPR is narrow', () => {
-    const s = run(PDH_PDL_CPR, [...day('2026-01-05', quiet(75, 100)), ...day('2026-01-06', yesterday), ...day('2026-01-07', [...today, [100.5, 101.4, 100.4, 101.3, 2500]])]);
+    // Closes 0.2 past PDH: inside the 1-ATR clean-break gate (ATR ≈ 0.26).
+    const s = run(PDH_PDL_CPR, [...day('2026-01-05', quiet(75, 100)), ...day('2026-01-06', yesterday), ...day('2026-01-07', [...today, [100.5, 101.4, 100.4, 101.2, 2500]])]);
     expect(s?.side).toBe('BUY');
     expect(s!.indicators?.['pdh']).toBe(101);
   });
@@ -77,7 +80,7 @@ describe('PDH/PDL narrow-CPR breakout', () => {
     const d2 = yesterday.slice(0, 25).map((bar, i) => ({
       ts: at('2026-01-06', i * 3), open: bar[0], high: bar[1], low: bar[2], close: bar[3], volume: bar[4] * 3,
     }));
-    const d3Bars: Bar[] = [...quiet(10, 100.4, 1000), [100.5, 101.5, 100.4, 101.4, 3000]];
+    const d3Bars: Bar[] = [...quiet(10, 100.4, 1000), [100.5, 101.5, 100.4, 101.2, 4000]];
     const d3 = d3Bars.map((bar, i) => ({
       ts: at('2026-01-07', i * 3), open: bar[0], high: bar[1], low: bar[2], close: bar[3], volume: bar[4],
     }));
@@ -89,7 +92,7 @@ describe('PDH/PDL narrow-CPR breakout', () => {
   });
 
   it('skips a thin breakout and a wide-CPR day', () => {
-    const thin = run(PDH_PDL_CPR, [...day('2026-01-05', quiet(75, 100)), ...day('2026-01-06', yesterday), ...day('2026-01-07', [...today, [100.5, 101.4, 100.4, 101.3, 1200]])]);
+    const thin = run(PDH_PDL_CPR, [...day('2026-01-05', quiet(75, 100)), ...day('2026-01-06', yesterday), ...day('2026-01-07', [...today, [100.5, 101.4, 100.4, 101.2, 1200]])]);
     expect(thin).toBeNull();
     // High 102, low 98, close 101.8 -> CPR width ~1.2% (> 0.9% maxCprWidthPct).
     const wide: Bar[] = [[100, 102, 99.9, 100.5, 1000], [100.5, 100.6, 98, 99.5, 1000], ...quiet(73, 101.8)];
@@ -100,8 +103,8 @@ describe('PDH/PDL narrow-CPR breakout', () => {
 describe('Bollinger + RSI mean reversion', () => {
   // A ranging tape at 100, a sharp stretch down through the band, then a close back inside.
   const range: Bar[] = quiet(30, 100, 3000, 0.05);
-  const stretch: Bar[] = [[100, 100.02, 99.55, 99.6, 1500], [99.6, 99.62, 99.15, 99.2, 1500], [99.2, 99.22, 98.75, 98.8, 1500]];
-  const reclaim: Bar = [98.8, 99.3, 98.78, 99.25, 1500];
+  const stretch: Bar[] = [[100, 100.02, 99.6, 99.65, 1500], [99.65, 99.67, 99.3, 99.32, 1500], [99.32, 99.34, 99.0, 99.02, 1500]];
+  const reclaim: Bar = [99.02, 99.36, 99.0, 99.33, 1500];
 
   it('buys the close back inside the lower band in a range, targeting VWAP', () => {
     const s = run(BB_RSI_REVERSION, [...history(100), ...day('2026-01-07', [...range, ...stretch, reclaim])]);
@@ -116,23 +119,28 @@ describe('Bollinger + RSI mean reversion', () => {
 });
 
 describe('Failed breakout trap', () => {
-  const opening: Bar[] = [[100, 100.6, 99.8, 100.2, 1000], [100.2, 100.5, 99.9, 100.1, 1000], [100.1, 100.4, 99.9, 100.2, 1000]];
-  const inside: Bar[] = quiet(8, 100.2);
-  const reclaim: Bar = [100.75, 100.85, 100.3, 100.35, 1000];
+  // A heavy opening flush (VWAP anchored ≈ 99.76), a light drift up, then a
+  // thin poke over the 100.6 opening-range high that is engulfed back inside.
+  const opening: Bar[] = [[99.5, 100.6, 99.0, 99.2, 3000], [99.2, 99.5, 98.9, 99.3, 3000], [99.3, 99.6, 99.1, 99.4, 3000]];
+  const drift: Bar[] = Array.from({ length: 8 }, (_, i): Bar => {
+    const px = 99.55 + i * 0.12;
+    return [px - 0.05, px + 0.1, px - 0.1, px + 0.05, 1000];
+  });
+  const breakout: Bar = [100.45, 100.75, 100.4, 100.68, 900];
+  const reclaim: Bar = [100.68, 100.72, 100.38, 100.4, 1000];
+  const session = (brk: Bar, rec: Bar): Candle[] => day('2026-01-07', [...opening, ...drift, brk, rec]);
 
-  it('fades a thin break of the opening-range high that closes back inside', () => {
-    // The flat synthetic session reads ADX ≈ 56 and a confidence between the
-    // original 60 floor and today's 70, so relax both to test the fade itself.
-    const bars = [...history(100.2), ...day('2026-01-07', [...opening, ...inside, [100.3, 100.9, 100.25, 100.8, 900], reclaim])];
-    expect(run(FAILED_BREAKOUT_TRAP, bars)).toBeNull(); // the default refuses to fade a trend day (ADX ≥ 30)
-    const s = run(FAILED_BREAKOUT_TRAP, bars, undefined, { minConfidence: 60, maxFadeAdx: 100 });
+  it('fades a thin break of the opening-range high that is engulfed back inside, targeting VWAP', () => {
+    const s = run(FAILED_BREAKOUT_TRAP, [...history(100.2), ...session(breakout, reclaim)]);
     expect(s?.side).toBe('SELL');
     expect(s!.indicators?.['level']).toBe(100.6);
-    expect(s!.stopLoss).toBeGreaterThan(100.85);
+    expect(s!.stopLoss).toBeGreaterThan(100.75 * 100);
+    // VWAP is nearer than 2R, so it is the target.
+    expect(s!.target).toBe(Math.round(s!.indicators!['vwap']! * 100));
   });
 
   it('leaves a heavy-volume breakout alone', () => {
-    expect(run(FAILED_BREAKOUT_TRAP, [...history(100.2), ...day('2026-01-07', [...opening, ...inside, [100.3, 100.9, 100.25, 100.8, 3000], reclaim])])).toBeNull();
+    expect(run(FAILED_BREAKOUT_TRAP, [...history(100.2), ...session([100.45, 100.75, 100.4, 100.68, 3000], reclaim)])).toBeNull();
   });
 });
 
@@ -175,23 +183,27 @@ describe('Institutional F&O strategies (Phase 2)', () => {
     ];
     const candles = [...baseDay('2026-01-05'), ...baseDay('2026-01-06'), ...day('2026-01-07', todayBars)];
     const t = candles[candles.length - 1]!.ts + 300_000;
+    // As the chain reports it: fetched just before the break, the call wall is
+    // the strike strictly ABOVE spot. The bars are the cash underlying (basis 0).
     const walls: OptionWalls = {
-      spot: 25124, callWall: 25100, putWall: 24800,
+      spot: 25095, callWall: 25100, putWall: 24800,
       callWallOiChange: -250_000, putWallOiChange: 300_000,
       callWallDeltaOi15m: -120_000, putWallDeltaOi15m: 90_000,
       nearPcrDelta15m: 0.08, straddleDeltaPct15m: 3.5, callBuildup: 'SHORT_COVERING',
-      at: t - 20_000,
+      basis: 0, at: t - 20_000,
     };
     const s = run(GAMMA_WALL_BREAKOUT_FNO, candles, walls);
     expect(s?.side).toBe('BUY');
     expect(s?.strategyId).toBe('GAMMA_WALL_BREAKOUT_FNO');
+    expect(s!.indicators['triggerPrice']).toBe(25100);
     // Refuses breakout if writers are adding OI instead of unwinding.
     expect(run(GAMMA_WALL_BREAKOUT_FNO, candles, { ...walls, callWallDeltaOi15m: 50_000 })).toBeNull();
   });
 
   it('ORB_STRADDLE_OPT_FNO fires on ORB break only when ATM straddle is expanding', () => {
-    const d1 = day('2026-01-05', quiet(25, 25000, 1000, 10)).map((b, i) => ({ ...b, ts: at('2026-01-05', i * 3) }));
-    const d2 = day('2026-01-06', quiet(25, 25000, 1000, 10)).map((b, i) => ({ ...b, ts: at('2026-01-06', i * 3) }));
+    // 15-min ATR ≈ 46, so the 70-point opening range is inside the 2.5-ATR cap.
+    const d1 = day('2026-01-05', quiet(25, 25000, 1000, 40)).map((b, i) => ({ ...b, ts: at('2026-01-05', i * 3) }));
+    const d2 = day('2026-01-06', quiet(25, 25000, 1000, 40)).map((b, i) => ({ ...b, ts: at('2026-01-06', i * 3) }));
     const d3Bars: Bar[] = [
       [25000, 25040, 24980, 25020, 1500],
       [25020, 25050, 24990, 25030, 1400],
@@ -224,8 +236,8 @@ describe('Institutional F&O strategies (Phase 2)', () => {
     })).map((b, i) => ({ ...b, ts: at(d, i * 3) }));
     const d3Bars: Bar[] = [
       [25100, 25120, 25085, 25115, 1600],
-      [25115, 25122, 25095, 25105, 1300],
-      [25105, 25148, 25102, 25144, 2200],
+      [25115, 25122, 25105, 25110, 1300], // pullback tags session VWAP
+      [25110, 25132, 25108, 25128, 2200], // first close above the pullback bar's high
     ];
     const d3 = d3Bars.map((bar, i) => ({
       ts: at('2026-01-07', i * 3), open: bar[0], high: bar[1], low: bar[2], close: bar[3], volume: bar[4],
@@ -241,5 +253,10 @@ describe('Institutional F&O strategies (Phase 2)', () => {
     const s = VWAP_OI_TREND_FNO.create().evaluate({ instrumentKey: 'K', symbol: 'NIFTY', candles: all15, higherTf: [], clock, options: walls });
     expect(s?.side).toBe('BUY');
     expect(s?.strategyId).toBe('VWAP_OI_TREND_FNO');
+    // Stop 0.2 ATR under the pullback low, not under VWAP; target ≤ 1.5 × 15-min ATR.
+    const atrNow = s!.indicators['atr']!;
+    expect(s!.stopLoss).toBe(Math.round((25105 - 0.2 * atrNow) * 100));
+    expect(s!.target - s!.entry).toBeLessThanOrEqual(Math.round(1.5 * atrNow * 100) + 1);
+    expect((s!.target - s!.entry) / (s!.entry - s!.stopLoss)).toBeGreaterThanOrEqual(1.5);
   });
 });

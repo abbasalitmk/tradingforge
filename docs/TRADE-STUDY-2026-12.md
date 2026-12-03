@@ -186,6 +186,62 @@ LIVE ranking. `paperRespectFilters` lets PAPER apply those filters too; the
 owner keeps PAPER fully aggressive (empty list: PAPER enters whatever the NIFTY
 is doing and only tags the filters), while LIVE keeps them on.
 
+## 7. Strategy audit against professional practice (3 Dec 2026)
+
+Every strategy's trigger, stop and target was checked against how
+professional traders run that setup, then fixed and tested (816 tests).
+
+**Across strategies**
+- **Structural stops skip instead of squeeze** (`structuralStop`): when the
+  level that invalidates a setup is beyond the strategy's max distance, the
+  trade is skipped rather than given a stop inside the structure.
+- **Same-time-of-day volume** for breakout confirmation (ORB, PDH/PDL,
+  failed-breakout traps): morning bars were compared with yesterday's quiet
+  afternoon, so the check almost always passed.
+- **Vote-only strategies**: TECHNICAL_COMPOSITE (an indicator vote with no
+  price trigger) can agree or disagree but never lead a trade.
+- **NIFTY-aware fades**: FAILED_BREAKOUT_TRAP no longer fades a break the
+  index is confirming.
+- **Swing**: chandelier trailing stop (3× daily ATR below the best price,
+  `swingTrailAtr`) and entry confirmation (`swingConfirmation`): breakouts must
+  hold their pivot and be ≤ 1 ATR past it; pullback/pattern setups must trade
+  through the signal bar's high, ≤ 0.5 ATR past it; mean reversion ≤ 0.25 ATR
+  above the signal close.
+- **Realistic targets**: the trailing exit protects the run toward each
+  strategy's realistic target (`runnerTargetR` 0).
+
+**Per strategy**
+
+| Strategy | Fix |
+|---|---|
+| ORB_SUPERTREND (_15M) | Stop at the opening-range midpoint (5m) / opposite end (15m), skipped beyond 0.6× daily ATR; range 0.15–1.0× daily ATR; until 11:15 / 11:30; no chase past 0.5 ATR; RSI gate 80/20 |
+| SUPERTREND_MOMENTUM | Stop at the Supertrend line + 0.1 ATR (skip beyond 3.5 ATR) |
+| GMMA_TREND | Entry on the first pullback to the investor ribbon after ≥ 3 separated bars, not on the separation bar |
+| PDH_PDL_CPR (_15M) | Break ≤ 1 ATR past the level (hard), time-of-day volume, structural stop |
+| EMA_CROSS_9_21 (_15M) | Stop below the low since the opposing cross; ≤ 1 ATR from EMA21 |
+| BB_SQUEEZE_BREAKOUT | Stop beyond the squeeze box, not the middle band |
+| RS_VWAP_PULLBACK_15M | A real first pullback to VWAP/EMA20; stop at the pullback low; stretch ≤ 0.8 ATR |
+| AFTERNOON_BOX_15M | With the day's trend only (hard), day-range position ≥ 0.6 / ≤ 0.4, 6-bar lunch box ≤ 1 ATR, 13:15–14:15 |
+| HOLY_GRAIL_15M | Needs a thrust to the session extreme and rising ADX; plain confluence score |
+| INSIDE_BAR_15M | Plain confluence score (one check no longer passes it) |
+| FAILED_BREAKOUT_TRAP | NIFTY-aware; reclaim ≥ 0.25 ATR inside and engulfing; target ≤ VWAP/range mid, ≥ 1.5R |
+| VWAP_SD_REVERSION_15M, BB_RSI_REVERSION | Close back inside the band; no fading the opening gap; R:R 1.5 |
+| NR7_INSIDE_DAY_15M, ORB_STRADDLE_OPT_FNO | Morning only (≤ ~11:15); ORB straddle range ≤ 2.5 ATR |
+| GAP_PULLBACK_15M | Opening volume ≥ 1.5× (hard) |
+| GAMMA_WALL_BREAKOUT_FNO | Could never fire (the wall is always above spot); now breaks of the current or previous wall with a measured basis |
+| VWAP_OI_TREND_FNO | Pullback trigger; stop at the pullback low; target reachable within the option time stop |
+| OI_WALL_REVERSAL | No target through the opposite wall; skip if < 1.5R of room |
+| VCP_BREAKOUT_SWING | Full Stage-2 template; ≥ 2 successive contractions, final ≤ 10%; volume dry-up; stop ≤ 8% |
+| EMA_TREND_SWING | Above a rising SMA200; drying pullback volume; MACD turning up; stop under the 5-day low/EMA50; target the 20-day high |
+| RSI_MEAN_REVERSION | Target the prior 10-day high (≥ 1.5R) instead of a capped 1.6R |
+| DONCHIAN_BREAKOUT, ICHIMOKU_CLOUD | Hard trend gates (rising EMA50 / SMA200; Chikou above price and cloud) |
+| CANDLESTICK_PATTERNS | Structural stop ≤ 2 ATR; target the 20-day high; soldiers/crows need context |
+| EPISODIC_PIVOT_SWING | Gap ≥ 8%; no > 30% run before; structural stop |
+| DARVAS_CHANDELIER_SWING | Engine-side chandelier trail; 3R target |
+
+Expect fewer but better-formed signals from several strategies; the ranking
+measures the result forward. All strategies stay enabled in PAPER.
+
 ## 5. Reproducing
 
 Scripts used are in the session scratchpad; the method: export `trade_log`,

@@ -1,19 +1,26 @@
 import type { Signal, Side, TradingStyle } from '@tradeforger/core';
-import { istMinutes, SESSION } from '@tradeforger/core';
+import { istDateKey, istMinutes, SESSION } from '@tradeforger/core';
 import { latest, atr } from '@tradeforger/indicators';
 import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
+import { dailyAtr } from '../intraday.ts';
 import {
-  intradayFrame, priorSession, openingVolumes, sessionVwap, clampStop, riskGeometry, buildSignal, closeLocation, fmt,
+  intradayFrame, priorSession, openingVolumes, sessionVwap, structuralStop, riskGeometry, buildSignal, closeLocation, fmt,
 } from './common.ts';
 
 export interface GapAndGoParams {
   readonly atrPeriod: number;
-  /** Opening gap from the previous close, %: below the floor is noise, above the cap is exhausted. */
+  /**
+   * Opening gap from the previous close, %: below the floor is noise, above
+   * the cap is exhausted. Used only when no daily bars are available.
+   */
   readonly minGapPct: number;
   readonly maxGapPct: number;
+  /** Opening gap in daily ATR (preferred when daily bars are available). */
+  readonly minGapDailyAtr: number;
+  readonly maxGapDailyAtr: number;
   /** The first 15-minute candle, in 5-minute bars. */
   readonly openingBars: number;
   /** Opening volume versus earlier sessions' openings. */
@@ -31,6 +38,8 @@ export const DEFAULT_GAP_AND_GO: GapAndGoParams = {
   atrPeriod: 14,
   minGapPct: 1.0,
   maxGapPct: 4.5,
+  minGapDailyAtr: 0.5,
+  maxGapDailyAtr: 2.0,
   openingBars: 3,
   minOpeningRvol: 1.6,
   maxSessionBars: 18,
@@ -73,7 +82,12 @@ export class GapAndGoProfile implements StrategyProfile {
     if (!pdc) return null;
     const open = session[0]!.open;
     const gapPct = ((open - pdc) / pdc) * 100;
-    if (Math.abs(gapPct) < p.minGapPct || Math.abs(gapPct) > p.maxGapPct) return null;
+    // Gap size relative to the stock's own daily range; % bounds only as a fallback.
+    const dAtr = dailyAtr(ctx.higherTf, istDateKey(new Date(last.ts)));
+    const gapAtr = dAtr !== null ? Math.abs(open - pdc) / dAtr : null;
+    if (gapAtr !== null) {
+      if (gapAtr < p.minGapDailyAtr || gapAtr > p.maxGapDailyAtr) return null;
+    } else if (Math.abs(gapPct) < p.minGapPct || Math.abs(gapPct) > p.maxGapPct) return null;
     const side: Side = gapPct > 0 ? 'BUY' : 'SELL';
     const long = side === 'BUY';
     const dir = long ? 1 : -1;
@@ -109,7 +123,10 @@ export class GapAndGoProfile implements StrategyProfile {
     const avgSessionVol = volSample.reduce((a, b) => a + b.volume, 0) / Math.max(1, volSample.length);
 
     const checks: Confluence[] = [
-      { name: 'gapSweetSpot', passed: Math.abs(gapPct) >= 1.5 && Math.abs(gapPct) <= 4.0, weight: 2, detail: `Opened ${fmt(gapPct)}% ${long ? 'above' : 'below'} the previous close ₹${pdc.toFixed(2)}` },
+      {
+        name: 'gapSweetSpot',
+        passed: gapAtr !== null ? gapAtr >= 0.75 && gapAtr <= 1.75 : Math.abs(gapPct) >= 1.5 && Math.abs(gapPct) <= 4.0,
+        weight: 2, detail: `Opened ${fmt(gapPct)}% ${long ? 'above' : 'below'} the previous close ₹${pdc.toFixed(2)}` },
       { name: 'openingRvol', passed: rvol >= p.minOpeningRvol * 1.25, weight: 2, detail: `Opening volume ${fmt(rvol, 1)}x earlier sessions' openings` },
       { name: 'cleanOpen', passed: long ? sessionLow >= open - 0.5 * atrNow : sessionHigh <= open + 0.5 * atrNow, weight: 2, detail: 'Opening pullback stayed shallow' },
       { name: 'breakVolume', passed: last.volume >= avgSessionVol, weight: 2, detail: 'Break bar volume ≥ session average' },
@@ -119,13 +136,14 @@ export class GapAndGoProfile implements StrategyProfile {
     if (confidence < p.minConfidence) return null;
 
     const structural = (price - (long ? firstLow : firstHigh)) * dir + p.stopBufferAtr * atrNow;
-    const stopDistance = clampStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    const stopDistance = structuralStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
     return buildSignal({
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
-      indicators: { atr: atrNow, gapPct, openingRvol: rvol, firstHigh, firstLow, prevClose: pdc, vwap: vwNow, triggerPrice: level },
+      indicators: { atr: atrNow, gapPct, gapDailyAtr: gapAtr ?? 0, openingRvol: rvol, firstHigh, firstLow, prevClose: pdc, vwap: vwNow, triggerPrice: level },
     });
   }
 }
@@ -135,11 +153,13 @@ export const GAP_AND_GO: StrategyDefinition = {
   name: 'Gap and Go',
   style: 'INTRADAY',
   timeframe: '5m',
-  description: '1–4.5% opening gap on 1.6x opening volume; enter on a 5-min close beyond the first 15-min candle in the gap direction.',
+  description: 'Opening gap of 0.5–2.0x daily ATR (1–4.5% without daily bars) on 1.6x opening volume; enter on a 5-min close beyond the first 15-min candle in the gap direction; stop beyond its other end (skip if > 3 ATR).',
   defaults: DEFAULT_GAP_AND_GO as unknown as StrategyDefinition['defaults'],
   bounds: {
     minGapPct: { min: 0.75, max: 3, step: 0.25 },
     maxGapPct: { min: 3, max: 8, step: 0.5 },
+    minGapDailyAtr: { min: 0.3, max: 1.0, step: 0.05 },
+    maxGapDailyAtr: { min: 1.5, max: 3.0, step: 0.25 },
     minOpeningRvol: { min: 1.2, max: 4, step: 0.2 },
     maxSessionBars: { min: 6, max: 36, step: 3 },
     stopBufferAtr: { min: 0, max: 1, step: 0.1 },

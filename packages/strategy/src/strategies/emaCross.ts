@@ -5,7 +5,7 @@ import {
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
 import { completeBars15 } from '../bias.ts';
-import { intradayFrame, sessionVwap, clampStop, riskGeometry, buildSignal, closeLocation, fmt } from './common.ts';
+import { intradayFrame, sessionVwap, structuralStop, riskGeometry, buildSignal, closeLocation, fmt } from './common.ts';
 
 export interface EmaCrossParams {
   readonly atrPeriod: number;
@@ -14,8 +14,13 @@ export interface EmaCrossParams {
   /** 5-minute ADX the cross needs — a cross in a flat market is a coin flip. */
   readonly minAdx: number;
   readonly minRelativeVolume: number;
-  /** Bars back for the swing the stop sits beyond. */
+  /**
+   * Maximum bars back for the pullback swing the stop sits beyond: the swing
+   * is the extreme since EMA9 last crossed to the other side of EMA21.
+   */
   readonly swingBars: number;
+  /** Skip when the close is more than this many ATR beyond EMA21 (a chase). */
+  readonly maxExtensionAtr: number;
   readonly stopBufferAtr: number;
   readonly minStopAtr: number;
   readonly maxStopAtr: number;
@@ -29,7 +34,8 @@ export const DEFAULT_EMA_CROSS: EmaCrossParams = {
   emaSlow: 21,
   minAdx: 22,
   minRelativeVolume: 1.2,
-  swingBars: 5,
+  swingBars: 12,
+  maxExtensionAtr: 1.0,
   stopBufferAtr: 0.1,
   minStopAtr: 0.5,
   maxStopAtr: 2.5,
@@ -41,7 +47,10 @@ export const DEFAULT_EMA_CROSS: EmaCrossParams = {
  * 9/21 EMA crossover on closed 5-minute bars, taken only when the 15-minute
  * EMA20/50 trend points the same way and the 5-minute ADX shows a trend. The
  * cross alone whipsaws; aligned with the higher timeframe it is the moment a
- * pullback inside that trend ends. Stop beyond the recent swing.
+ * pullback inside that trend ends. Stop beyond that pullback's extreme —
+ * the lowest low (highest high) since EMA9 crossed to the other side of
+ * EMA21 — and the trade is skipped when that is too far away, or when the
+ * cross bar has already run more than 1 ATR from EMA21.
  */
 export class EmaCrossProfile implements StrategyProfile {
   readonly style: TradingStyle = 'INTRADAY';
@@ -101,8 +110,22 @@ export class EmaCrossProfile implements StrategyProfile {
     if ((price - vwNow) * dir <= 0) return null;
     if ((last.close - last.open) * dir <= 0) return null;
 
-    // Keep swing stop inside today's session so overnight gaps never bloat stop distance.
-    const recent = session.slice(-Math.min(p.swingBars, session.length));
+    // Do not chase: a cross bar already stretched far from EMA21 is late.
+    if ((price - s1) * dir > p.maxExtensionAtr * atrNow) return null;
+
+    // The pullback the cross ends: every bar since EMA9 crossed to the other
+    // side of EMA21 (capped at swingBars, and kept inside today's session so
+    // an overnight gap never bloats the stop).
+    const sessionStart = n - session.length;
+    const earliest = Math.max(sessionStart, n - Math.max(1, p.swingBars));
+    let from = n - 2;
+    while (from - 1 >= earliest) {
+      const fp = fast[from - 1], sp = slow[from - 1];
+      if (fp == null || sp == null || (fp - sp) * dir > 0) break;
+      from--;
+    }
+    from = Math.max(earliest, Math.min(from, n - 1));
+    const recent = candles.slice(from, n);
     const swing = long ? Math.min(...recent.map((b) => b.low)) : Math.max(...recent.map((b) => b.high));
 
     const checks: Confluence[] = [
@@ -116,7 +139,8 @@ export class EmaCrossProfile implements StrategyProfile {
     if (confidence < p.minConfidence) return null;
 
     const structural = (price - swing) * dir + p.stopBufferAtr * atrNow;
-    const stopDistance = clampStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    const stopDistance = structuralStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
@@ -132,12 +156,13 @@ export const EMA_CROSS: StrategyDefinition = {
   name: '9/21 EMA Crossover (15-min aligned)',
   style: 'INTRADAY',
   timeframe: '5m',
-  description: '5-min EMA9/21 cross on a closed bar, with the 15-min EMA20/50 trend agreeing and 5-min ADX above 22; stop beyond the recent swing.',
+  description: '5-min EMA9/21 cross on a closed bar, with the 15-min EMA20/50 trend agreeing and 5-min ADX above 22, within 1 ATR of EMA21; stop beyond the pullback swing since EMA9 crossed EMA21 (skip if > 2.5 ATR).',
   defaults: DEFAULT_EMA_CROSS as unknown as StrategyDefinition['defaults'],
   bounds: {
     minAdx: { min: 15, max: 35, step: 1 },
     minRelativeVolume: { min: 0.8, max: 2.5, step: 0.1 },
-    swingBars: { min: 3, max: 12, step: 1 },
+    swingBars: { min: 3, max: 20, step: 1 },
+    maxExtensionAtr: { min: 0.5, max: 2, step: 0.25 },
     stopBufferAtr: { min: 0, max: 1, step: 0.1 },
     minStopAtr: { min: 0.25, max: 1.5, step: 0.25 },
     maxStopAtr: { min: 1.5, max: 4, step: 0.25 },
@@ -157,7 +182,7 @@ export const EMA_CROSS_9_21_15M: StrategyDefinition = {
   description: '15-minute EMA9/21 crossover aligned with 15-min EMA20/50 trend, ADX > 22, >=1.2x RVOL and fresh RSI room.',
   defaults: {
     ...DEFAULT_EMA_CROSS,
-    swingBars: 3,
+    swingBars: 12,
     minStopAtr: 0.75,
     maxStopAtr: 2.5,
     targetRR: 2,

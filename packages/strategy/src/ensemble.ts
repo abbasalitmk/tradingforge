@@ -185,8 +185,11 @@ export function analyzeHybrid(
     // Otherwise a stronger vote that could never be traded (an unapproved
     // strategy in LIVE, a short when shorting is off) hides one that could.
     const peerPool = opts.canVote ? firing.filter(opts.canVote) : firing;
-    const leaders = opts.canLead ? firing.filter((v) => opts.canLead!(v, peerPool)) : firing;
-    const lead = (leaders.length > 0 ? leaders : firing).reduce((a, b) => (b.confidence > a.confidence ? b : a));
+    // A vote-only strategy (no structural trigger of its own) can agree or disagree, never lead.
+    const leadable = firing.filter((v) => !getStrategy(v.strategyId)?.voteOnly);
+    if (leadable.length === 0) return null;
+    const leaders = opts.canLead ? leadable.filter((v) => opts.canLead!(v, peerPool)) : leadable;
+    const lead = (leaders.length > 0 ? leaders : leadable).reduce((a, b) => (b.confidence > a.confidence ? b : a));
     const ls = lead.signal!;
     const leadDef = getStrategy(lead.strategyId);
     const leadFamily = strategyFamily(lead.strategyId);

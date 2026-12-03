@@ -1,5 +1,5 @@
 import type { Signal, Side, TradingStyle } from '@tradeforger/core';
-import { closes, latest, ema, atr, adx } from '@tradeforger/indicators';
+import { closes, latest, sma, ema, atr, adx } from '@tradeforger/indicators';
 import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
@@ -22,6 +22,9 @@ export interface DonchianBreakoutParams {
   readonly allowShort: number;
   readonly minConfidence: number;
 }
+
+/** Long-term trend average, gated once the history is long enough to compute it. */
+const LONG_TREND = 200;
 
 export const DEFAULT_DONCHIAN_BREAKOUT: DonchianBreakoutParams = {
   channelPeriod: 20,
@@ -46,6 +49,10 @@ export const DEFAULT_DONCHIAN_BREAKOUT: DonchianBreakoutParams = {
  * never be broken — on above-average volume. Only the FIRST close beyond the
  * channel is taken; every subsequent day of a trend is also "a new N-day
  * high", and buying each of them is chasing.
+ *
+ * Only breakouts with the trend are taken: the close must be above a rising
+ * EMA50 and, once 200 bars exist, above the SMA200 (hard gates — a channel
+ * break under a falling average is a bear-market rally).
  *
  * The stop is the tighter of k·ATR and the N/2-day low (the classic Turtle
  * exit): whichever invalidates the breakout first, never closer than a
@@ -102,6 +109,10 @@ export class DonchianBreakoutProfile implements StrategyProfile {
     const trend = ema(c, p.trendPeriod);
     const tNow = trend[n - 1] ?? null;
     const tThen = trend[n - 6] ?? null;
+    // Trend hard gate: with a rising (falling, for shorts) EMA, and the right side of the SMA200 when it exists.
+    if (tNow === null || tThen === null || !((price - tNow) * dir > 0 && (tNow - tThen) * dir > 0)) return null;
+    const sma200 = n >= LONG_TREND ? latest(sma(c, LONG_TREND)) : null;
+    if (sma200 !== null && (price - sma200) * dir <= 0) return null;
     const level = long ? ch.high : ch.low;
     // Hard extension cap: refuse chasing +1.5 ATR earnings gaps past the breakout level.
     if ((price - level) * dir > 1.5 * atrNow) return null;
@@ -116,9 +127,10 @@ export class DonchianBreakoutProfile implements StrategyProfile {
         detail: 'ADX rising',
       },
       {
-        name: 'trend', passed: tNow !== null && tThen !== null && (price - tNow) * dir > 0 && (tNow - tThen) * dir > 0,
+        // Price and the trend gate are given; stacked averages mark a mature uptrend.
+        name: 'trendStack', passed: sma200 !== null && (tNow - sma200) * dir > 0,
         weight: 3,
-        detail: `With the EMA${p.trendPeriod} trend`,
+        detail: `EMA${p.trendPeriod} ${long ? 'above' : 'below'} the SMA${LONG_TREND}`,
       },
       {
         name: 'volumeSurge', passed: volRatio >= Math.max(p.minVolumeRatio * 1.15, 1.5), weight: 2,
@@ -158,7 +170,8 @@ export class DonchianBreakoutProfile implements StrategyProfile {
         exitLevel,
         volumeRatio: volRatio,
         adx: adxNow ?? 0,
-        trendEma: tNow ?? 0,
+        trendEma: tNow,
+        sma200: sma200 ?? 0,
       },
     });
   }
@@ -169,7 +182,7 @@ export const DONCHIAN_BREAKOUT: StrategyDefinition = {
   name: 'Donchian Channel Breakout',
   style: 'SWING',
   timeframe: '1d',
-  description: 'First daily close beyond the prior N-day high on above-average volume with ADX filter; stop at the tighter of k·ATR and the N/2-day low.',
+  description: 'First daily close beyond the prior N-day high on above-average volume, above a rising EMA50 and the SMA200, with ADX filter; stop at the tighter of k·ATR and the N/2-day low.',
   defaults: DEFAULT_DONCHIAN_BREAKOUT as unknown as StrategyDefinition['defaults'],
   bounds: {
     channelPeriod: { min: 10, max: 55, step: 5 },
@@ -180,8 +193,7 @@ export const DONCHIAN_BREAKOUT: StrategyDefinition = {
     trendPeriod: { min: 20, max: 100, step: 10 },
     minStopAtr: { min: 0.25, max: 1.5, step: 0.25 },
     stopAtrMultiple: { min: 1, max: 4, step: 0.25 },
-    targetRR: { min: 1.2, max: 5, step: 0.25 },
-    allowShort: { min: 0, max: 1, step: 1 },
+    targetRR: { min: 1.5, max: 5, step: 0.25 },
     minConfidence: { min: 40, max: 90, step: 5 },
   },
   create(params) {

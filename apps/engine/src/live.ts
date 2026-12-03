@@ -371,6 +371,20 @@ export const AutoConfigSchema = z.object({
    */
   marketStrongExempt: z.boolean().default(true),
   marketExemptSize: z.number().min(0.1).max(1).default(0.5),
+  /**
+   * Swing (CNC) chandelier exit: the stop trails this many daily ATRs below
+   * the best price since entry (3 = the standard chandelier). Swing positions
+   * otherwise sit on a fixed stop and target for days. 0 turns it off.
+   */
+  swingTrailAtr: z.number().min(0).max(10).default(3),
+  /**
+   * Swing entries are built from yesterday's daily bar and stay valid all
+   * session, so require the live price to confirm them as professionals do:
+   * a breakout at or above its pivot and ≤ 1 ATR past it; a pullback or
+   * pattern setup above the signal bar's high and ≤ 0.5 ATR past it; a
+   * mean-reversion buy no more than 0.25 ATR above the signal close.
+   */
+  swingConfirmation: z.boolean().default(true),
 });
 export type AutoConfig = z.infer<typeof AutoConfigSchema>;
 
@@ -459,6 +473,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   rankLiveEligibleOnly: true,
   marketStrongExempt: true,
   marketExemptSize: 0.5,
+  swingTrailAtr: 3,
+  swingConfirmation: true,
 };
 
 export interface PaperRank {
@@ -945,10 +961,48 @@ export function staleInstruments(
 }
 
 /** Reject an intraday entry when LTP has already bolted too far past signal close or breakout trigger. */
+/** Swing setups by how the live price must confirm them (see `swingConfirmation`). */
+const SWING_BREAKOUTS = new Set(['DONCHIAN_BREAKOUT', 'VCP_BREAKOUT_SWING', 'DARVAS_CHANDELIER_SWING', 'EPISODIC_PIVOT_SWING']);
+const SWING_MEAN_REVERSION = new Set(['RSI_MEAN_REVERSION']);
+
+/**
+ * A swing setup the live price has not confirmed, or has already left behind.
+ * Breakouts must hold the pivot and be ≤ 1 ATR past it; pullback and pattern
+ * setups must trade above the signal bar's high (`signalEntry`) and be ≤ 0.5
+ * ATR past it; a mean-reversion buy must not be chased > 0.25 ATR above the
+ * signal close.
+ */
+export function swingConfirmationBlocker(
+  setup: Pick<LiveSetup, 'style' | 'side' | 'entry' | 'barCloseEntry' | 'signalEntry' | 'atr' | 'primaryStrategyId'>,
+  cfg: Pick<AutoConfig, 'swingConfirmation'>,
+): string | null {
+  if (setup.style !== 'SWING' || !cfg.swingConfirmation || !setup.atr || !(setup.atr > 0)) return null;
+  const dir = setup.side === 'BUY' ? 1 : -1;
+  const id = setup.primaryStrategyId;
+  if (SWING_MEAN_REVERSION.has(id)) {
+    if (setup.barCloseEntry === undefined) return null;
+    const up = ((setup.entry - setup.barCloseEntry) * dir) / setup.atr;
+    return up > 0.25 ? `mean-reversion entry ${up.toFixed(2)} ATR above the signal close (max 0.25) — the dip has bounced` : null;
+  }
+  const trigger = setup.signalEntry;
+  if (trigger === undefined) return null;
+  const past = ((setup.entry - trigger) * dir) / setup.atr;
+  const breakout = SWING_BREAKOUTS.has(id);
+  // A breakout may sit on its pivot; a pullback/pattern must trade through the signal bar's high.
+  if (breakout ? past < -0.05 : past <= 0) {
+    return breakout
+      ? `back below the breakout pivot ₹${trigger.toFixed(2)} — the breakout has not held`
+      : `not confirmed: price has not traded through the signal bar's ${dir > 0 ? 'high' : 'low'} ₹${trigger.toFixed(2)}`;
+  }
+  const cap = breakout ? 1 : 0.5;
+  return past > cap ? `entry ${past.toFixed(2)} ATR past ${breakout ? 'the breakout pivot' : 'the signal bar'} (max ${cap}) — the move has left` : null;
+}
+
 export function chaseBlocker(
   setup: Pick<LiveSetup, 'style' | 'side' | 'entry' | 'barCloseEntry' | 'signalEntry' | 'atr' | 'primaryStrategyId'>,
   cfg: AutoConfig,
 ): string | null {
+  if (setup.style === 'SWING') return swingConfirmationBlocker(setup, cfg);
   if (setup.style !== 'INTRADAY' || cfg.maxEntryChaseAtr <= 0 || !setup.atr || !(setup.atr > 0)) return null;
   const long = setup.side === 'BUY';
   const dir = long ? 1 : -1;
@@ -1019,7 +1073,8 @@ export function stretchBlocker(
 export function marketBlockers(
   setup: Pick<LiveSetup, 'style' | 'side' | 'primaryStrategyId' | 'marketSide' | 'relStrengthPct'>, target: Target, cfg: AutoConfig,
 ): string[] {
-  if (setup.style !== 'INTRADAY' || getStrategy(setup.primaryStrategyId)?.counterTrend) return [];
+  const def = getStrategy(setup.primaryStrategyId);
+  if (setup.style !== 'INTRADAY' || (def?.counterTrend && !def.marketAware)) return [];
   const out: string[] = [];
   if (cfg.marketFilter) {
     if (setup.marketSide === undefined) out.push('NIFTY data unavailable — market direction unknown');

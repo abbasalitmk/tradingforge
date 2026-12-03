@@ -5,7 +5,7 @@ import {
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
 import {
-  intradayFrame, sessionVwap, clampStop, riskGeometry, buildSignal,
+  intradayFrame, sessionVwap, structuralStop, riskGeometry, buildSignal,
   rejectionWick, closeLocation, fmt,
 } from './common.ts';
 
@@ -190,7 +190,9 @@ export class VwapPullbackProfile implements StrategyProfile {
 
     // Place stop strictly beyond BOTH the pullback extreme and session VWAP.
     const structural = Math.max((price - extreme) * dir, (price - vwNow) * dir) + p.stopBufferAtr * atrNow;
-    const stopDistance = clampStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    // Structure beyond maxStopAtr is a skip, not a stop pulled inside it.
+    const stopDistance = structuralStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 

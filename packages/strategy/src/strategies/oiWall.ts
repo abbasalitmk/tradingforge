@@ -4,7 +4,7 @@ import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
-import { intradayFrame, clampStop, riskGeometry, buildSignal, rejectionWick, closeLocation, fmt } from './common.ts';
+import { intradayFrame, structuralStop, riskGeometry, buildSignal, rejectionWick, closeLocation, fmt } from './common.ts';
 
 export interface OiWallParams {
   readonly atrPeriod: number;
@@ -18,6 +18,8 @@ export interface OiWallParams {
   readonly minStopAtr: number;
   readonly maxStopAtr: number;
   readonly targetRR: number;
+  /** The opposite wall must leave at least this much room, in R, or there is no trade between the walls. */
+  readonly minRoomR: number;
   readonly minConfidence: number;
 }
 
@@ -30,6 +32,7 @@ export const DEFAULT_OI_WALL: OiWallParams = {
   minStopAtr: 0.5,
   maxStopAtr: 2.5,
   targetRR: 2,
+  minRoomR: 1.5,
   minConfidence: 60,
 };
 
@@ -63,8 +66,10 @@ export class OiWallProfile implements StrategyProfile {
     const atrNow = latest(atr(candles, p.atrPeriod));
     if (atrNow === null || atrNow <= 0) return null;
 
-    // The bars may be the future's, the strikes are in spot terms.
-    const basis = last.close - oi.spot;
+    // The bars may be the future's, the strikes are in spot terms. Prefer the
+    // basis the desk measured at one instant; `last.close - oi.spot` mixes a
+    // live price with a minutes-old spot.
+    const basis = oi.basis ?? last.close - oi.spot;
     const support = oi.putWall + basis;
     const resistance = oi.callWall + basis;
     const recent = candles.slice(-p.touchBars);
@@ -90,12 +95,16 @@ export class OiWallProfile implements StrategyProfile {
 
     const extreme = long ? Math.min(low, wall) : Math.max(high, wall);
     const structural = (price - extreme) * dir + p.stopBufferAtr * atrNow;
-    const stopDistance = clampStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    const stopDistance = structuralStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     const otherWall = long ? resistance : support;
     const room = (otherWall - price) * dir;
-    // Cap target cleanly inside the opposite OI wall (90% of wall distance) when opposite wall sits closer than R:R.
-    const rawTarget = stopDistance * p.targetRR;
-    const targetDistance = room >= stopDistance * 1.1 ? Math.min(rawTarget, room * 0.9) : rawTarget;
+    // Never target through the opposite wall: writers defend it too. Too little
+    // room between the walls is no trade; otherwise stop 10% short of the wall.
+    if (room < stopDistance * p.minRoomR) return null;
+    const targetDistance = Math.min(stopDistance * p.targetRR, room * 0.9);
+    // Downstream refuses < 1.5R anyway; don't emit a signal that cannot pass.
+    if (targetDistance < stopDistance * 1.5) return null;
 
     const writerBuildup = long
       ? oi.putBuildup === undefined || oi.putBuildup === 'SHORT_BUILDUP'
@@ -105,7 +114,7 @@ export class OiWallProfile implements StrategyProfile {
       { name: 'writerBuildup', passed: writerBuildup, weight: 2, detail: `Option buildup confirms writer defence` },
       { name: 'rejectionWick', passed: recent.some((b) => rejectionWick(b, side) >= 0.25), weight: 2, detail: 'Rejection wick at the wall' },
       { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 2, detail: 'Closed near its extreme' },
-      { name: 'room', passed: room >= targetDistance, weight: 2, detail: `${long ? 'Call' : 'Put'} wall ${long ? oi.callWall : oi.putWall} beyond the target` },
+      { name: 'room', passed: room * 0.9 >= stopDistance * p.targetRR, weight: 2, detail: `${long ? 'Call' : 'Put'} wall ${long ? oi.callWall : oi.putWall} beyond the target` },
     ];
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
@@ -139,7 +148,8 @@ export const OI_WALL_REVERSAL: StrategyDefinition = {
     stopBufferAtr: { min: 0, max: 1, step: 0.1 },
     minStopAtr: { min: 0.25, max: 1.5, step: 0.25 },
     maxStopAtr: { min: 1.5, max: 4, step: 0.25 },
-    targetRR: { min: 1.2, max: 4, step: 0.25 },
+    targetRR: { min: 1.5, max: 4, step: 0.25 },
+    minRoomR: { min: 1.2, max: 3, step: 0.1 },
     minConfidence: { min: 40, max: 90, step: 5 },
   },
   create(params) {

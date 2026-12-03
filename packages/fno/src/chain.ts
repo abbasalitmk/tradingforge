@@ -128,6 +128,12 @@ export interface ChainDelta {
   readonly windowMin: number;
   readonly callWallDeltaOi: number;
   readonly putWallDeltaOi: number;
+  /** The earlier snapshot's wall strikes (the strike a breakout just crossed). */
+  readonly prevCallWall: number;
+  readonly prevPutWall: number;
+  /** OI change over the window at the earlier snapshot's wall strikes. */
+  readonly prevCallWallDeltaOi: number;
+  readonly prevPutWallDeltaOi: number;
   readonly nearPcrDelta: number;
   readonly straddleDeltaPct: number | null;
   readonly atmIvDelta: number | null;
@@ -295,6 +301,8 @@ export function computeChainDelta(
   };
   const callWallDeltaOi = oiAt(curChain, curAnalytics.callWall, 'call') - oiAt(prevChain, curAnalytics.callWall, 'call');
   const putWallDeltaOi = oiAt(curChain, curAnalytics.putWall, 'put') - oiAt(prevChain, curAnalytics.putWall, 'put');
+  const prevCallWallDeltaOi = oiAt(curChain, prevAnalytics.callWall, 'call') - oiAt(prevChain, prevAnalytics.callWall, 'call');
+  const prevPutWallDeltaOi = oiAt(curChain, prevAnalytics.putWall, 'put') - oiAt(prevChain, prevAnalytics.putWall, 'put');
   const nearPcrDelta = round((curAnalytics.nearPcrOi ?? curAnalytics.pcrOi) - (prevAnalytics.nearPcrOi ?? prevAnalytics.pcrOi), 3);
   const straddleDeltaPct = prevAnalytics.straddle && prevAnalytics.straddle > 0 && curAnalytics.straddle !== null
     ? round(((curAnalytics.straddle - prevAnalytics.straddle) / prevAnalytics.straddle) * 100, 2)
@@ -306,6 +314,10 @@ export function computeChainDelta(
     windowMin: Math.max(0, Math.round((curChain.fetchedAt - prevChain.fetchedAt) / 60_000)),
     callWallDeltaOi,
     putWallDeltaOi,
+    prevCallWall: prevAnalytics.callWall,
+    prevPutWall: prevAnalytics.putWall,
+    prevCallWallDeltaOi,
+    prevPutWallDeltaOi,
     nearPcrDelta,
     straddleDeltaPct,
     atmIvDelta,

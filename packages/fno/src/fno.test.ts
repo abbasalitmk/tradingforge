@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { newSignalId, type Paise, type Signal } from '@tradeforger/core';
+import { newSignalId, FixedClock, type Paise, type Signal } from '@tradeforger/core';
 import { parseMaster, parseEquities, FnoUniverse, daysToExpiry, type DerivativeContract } from './contracts.ts';
 import { analyzeChain, classifyBuildup, computeChainDelta, type OptionChain, type OptionQuote, type ChainRow } from './chain.ts';
 import { pickExpiry, pickStrike, DEFAULT_STRIKE_PARAMS } from './select.ts';
 import { planOption, planFuture, bsmPrice, reanchorOptionPlan, DEFAULT_OPTION_PLAN } from './plan.ts';
+import { FnoDesk } from './desk.ts';
 
 const P = (r: number) => Math.round(r * 100) as Paise;
 
@@ -291,6 +292,53 @@ describe('Phase 2 F&O hardening', () => {
     expect(d.windowMin).toBe(15);
     expect(d.callWallDeltaOi).toBe(-800_000);
     expect(d.nearPcrDelta).toBeGreaterThan(0);
+  });
+
+  it('keeps the earlier snapshot\'s wall strikes, since a broken wall is re-picked above the new spot', () => {
+    const t0 = Date.parse('2026-11-20T04:30:00Z');
+    const c0 = { ...chain({ spot: 25150, callOi: (k) => (k === 25200 ? 5_000_000 : 1_000_000) }), fetchedAt: t0 };
+    const c1 = {
+      ...chain({ spot: 25230, callOi: (k) => (k === 25200 ? 4_000_000 : k === 25300 ? 3_000_000 : 1_000_000) }),
+      fetchedAt: t0 + 15 * 60_000,
+    };
+    const a0 = analyzeChain(c0);
+    const a1 = analyzeChain(c1);
+    expect(a0.callWall).toBe(25200);
+    expect(a1.callWall).toBe(25300); // strictly above the new spot: the broken 25200 is gone
+    const d = computeChainDelta(c0, a0, c1, a1);
+    expect(d.prevCallWall).toBe(25200);
+    expect(d.prevCallWallDeltaOi).toBe(-1_000_000);
+    expect(d.prevPutWall).toBe(a0.putWall);
+  });
+
+  it('publishes prior walls and a same-instant futures-spot basis on OptionWalls', () => {
+    const t0 = Date.parse('2026-11-20T04:30:00Z');
+    const c0 = { ...chain({ spot: 25150, callOi: (k) => (k === 25200 ? 5_000_000 : 1_000_000) }), fetchedAt: t0 };
+    const c1 = { ...chain({ spot: 25230, callOi: (k) => (k === 25200 ? 4_000_000 : k === 25300 ? 3_000_000 : 1_000_000) }), fetchedAt: t0 + 15 * 60_000 };
+    const a0 = analyzeChain(c0);
+    const a1 = analyzeChain(c1);
+    const ltp = new Map<string, number>([['NSE_INDEX|Nifty 50', 25232], ['NSE_FO|2', 25292]]);
+    const desk = new FnoDesk({
+      client: {} as never, clock: new FixedClock(new Date(t0 + 15 * 60_000)), ltpOf: (k) => ltp.get(k) ?? null,
+      settings: { symbols: ['NIFTY'], instrument: 'OPTIONS', minDte: 0, plan: DEFAULT_OPTION_PLAN, refreshMs: 60_000 },
+    });
+    const state = {
+      symbol: 'NIFTY', underlyingKey: 'NSE_INDEX|Nifty 50', signalKey: 'NSE_FO|2', future: null,
+      expiry: '2026-11-24', lotSize: 65, chain: c1, analytics: a1, delta15m: computeChainDelta(c0, a0, c1, a1), error: null,
+    };
+    desk.states.set('NIFTY', state);
+    const w = desk.optionWalls('NIFTY')!;
+    expect(w.callWall).toBe(25300);
+    expect(w.prevCallWall).toBe(25200);
+    expect(w.prevCallWallDeltaOi15m).toBe(-1_000_000);
+    expect(w.basis).toBe(60); // future minus index, both live
+    // Signals on the cash underlying itself: basis 0.
+    desk.states.set('NIFTY', { ...state, signalKey: 'NSE_INDEX|Nifty 50' });
+    expect(desk.optionWalls('NIFTY')!.basis).toBe(0);
+    // A missing live price leaves the basis unmeasured rather than guessed.
+    ltp.delete('NSE_FO|2');
+    desk.states.set('NIFTY', state);
+    expect(desk.optionWalls('NIFTY')!.basis).toBeUndefined();
   });
 
   it('re-anchors option plan entry/stop/target proportionally to live primePrice', () => {

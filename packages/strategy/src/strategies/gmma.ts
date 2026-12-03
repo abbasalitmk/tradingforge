@@ -4,16 +4,20 @@ import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
 import { type StrategyDefinition, tagged, clampParams } from '../definition.ts';
-import { intradayFrame, sessionVwap, clampStop, riskGeometry, buildSignal, closeLocation, fmt } from './common.ts';
+import { intradayFrame, sessionVwap, structuralStop, riskGeometry, buildSignal, closeLocation, fmt } from './common.ts';
 
 const SHORT = [3, 5, 8, 10, 12, 15];
 const LONG = [30, 35, 40, 45, 50, 60];
 
 export interface GmmaParams {
   readonly atrPeriod: number;
-  /** The ribbons must have separated within this many bars — fresh, not late. */
-  readonly freshBars: number;
-  /** Bars back to measure long-ribbon slope and separation growth. */
+  /** The ribbons must have been cleanly separated for at least this many bars before the pullback. */
+  readonly minSeparatedBars: number;
+  /** The pullback to the investor ribbon must have happened within this many bars before the trigger. */
+  readonly pullbackBars: number;
+  /** "Pullback": the trader ribbon came within this many ATR of the investor ribbon (without crossing it). */
+  readonly touchAtr: number;
+  /** Bars back to measure long-ribbon slope. */
   readonly slopeBars: number;
   readonly stopBufferAtr: number;
   readonly minStopAtr: number;
@@ -25,7 +29,9 @@ export interface GmmaParams {
 
 export const DEFAULT_GMMA: GmmaParams = {
   atrPeriod: 14,
-  freshBars: 6,
+  minSeparatedBars: 3,
+  pullbackBars: 6,
+  touchAtr: 0.5,
   slopeBars: 5,
   stopBufferAtr: 0.25,
   minStopAtr: 0.75,
@@ -93,18 +99,22 @@ function separation(r: { short: number[]; long: number[] }): number {
 }
 
 /**
- * Guppy Multiple Moving Average (GMMA) trend entry.
+ * Guppy Multiple Moving Average (GMMA) trend entry — the pullback, not the split.
  *
- * Six fast EMAs are the traders, six slow EMAs the investors. A trade is only
- * worth taking when the two groups have cleanly SEPARATED (no overlap), the
- * investor ribbon itself is sloping the same way, and the gap is widening —
- * agreement between short- and long-horizon participants. The separation
- * must be fresh: a ribbon that split an hour ago is a move already paid for.
+ * Six fast EMAs are the traders, six slow EMAs the investors. A trend worth
+ * trading has the two groups cleanly SEPARATED (no overlap) with the investor
+ * ribbon sloping the same way. The bar on which they first separate is late —
+ * the move that separated them is already paid for — so the entry waits for
+ * the traders to pull back to the investors: the trader ribbon comes within
+ * `touchAtr` of the investor ribbon WITHOUT crossing it (the investors hold),
+ * and the trigger is the first bar after that pullback to close beyond the
+ * previous bar's high (low).
  *
  * The 15-minute ribbon must agree, the multi-timeframe confirmation the GUPPY
  * screener in the reference Zerodha bots used (5/15-minute consensus).
- * The stop sits beyond the slow ribbon: if price closes through the
- * investors' average, the trend thesis is wrong.
+ * The stop sits beyond the pullback extreme or the near edge of the investor
+ * ribbon, whichever is further; if that is beyond `maxStopAtr` the trade is
+ * skipped rather than given a stop inside the structure.
  */
 export class GmmaProfile implements StrategyProfile {
   readonly style: TradingStyle = 'INTRADAY';
@@ -114,7 +124,7 @@ export class GmmaProfile implements StrategyProfile {
 
   constructor(params: GmmaParams = DEFAULT_GMMA) {
     this.p = params;
-    this.warmupBars = 60 + params.slopeBars + params.freshBars + 5;
+    this.warmupBars = 60 + params.slopeBars + params.pullbackBars + params.minSeparatedBars + 5;
   }
 
   evaluate(ctx: StrategyContext): Signal | null {
@@ -124,6 +134,7 @@ export class GmmaProfile implements StrategyProfile {
     const p = this.p;
     const c = closes(candles);
     const n = c.length;
+    if (n < 2) return null;
 
     const series = computeRibbonSeries(c);
     const now = ribbonAt(series, n - 1);
@@ -132,21 +143,54 @@ export class GmmaProfile implements StrategyProfile {
     const sepNow = separation(now);
     if (sepNow === 0) return null;
     const side: Side = sepNow > 0 ? 'BUY' : 'SELL';
-    const dir = side === 'BUY' ? 1 : -1;
-
-    // Fresh: within freshBars the ribbons were still tangled or opposite.
-    let fresh = false;
-    for (let k = 1; k <= p.freshBars; k++) {
-      const r = ribbonAt(series, n - 1 - k);
-      if (r && separation(r) * dir <= 0) { fresh = true; break; }
-    }
+    const long = side === 'BUY';
+    const dir = long ? 1 : -1;
 
     const atrNow = latest(atr(candles, p.atrPeriod));
     if (atrNow === null || atrNow <= 0) return null;
 
+    // Trigger: the bar closed beyond the previous bar's high (low).
+    const prevBar = candles[n - 2]!;
+    const triggerPrice = long ? prevBar.high : prevBar.low;
+    if ((last.close - triggerPrice) * dir <= 0) return null;
+
+    // Pullback: the most recent bar (before the trigger, within pullbackBars)
+    // where the trader ribbon came within touchAtr of the investor ribbon.
+    const sepAt = (i: number): number | null => {
+      const r = ribbonAt(series, i);
+      return r ? separation(r) * dir : null;
+    };
+    let touchIdx = -1;
+    for (let i = n - 2; i >= n - 1 - p.pullbackBars && i > 0; i--) {
+      const g = sepAt(i);
+      if (g === null || g <= 0) return null; // crossed or tangled: not a pullback, a reversal
+      if (g <= p.touchAtr * atrNow) { touchIdx = i; break; }
+    }
+    if (touchIdx < 0) return null;
+    // First trigger after that pullback only.
+    for (let i = touchIdx + 1; i < n - 1; i++) {
+      const b = candles[i]!, a = candles[i - 1]!;
+      if ((b.close - (long ? a.high : a.low)) * dir > 0) return null;
+    }
+    // Before the pullback the ribbons were cleanly separated for minSeparatedBars
+    // and the gap had opened beyond the pullback zone (a real trend leg, not the
+    // fresh split itself).
+    let widest = 0;
+    for (let k = 0; k < p.minSeparatedBars; k++) {
+      const g = sepAt(touchIdx - k);
+      if (g === null || g <= 0) return null;
+      widest = Math.max(widest, g);
+    }
+    for (let i = touchIdx - p.minSeparatedBars; i >= Math.max(1, touchIdx - 4 * p.pullbackBars - p.minSeparatedBars); i--) {
+      const g = sepAt(i);
+      if (g === null || g <= 0) break;
+      widest = Math.max(widest, g);
+    }
+    if (widest <= p.touchAtr * atrNow) return null;
+    const sepTouch = sepAt(touchIdx)!;
+
     const longNow = now.long.reduce((a, b) => a + b, 0) / LONG.length;
     const longThen = then.long.reduce((a, b) => a + b, 0) / LONG.length;
-    const sepThen = separation(then);
 
     // Completed 15-min bars only (as completeBars15, which imports this file):
     // a 15-min bar is done once its third 5-min bar (open at :10 past the slot) is in.
@@ -164,39 +208,41 @@ export class GmmaProfile implements StrategyProfile {
     const mtf15Ok = e15f !== null && e15s !== null && (e15f - e15s) * dir > 0;
     const vwapOk = (price - vwNow) * dir > 0;
 
-    // Hard gates: fresh separation, RVOL, RSI room, VWAP side, investor slope, and 15m agreement.
-    if (!fresh) return null;
+    // Hard gates: RVOL, RSI room, VWAP side, investor slope, and 15m agreement.
     if (!vwapOk || !longSlopeOk || !mtf15Ok) return null;
     if (p.minRelativeVolume > 0 && (rvol === null || rvol < p.minRelativeVolume)) return null;
-    if (rsiNow === null || (side === 'BUY' ? rsiNow >= 72 : rsiNow <= 28)) return null;
-
-    // Fixed expanding sign check: (sepNow - sepThen) * dir > 0 handles fresh sign-flip crossovers.
-    const expanding = (sepNow - sepThen) * dir > 0;
-    const triggerPrice = side === 'BUY' ? Math.max(...now.long) : Math.min(...now.long);
+    if (rsiNow === null || (long ? rsiNow >= 72 : rsiNow <= 28)) return null;
 
     const checks: Confluence[] = [
-      { name: 'expanding', passed: expanding, weight: 3, detail: `Ribbon gap widening (${fmt(Math.abs(sepNow) / atrNow, 1)} ATR)` },
+      { name: 'resuming', passed: sepNow * dir > sepTouch, weight: 3, detail: `Ribbon gap reopening after the pullback (${fmt(sepTouch / atrNow, 2)} → ${fmt(Math.abs(sepNow) / atrNow, 2)} ATR)` },
       {
         name: 'priceSide', weight: 2,
-        passed: side === 'BUY' ? price >= Math.max(...now.short) : price <= Math.min(...now.short),
-        detail: `Price ${side === 'BUY' ? 'above' : 'below'} the trader ribbon`,
+        passed: long ? price >= Math.max(...now.short) : price <= Math.min(...now.short),
+        detail: `Price ${long ? 'above' : 'below'} the trader ribbon`,
       },
       { name: 'volumeSurge', passed: (rvol ?? 0) >= Math.max(p.minRelativeVolume * 1.15, 1.5), weight: 2, detail: `RVOL ${fmt(rvol)}x` },
-      { name: 'rsiRoom', passed: side === 'BUY' ? rsiNow >= 50 && rsiNow < 68 : rsiNow <= 50 && rsiNow > 32, weight: 2, detail: `RSI ${fmt(rsiNow, 1)}` },
+      { name: 'rsiRoom', passed: long ? rsiNow >= 50 && rsiNow < 68 : rsiNow <= 50 && rsiNow > 32, weight: 2, detail: `RSI ${fmt(rsiNow, 1)}` },
       { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 2, detail: 'Trigger bar closed near its extreme' },
     ];
     const confidence = scoreConfluence(checks);
     if (confidence < p.minConfidence) return null;
 
-    const ribbonEdge = side === 'BUY' ? Math.min(...now.long) : Math.max(...now.long);
-    const structural = (price - ribbonEdge) * dir + p.stopBufferAtr * atrNow;
-    const stopDistance = clampStop(structural, atrNow, p.minStopAtr, p.maxStopAtr);
+    // Beyond the pullback extreme or the near edge of the investor ribbon, whichever is further.
+    const pull = candles.slice(touchIdx, n);
+    const pullExtreme = long ? Math.min(...pull.map((b) => b.low)) : Math.max(...pull.map((b) => b.high));
+    const ribbonEdge = long ? Math.max(...now.long) : Math.min(...now.long);
+    const anchor = long ? Math.min(pullExtreme, ribbonEdge) : Math.max(pullExtreme, ribbonEdge);
+    const stopDistance = structuralStop((price - anchor) * dir + p.stopBufferAtr * atrNow, atrNow, p.minStopAtr, p.maxStopAtr);
+    if (stopDistance === null) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * p.targetRR);
     if (!geometry) return null;
 
     return buildSignal({
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
-      indicators: { atr: atrNow, separation: sepNow, longRibbon: longNow, ema15Fast: e15f ?? 0, ema15Slow: e15s ?? 0, rvol: rvol ?? 0, rsi: rsiNow, vwap: vwNow, triggerPrice },
+      indicators: {
+        atr: atrNow, separation: sepNow, longRibbon: longNow, ema15Fast: e15f ?? 0, ema15Slow: e15s ?? 0,
+        rvol: rvol ?? 0, rsi: rsiNow, vwap: vwNow, triggerPrice, pullbackExtreme: pullExtreme, stopAnchor: anchor, barsSincePullback: n - 1 - touchIdx,
+      },
     });
   }
 }
@@ -206,10 +252,12 @@ export const GMMA_TREND: StrategyDefinition = {
   name: 'GMMA Ribbon Trend (Guppy)',
   style: 'INTRADAY',
   timeframe: '5m',
-  description: 'Fresh, clean separation of the Guppy short (3–15) and long (30–60) EMA ribbons, long ribbon sloping, 15-min trend agreeing.',
+  description: 'Guppy short (3–15) and long (30–60) EMA ribbons separated for 3+ bars, long ribbon sloping, 15-min trend agreeing; enter when the trader ribbon pulls back to within 0.5 ATR of the investor ribbon without crossing and a bar closes beyond the prior bar. Stop beyond the pullback / investor ribbon (skip if > 2.5 ATR).',
   defaults: DEFAULT_GMMA as unknown as StrategyDefinition['defaults'],
   bounds: {
-    freshBars: { min: 2, max: 12, step: 1 },
+    minSeparatedBars: { min: 2, max: 10, step: 1 },
+    pullbackBars: { min: 2, max: 12, step: 1 },
+    touchAtr: { min: 0.25, max: 1.0, step: 0.05 },
     slopeBars: { min: 3, max: 10, step: 1 },
     stopBufferAtr: { min: 0, max: 1, step: 0.05 },
     minStopAtr: { min: 0.25, max: 1.5, step: 0.25 },
