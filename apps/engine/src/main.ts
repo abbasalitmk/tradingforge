@@ -834,6 +834,7 @@ async function enterEquity(
     entry: signal.entry,
     stopLoss: signal.stopLoss,
     target: orderTarget,
+    ...(trailR ? { plannedTarget: signal.target } : {}),
     // Keep native exchange GTT trailing optional; stagedTrail runs the cost-buffered breakeven, profit lock and 0.85 ATR trail in manage().
     trailingGap: auto.trailStop ? (Math.abs(signal.entry - signal.stopLoss) as Paise) : null,
     stagedTrail,
@@ -2718,6 +2719,11 @@ function positionView(engine: EngineUnit, p: ManagedPosition): Record<string, un
     stopLoss: paiseToRupees(p.stopLoss),
     ...(p.virtualStopPaise ? { trailingStop: paiseToRupees(p.virtualStopPaise) } : {}),
     target: paiseToRupees(p.target),
+    // TRAIL_R: `target` is only the runner ceiling; show the strategy's target and where the trail starts.
+    ...(p.plannedTarget !== undefined ? { plannedTarget: paiseToRupees(p.plannedTarget) } : {}),
+    ...(p.stagedTrail ? {
+      trailStartsAt: paiseToRupees((p.entry + (p.side === 'BUY' ? 1 : -1) * Math.round(Math.abs(p.entry - p.stopLoss) * p.stagedTrail.breakevenR)) as Paise),
+    } : {}),
     ltp,
     pnlRupees: paiseToRupees(pnl),
     gttOrderId: p.gttOrderId,

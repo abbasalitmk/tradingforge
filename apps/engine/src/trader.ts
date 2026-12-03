@@ -51,6 +51,11 @@ export interface TradeIntent {
   readonly target: Paise;
   readonly trailingGap: Paise | null;
   readonly stagedTrail?: StagedTrailRule | null;
+  /**
+   * The strategy's own target when `target` is only a far runner ceiling
+   * (exitMode TRAIL_R): what the dashboard shows as the expected target.
+   */
+  readonly plannedTarget?: Paise;
   /** Capital this position locks up — premium for options, margin for futures. */
   readonly costPaise: Paise;
   /** Exit a flat-or-losing position after this many minutes (theta guard). */
@@ -95,6 +100,8 @@ export interface ManagedPosition extends PositionRecord {
   readonly entryExpiresAt?: number | null;
   readonly trailingGap: Paise | null;
   readonly stagedTrail?: StagedTrailRule | null;
+  /** The strategy's own target when `target` is a runner ceiling (see `TradeIntent.plannedTarget`). */
+  readonly plannedTarget?: Paise;
   /** Ratcheted stop level tracked by staged trailing (initial `stopLoss` stays intact as 1R reference). */
   virtualStopPaise?: Paise | null;
   readonly contract?: ContractInfo;
@@ -355,6 +362,7 @@ export class Trader {
         ...(intent.entryExpiresAt ? { entryExpiresAt: intent.entryExpiresAt } : {}),
         trailingGap: intent.trailingGap,
         ...(intent.stagedTrail ? { stagedTrail: intent.stagedTrail } : {}),
+        ...(intent.plannedTarget !== undefined ? { plannedTarget: intent.plannedTarget } : {}),
         virtualStopPaise: null,
         ...(intent.contract ? { contract: intent.contract } : {}),
         ...(intent.underlyingSymbol ? { underlyingSymbol: intent.underlyingSymbol } : {}),

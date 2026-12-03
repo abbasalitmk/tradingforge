@@ -15,6 +15,12 @@ export interface BlotterPosition {
   avgEntry: number | null;
   stopLoss: number;
   target: number;
+  /** The strategy's target when `target` is only the trailing exit's far ceiling. */
+  plannedTarget?: number;
+  /** Ratcheted trailing stop, once active. */
+  trailingStop?: number;
+  /** Price at which the trailing stop starts following the move. */
+  trailStartsAt?: number;
   ltp: number;
   pnlRupees: number;
   openedAt: number;
@@ -215,8 +221,13 @@ export default function TradeBlotter({ engine, positions, realisedToday, unreali
                       <div style={{ ...sub, color: pnlColor(p.pnlRupees) }}>{pct === null ? '' : `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`}</div>
                     </td>
                     <td style={{ ...td, fontFamily: 'ui-monospace, monospace' }}>
-                      <span style={{ color: 'var(--danger)' }}>{rupees(p.stopLoss)}</span> / <span style={{ color: 'var(--ok)' }}>{rupees(p.target)}</span>
-                      <div style={sub}>{away(p.ltp, p.stopLoss)} to stop · {away(p.ltp, p.target)} to target</div>
+                      <span style={{ color: 'var(--danger)' }}>{rupees(p.trailingStop ?? p.stopLoss)}</span> / <span style={{ color: 'var(--ok)' }}>{rupees(p.plannedTarget ?? p.target)}</span>
+                      <div style={sub}>{away(p.ltp, p.trailingStop ?? p.stopLoss)} to {p.trailingStop ? 'trailing stop' : 'stop'} · {away(p.ltp, p.plannedTarget ?? p.target)} to target</div>
+                      {p.plannedTarget !== undefined && (
+                        <div style={sub} title="Exit is the trailing stop; the far level is only a ceiling in case the move runs">
+                          {p.trailingStop ? 'trailing' : p.trailStartsAt !== undefined ? `trails from ${rupees(p.trailStartsAt)}` : 'trailing exit'} · ceiling {rupees(p.target)}
+                        </div>
+                      )}
                     </td>
                     <td style={td}>
                       {p.strategyId ?? '—'}
