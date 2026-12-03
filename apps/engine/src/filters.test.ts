@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { FixedClock, type Paise } from '@tradeforger/core';
 import { evaluate, DEFAULT_LIMITS, type RiskSnapshot } from '@tradeforger/safety';
 import { pickUniverse, type QuoteLite } from '@tradeforger/strategy';
-import { decide, AutoConfigSchema, type DecisionContext, type Target } from './live.ts';
+import { decide, AutoConfigSchema, type AutoConfig, type DecisionContext, type Target } from './live.ts';
 
 /*
  * Acceptance check of every entry filter against the AutoPilot settings the
@@ -125,8 +125,22 @@ describe('production stock-picking filters', () => {
   }).map((x) => x.symbol);
 
 
-  it('aggressive PAPER still respects the NIFTY and entry-location filters LIVE applies (trade study, 3 Dec)', () => {
-    const cfg = { ...PRODUCTION, paperAggressive: true, entryLocationFilter: true };
+  it('LIVE lets a strong setup trade against the NIFTY at reduced size, and only a strong one', () => {
+    const live = { ...ctx, mode: 'LIVE' as const, paperLive: () => true };
+    const strong = { marketSide: 'SELL' as const, quality: 97, agreeing: ['X'], conflicting: [] as string[] };
+    const d = decide({ ...clean, ...strong }, target, PRODUCTION, live);
+    expect(d.blockers.join()).not.toMatch(/NIFTY is falling/);
+    expect(d.marketExempt).toBe(true);
+    // Not strong enough, a dissenting strategy, or the exemption off: the NIFTY rule blocks.
+    expect(decide({ ...clean, ...strong, quality: 90 }, target, PRODUCTION, live).blockers.join()).toMatch(/NIFTY is falling/);
+    expect(decide({ ...clean, ...strong, conflicting: ['Y'] }, target, PRODUCTION, live).blockers.join()).toMatch(/NIFTY is falling/);
+    expect(decide({ ...clean, ...strong }, target, { ...PRODUCTION, marketStrongExempt: false }, live).blockers.join()).toMatch(/NIFTY is falling/);
+    // With the market, nothing to exempt.
+    expect(decide({ ...clean, ...strong, marketSide: 'BUY' }, target, PRODUCTION, live).marketExempt).toBeUndefined();
+  });
+
+  it('PAPER can be told to respect the NIFTY and entry-location filters LIVE applies (paperRespectFilters)', () => {
+    const cfg = { ...PRODUCTION, paperAggressive: true, entryLocationFilter: true, paperRespectFilters: ['MARKET', 'ENTRY_LOCATION'] as AutoConfig['paperRespectFilters'] };
     const d = (s: Partial<Setup>, c: Partial<typeof cfg> = {}) => decide({ ...clean, ...s }, target, { ...cfg, ...c }, ctx);
     // Against a falling NIFTY: refused in PAPER as in LIVE.
     expect(d({ marketSide: 'SELL' }).blockers.join()).toMatch(/NIFTY is falling/);

@@ -264,15 +264,15 @@ export const AutoConfigSchema = z.object({
    */
   paperAggressive: z.boolean().default(true),
   /**
-   * Filters aggressive PAPER still applies — whenever LIVE applies them too.
-   * The trade study (20 Nov – 3 Dec 2026, 129 intraday trades on 1-minute
-   * paths) found the losses came from entries LIVE refuses: against the NIFTY
-   * since the open, or against the stock's own day. Those PAPER trades lost
-   * −15R and, since the LIVE ranking skips them (`rankLiveEligibleOnly`), added
-   * no evidence; the 35 LIVE-eligible ones made +0.39R a trade. Every other
-   * context filter stays tag-only. Empty: PAPER skips all of them again.
+   * Context filters aggressive PAPER applies anyway, whenever LIVE applies them
+   * too. Empty (the owner's choice, 3 Dec 2026): PAPER trades every setup and
+   * only tags the filters it fails, so it keeps entering whatever the NIFTY is
+   * doing. The trade study found entries against the NIFTY or against the
+   * stock's own day lost (−15R over 94 trades vs +0.39R a trade for the 35 LIVE
+   * would take); LIVE refuses them and the LIVE ranking ignores them, so
+   * listing `MARKET` / `ENTRY_LOCATION` here makes PAPER mirror LIVE.
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION'])).default(['MARKET', 'ENTRY_LOCATION']),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION'])).default([]),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(20),
   /** Virtual capital (₹) for PAPER sizing; PAPER also skips spend-per-trade and deployed ceilings. */
   paperCapital: z.number().min(10_000).max(10_000_000).default(200_000),
@@ -358,6 +358,16 @@ export const AutoConfigSchema = z.object({
    * would refuse. The filter study still sees every trade.
    */
   rankLiveEligibleOnly: z.boolean().default(true),
+  /**
+   * A strong setup — quality ≥ `liveStrongMinQuality`, at least
+   * `liveStrongMinAgreeing` other strategies agreeing and none against — may
+   * trade against the NIFTY direction (owner's choice, 3 Dec 2026). The trade
+   * study found entries against the NIFTY lost even when the stock was strong,
+   * so such entries trade at `marketExemptSize` of normal size. Every other
+   * LIVE rule (relative strength included) still applies.
+   */
+  marketStrongExempt: z.boolean().default(true),
+  marketExemptSize: z.number().min(0.1).max(1).default(0.5),
 });
 export type AutoConfig = z.infer<typeof AutoConfigSchema>;
 
@@ -418,7 +428,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMaxEntriesPerDay: 100,
   paperMaxOpenPositions: 20,
   paperAggressive: true,
-  paperRespectFilters: ['MARKET', 'ENTRY_LOCATION'],
+  paperRespectFilters: [],
   paperCapital: 200_000,
   liveTopStrategies: 8,
   liveMinPaperTrades: 30,
@@ -444,6 +454,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   minStopDailyAtr: 0.2,
   entryLocationFilter: true,
   rankLiveEligibleOnly: true,
+  marketStrongExempt: true,
+  marketExemptSize: 0.5,
 };
 
 export interface PaperRank {
@@ -834,6 +846,8 @@ export interface LiveSetup extends HybridSetup {
   blockers: string[];
   /** LIVE filters this setup fails that aggressive PAPER let through (`paperAggressive`). */
   paperSkipped?: PaperSkip[];
+  /** Strong enough to trade against the NIFTY direction, at `marketExemptSize` (see `marketStrongExempt`). */
+  marketExempt?: boolean;
 }
 
 /**
@@ -1156,7 +1170,7 @@ export function decide(
   target: Target,
   cfg: AutoConfig,
   ctx: DecisionContext,
-): { route: Route | null; blockers: string[]; paperSkipped?: PaperSkip[] } {
+): { route: Route | null; blockers: string[]; paperSkipped?: PaperSkip[]; marketExempt?: boolean } {
   const blockers: string[] = [];
   // PAPER builds the ranking's records, so it has its own, much wider caps.
   const paper = ctx.mode !== 'LIVE';
@@ -1188,7 +1202,14 @@ export function decide(
   context('VWAP_STRETCH', [stretchBlocker(setup.style, setup.side, setup.vwapStretchAtr, cfg, setup.primaryStrategyId)]);
   const chase = chaseBlocker(setup, cfg);
   if (chase) blockers.push(chase);
-  context('MARKET', marketBlockers(setup, target, { ...filterCfg, relativeStrength: false }));
+  // A strong setup may go against the NIFTY at reduced size (`marketStrongExempt`);
+  // aggressive PAPER only tags the filter anyway, so the exemption is for LIVE.
+  const marketHit = marketBlockers(setup, target, { ...filterCfg, relativeStrength: false });
+  const marketExempt = !study && cfg.marketStrongExempt && marketHit.length > 0 && setup.marketSide !== undefined
+    && setup.quality >= cfg.liveStrongMinQuality
+    && setup.agreeing.length >= cfg.liveStrongMinAgreeing
+    && setup.conflicting.length === 0;
+  if (!marketExempt) context('MARKET', marketHit);
   context('REL_STRENGTH', marketBlockers(setup, target, { ...filterCfg, marketFilter: false }));
   context('ENTRY_LOCATION', [entryLocationBlocker(setup, filterCfg)]);
 
@@ -1254,7 +1275,7 @@ export function decide(
     if (target.sector && inSector >= perSector) blockers.push(`${inSector} open in ${target.sector} (max ${perSector} per sector)`);
   }
 
-  return { route, blockers, ...(skipped.length > 0 ? { paperSkipped: skipped } : {}) };
+  return { route, blockers, ...(skipped.length > 0 ? { paperSkipped: skipped } : {}), ...(marketExempt ? { marketExempt } : {}) };
 }
 
 // Shared with the dashboard and scanner so every view prices a setup the same way.
@@ -1605,6 +1626,7 @@ export class LiveAnalyzer {
         setups.push({
           ...base, route: d.route, blockers: d.blockers, eligible: d.route !== null && d.blockers.length === 0,
           ...(d.paperSkipped ? { paperSkipped: d.paperSkipped } : {}),
+          ...(d.marketExempt ? { marketExempt: true } : {}),
         });
       }
       const a: LiveAnalysis = {

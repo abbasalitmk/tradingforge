@@ -41,6 +41,8 @@ interface AutoConfig {
   minStopPct: number;
   stopClusterGuard: boolean;
   marketFilter: boolean;
+  marketStrongExempt: boolean;
+  marketExemptSize: number;
   marketAboveOpen: boolean;
   marketFlatRsPct: number;
   marketAgainstRsPct: number;
@@ -244,7 +246,7 @@ type Draft = Pick<AutoConfig,
   | 'minQuality' | 'minRewardRisk' | 'minNetRewardRisk' | 'confirmSeconds' | 'maxEntriesPerDay' | 'strategies'
   | 'maxOpenPositions' | 'maxPerStrategy' | 'maxSameSide' | 'trailStop' | 'pauseLosingStrategies' | 'skipFailedStrategies'
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
-  | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
+  | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
   | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper'>;
@@ -261,7 +263,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   closedBarEntries: a.closedBarEntries, htfBias: a.htfBias, htfBiasStrict: a.htfBiasStrict,
   maxLeverage: a.maxLeverage, maxVwapStretchAtr: a.maxVwapStretchAtr, maxSetupAgeMin: a.maxSetupAgeMin,
   minStopPct: a.minStopPct, stopClusterGuard: a.stopClusterGuard,
-  marketFilter: a.marketFilter, marketAboveOpen: a.marketAboveOpen ?? true, marketFlatRsPct: a.marketFlatRsPct ?? 0, marketAgainstRsPct: a.marketAgainstRsPct ?? 0, relativeStrength: a.relativeStrength, targetR: a.targetR,
+  marketFilter: a.marketFilter, marketStrongExempt: a.marketStrongExempt ?? true, marketExemptSize: a.marketExemptSize ?? 0.5, marketAboveOpen: a.marketAboveOpen ?? true, marketFlatRsPct: a.marketFlatRsPct ?? 0, marketAgainstRsPct: a.marketAgainstRsPct ?? 0, relativeStrength: a.relativeStrength, targetR: a.targetR,
   maxTargetDailyAtr: a.maxTargetDailyAtr ?? 1.25,
   minRoomDailyAtr: a.minRoomDailyAtr ?? 0.5,
   maxEntryChaseAtr: a.maxEntryChaseAtr ?? 0.5,
@@ -456,6 +458,8 @@ export default function AutoPilot({
       minStopPct: draft.minStopPct,
       stopClusterGuard: draft.stopClusterGuard,
       marketFilter: draft.marketFilter,
+      marketStrongExempt: draft.marketStrongExempt,
+      marketExemptSize: draft.marketExemptSize,
       marketAboveOpen: draft.marketAboveOpen,
       marketFlatRsPct: draft.marketFlatRsPct,
       marketAgainstRsPct: draft.marketAgainstRsPct,
@@ -648,6 +652,7 @@ export default function AutoPilot({
                 ['liveMinPaperExpectancyR', 'LIVE: min paper avg (R)', 0, 2, 0.05, 'average paper result after charges needed for LIVE'],
                 ['rankPriorTrades', 'Ranking: 12-month study weight (trades)', 0, 500, 1, 'the study counts as this many trades in the ranking, so a few lucky paper trades cannot outrank a year of evidence; 0 = paper only'],
                 ['liveStrongMinQuality', 'LIVE strong setup: min quality', 0, 100, 1, 'a setup this good, with the agreement below and none against, trades LIVE even outside the top N'],
+                ['marketExemptSize', 'Strong entry vs NIFTY: size multiple', 0.1, 1, 0.05, 'size of a strong entry that trades against the NIFTY direction (1 = full size)'],
                 ['liveStrongMinAgreeing', 'LIVE strong setup: strategies agreeing', 0, 10, 1, 'other strategies that must agree for a strong setup (none may disagree)'],
                 ['offWindowMinQuality', 'LIVE off-window: min quality', 0, 100, 1, 'between the entry sessions (09:20–09:29, 11:30–13:29) only setups at least this good'],
                 ['offWindowMinAgreeing', 'LIVE off-window: strategies agreeing', 0, 10, 1, 'other strategies that must agree with the lead between the entry sessions (none may disagree)'],
@@ -698,6 +703,10 @@ export default function AutoPilot({
               <Chip on={draft.marketFilter} onClick={() => setDraft({ ...draft, marketFilter: !draft.marketFilter })}
                 title="Trend entries only with the NIFTY: buy when its 15-min EMA20 is above EMA50; short on the mirror">
                 With the NIFTY {draft.marketFilter ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.marketStrongExempt} onClick={() => setDraft({ ...draft, marketStrongExempt: !draft.marketStrongExempt })}
+                title={`A strong setup (quality ≥ ${draft.liveStrongMinQuality}, ${draft.liveStrongMinAgreeing}+ agreeing, none against) may trade against the NIFTY at ×${draft.marketExemptSize} size; every other LIVE rule still applies`}>
+                Strong entries vs NIFTY: {draft.marketStrongExempt ? `allowed ×${draft.marketExemptSize}` : 'blocked'}
               </Chip>
               <Chip on={draft.marketAboveOpen} onClick={() => setDraft({ ...draft, marketAboveOpen: !draft.marketAboveOpen })}
                 title="Also require the NIFTY above today's open for longs (below for shorts). On by default: over 20 months it did better in 3 of 4 periods, though it blocks more entries as 'no clear direction'">

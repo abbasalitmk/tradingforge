@@ -182,10 +182,9 @@ Under LIVE's rules (NIFTY with the trade, stop ≥ 0.2 ATR, entry location) and
 the R trail, the same 129 trades keep 35 at **+0.39R a trade (+13.7R)** —
 nearly every strategy positive, longs and shorts alike (+0.39R each). The
 −15R came from the 94 trades LIVE refuses, and those never count toward the
-LIVE ranking. So aggressive PAPER now also applies the NIFTY-direction and
-entry-location filters whenever LIVE does (`paperRespectFilters`, default
-`MARKET`, `ENTRY_LOCATION`); every other context filter stays tag-only, and
-every strategy still trades with PAPER's wide caps.
+LIVE ranking. `paperRespectFilters` lets PAPER apply those filters too; the
+owner keeps PAPER fully aggressive (empty list: PAPER enters whatever the NIFTY
+is doing and only tags the filters), while LIVE keeps them on.
 
 ## 5. Reproducing
 

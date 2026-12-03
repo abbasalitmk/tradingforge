@@ -1876,6 +1876,9 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     if (postAiChase) return log('REJECTED', `post-AI ${postAiChase}`);
   }
 
+  // A strong setup trading against the NIFTY direction goes at reduced size.
+  if (s.marketExempt) effectiveMultiplier *= engine.auto.marketExemptSize;
+
   const meta: EntryMeta = {
     strategyId: s.primaryStrategyId,
     strategyVersion: strategyVersionFor(s.primaryStrategyId),
@@ -1892,7 +1895,8 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     const session = entrySession(clock.now());
     if (session) tally.bySession[session]++;
     const shadowTag = isLiveOrder ? '' : engine.isLive() ? ' [SHADOW PAPER]' : '';
-    log('PLACED', `${ai.verdict} · size ×${effectiveMultiplier}${shadowTag}${r.detail ? ` · ${r.detail}` : ''}`);
+    const exemptTag = s.marketExempt ? ' · strong entry against NIFTY' : '';
+    log('PLACED', `${ai.verdict} · size ×${effectiveMultiplier}${exemptTag}${shadowTag}${r.detail ? ` · ${r.detail}` : ''}`);
   } else {
     log('REJECTED', r.reason);
   }
