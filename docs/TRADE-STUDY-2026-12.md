@@ -74,6 +74,26 @@ Best: HOLY_GRAIL_15M +4.0R (11), SMC_STRUCTURE +2.9R (5), INSIDE_BAR_15M +2.0R (
 Worst: FAILED_BREAKOUT_TRAP −4.1R (8), PDH_PDL_CPR_15M −2.9R (4), GMMA_TREND −2.7R (13), RS_VWAP_PULLBACK_15M −2.5R (4).
 HOLY_GRAIL_15M and INSIDE_BAR_15M are the two strategies validation marked REJECTED.
 
+### Why each strategy lost, and whether the new rules fix it
+
+Replayed with the new rules (R-trail exits, stop floor, entry location):
+
+| Strategy | Trades | As traded | New rules | Main loss cause |
+|---|---|---|---|---|
+| ORB_SUPERTREND | 23 | −0.09R | +0.30R (15) | against NIFTY, stops too tight, no follow-through |
+| VWAP_PULLBACK | 14 | +0.08R | +0.65R (9) | against NIFTY, stops too tight |
+| GMMA_TREND | 13 | −0.21R | −0.10R (10) | against NIFTY |
+| HOLY_GRAIL_15M | 10 | +0.22R | +0.26R (9) | — |
+| INSIDE_BAR_15M | 10 | +0.20R | +0.15R (10) | — |
+| FAILED_BREAKOUT_TRAP | 8 | −0.51R | −0.31R (7) | fades against NIFTY, no follow-through (counter-trend: exempt from the market and location filters) |
+| SUPERTREND_MOMENTUM | 6 | +0.11R | −0.22R (5) | — |
+| RS_VWAP_PULLBACK_15M | 4 | −0.62R | −0.66R (4) | no follow-through |
+| AFTERNOON_BOX_15M | 3 | −0.41R | −0.48R (2) | no follow-through |
+
+The system rules fix the two busiest strategies. The ones they don't fix have
+3–8 trades each — too few to rewrite a strategy on; the ranking keeps them out
+of LIVE instead.
+
 ### Time of day and holding time
 10:30–11:00 entries −7.6R (28), 14:00–14:30 −3.4R (7); 10:00–10:30 +5.6R (21).
 Holds of 45–120 minutes −8.4R (39). Noisy at this size; not acted on.
@@ -85,6 +105,7 @@ Holds of 45–120 minutes −8.4R (39). Noisy at this size; not acted on.
 | `exitMode` | `TRAIL_R` | Intraday cash, PAPER + LIVE | No fixed target: from +`trailStartR` (1R) the stop trails `trailGapR` (0.75R) behind the best price; the bracket target sits at `runnerTargetR` (4R) as a backstop. The planned target still gates R:R and costs. `TARGET` restores the old behaviour. |
 | `minStopDailyAtr` | 0.2 | Intraday cash, PAPER + LIVE | Refuses stops closer than 0.2× the stock's daily ATR. |
 | `entryLocationFilter` | on | Blocks in LIVE, tagged in PAPER | No trend long below the session VWAP or in the lower half of today's range (shorts mirrored). Counter-trend strategies exempt. |
+| `rankLiveEligibleOnly` | on | LIVE ranking | Ranks strategies for LIVE only on trades its enforced filters would have taken. |
 | Filter study | — | Aggressive PAPER | Every context filter (MARKET, REL_STRENGTH, HTF_BIAS, ENTRY_LOCATION) is tagged as if on, using the LIVE definition of "market direction" (vs today's open), so the dashboard's filter study measures the rules LIVE would apply. |
 
 Same 120 trades, same candles (in-sample, so optimistic):
@@ -102,7 +123,30 @@ the biggest remaining lever, but it cuts LIVE entries hard and the evidence is
 mostly one day. Quality and AI weights are unchanged. Swing needs positions
 left open long enough to produce data.
 
-## 4. Reproducing
+## 4. LIVE strategy ranking against the study
+
+The intraday ranking as the engine computes it today (saved settings: top 8,
+12-month study blended as 30 trades, `liveTopUnconditional: true`):
+
+- LIVE: HOLY_GRAIL_15M, INSIDE_BAR_15M, GAP_PULLBACK_15M, ORB_SUPERTREND_15M,
+  SMC_STRUCTURE_15M, PDH_PDL_CPR, SUPERTREND_MOMENTUM, SMC_STRUCTURE.
+- Out: every strategy the study found losing (FAILED_BREAKOUT_TRAP,
+  RS_VWAP_PULLBACK_15M, PDH_PDL_CPR_15M, GMMA_TREND, TECHNICAL_COMPOSITE, …).
+
+So the direction matches the study. Two gaps:
+
+1. **Thin evidence leads LIVE.** `liveTopUnconditional: true` lets strategies
+   with 2–3 trades (GAP_PULLBACK_15M, SMC_STRUCTURE_15M, ORB_SUPERTREND_15M,
+   PDH_PDL_CPR) take LIVE slots. With the qualification gate on (30 trades,
+   ≥ 0.1R, PF ≥ 1) no intraday strategy qualifies yet — the most-traded has 23.
+2. **The ranking counted trades LIVE would refuse.** Fixed: with
+   `rankLiveEligibleOnly` (default on) a PAPER trade tagged with a filter LIVE
+   enforces no longer counts toward the LIVE ranking.
+
+Older results were earned under the fixed-target exits; as trades close under
+the R trail the 50-trade window replaces them.
+
+## 5. Reproducing
 
 Scripts used are in the session scratchpad; the method: export `trade_log`,
 `positions`, `audit_log`; fetch `v3/historical-candle/{key}/minutes/1/{day}/{day}`

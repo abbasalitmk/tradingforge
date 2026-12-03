@@ -336,6 +336,13 @@ export const AutoConfigSchema = z.object({
    * PAPER trades them and tags `ENTRY_LOCATION` so the study keeps measuring.
    */
   entryLocationFilter: z.boolean().default(true),
+  /**
+   * Rank strategies for LIVE only on trades LIVE could have taken: a PAPER
+   * trade tagged with a filter LIVE enforces (see `liveEnforcedSkips`) is left
+   * out of the ranking, so a strategy cannot earn a LIVE slot on setups LIVE
+   * would refuse. The filter study still sees every trade.
+   */
+  rankLiveEligibleOnly: z.boolean().default(true),
 });
 export type AutoConfig = z.infer<typeof AutoConfigSchema>;
 
@@ -419,6 +426,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   runnerTargetR: 4,
   minStopDailyAtr: 0.2,
   entryLocationFilter: true,
+  rankLiveEligibleOnly: true,
 };
 
 export interface PaperRank {
@@ -632,6 +640,27 @@ export interface FilterStudyRow {
   readonly passedExpectancyR: number | null;
   /** HELPS: the trades it blocks did worse. HURTS: they did better. null until both sides have enough trades. */
   readonly verdict: 'HELPS' | 'HURTS' | null;
+}
+
+/** The PAPER-skip tags whose filter LIVE enforces under `cfg`: a trade carrying one LIVE would have refused. */
+export function liveEnforcedSkips(
+  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'>,
+): Set<PaperSkip> {
+  const on = new Set<PaperSkip>();
+  if (cfg.marketFilter) on.add('MARKET');
+  if (cfg.relativeStrength) on.add('REL_STRENGTH');
+  if (cfg.htfBias) on.add('HTF_BIAS');
+  if (cfg.maxVwapStretchAtr > 0) on.add('VWAP_STRETCH');
+  if (cfg.minPrice > 0 || (cfg.maxPrice > 0 && cfg.maxPrice < 500000)) on.add('PRICE_RANGE');
+  if (cfg.entryLocationFilter) on.add('ENTRY_LOCATION');
+  return on;
+}
+
+/** Whether a closed trade counts toward the LIVE ranking under `cfg` (see `rankLiveEligibleOnly`). */
+export function rankEligible(paperSkipped: readonly string[] | undefined, cfg: AutoConfig): boolean {
+  if (!cfg.rankLiveEligibleOnly || !paperSkipped?.length) return true;
+  const enforced = liveEnforcedSkips(cfg);
+  return !paperSkipped.some((f) => enforced.has(f as PaperSkip));
 }
 
 /** Trades each side of a filter needs before the study gives a verdict. */

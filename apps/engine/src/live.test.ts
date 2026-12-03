@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, paperLiveRanking, strategyRankScore, tradePriorityScore, learnedTargetR, filterStudy, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, paperLiveRanking, strategyRankScore, tradePriorityScore, learnedTargetR, filterStudy, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 
@@ -728,6 +728,17 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
     expect(dayRangePosition(bars, day, 106)).toBeCloseTo((106 - 99) / (110 - 99));
     expect(dayRangePosition(bars, '2026-12-03', 106)).toBeNull();
     expect(filterStudy([]).map((r) => r.filter)).toContain('ENTRY_LOCATION');
+  });
+
+  it('ranks strategies for LIVE only on trades LIVE\'s own filters would have taken', () => {
+    const cfg = { ...DEFAULT_AUTO, marketFilter: false, relativeStrength: true, htfBias: true, entryLocationFilter: true };
+    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['ENTRY_LOCATION', 'HTF_BIAS', 'REL_STRENGTH', 'VWAP_STRETCH']);
+    // MARKET is off in LIVE, so a trade tagged only MARKET still counts; one LIVE would have refused does not.
+    expect(rankEligible(['MARKET'], cfg)).toBe(true);
+    expect(rankEligible(['HTF_BIAS'], cfg)).toBe(false);
+    expect(rankEligible(['ENTRY_LOCATION', 'MARKET'], cfg)).toBe(false);
+    expect(rankEligible(undefined, cfg)).toBe(true);
+    expect(rankEligible(['HTF_BIAS'], { ...cfg, rankLiveEligibleOnly: false })).toBe(true);
   });
 
   it('defaults intraday exits to the R trail', () => {

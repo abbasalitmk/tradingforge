@@ -34,7 +34,7 @@ import { planRecovery, type UpstoxView } from './recovery.ts';
 import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
-  LiveAnalyzer, AutoConfigSchema, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
+  LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
   staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, tradePriorityScore, chaseBlocker,
   type AutoConfig, type ExcursionSample, type FilterStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
 } from './live.ts';
@@ -1708,12 +1708,13 @@ async function refreshStrategyRecords(): Promise<void> {
   const recent = await memory.recent(1000);
   const all = recent.filter((t) => t.strategyId && t.rMultiple !== null && !isOperatorExit(t.exitReason));
   recentTradeAnalyses = recent.slice(0, 25);
-  const recordsOf = (filter: { liveOnly?: boolean; style?: 'INTRADAY' | 'SWING'; segment?: 'EQ' | 'FO' }): Map<string, StrategyRecord> => {
+  const recordsOf = (filter: { liveOnly?: boolean; style?: 'INTRADAY' | 'SWING'; segment?: 'EQ' | 'FO'; rankFor?: AutoConfig }): Map<string, StrategyRecord> => {
     const by = new Map<string, TradeLogEntry[]>();
     for (const t of all) {
       if (filter.liveOnly !== undefined && (t.mode === 'LIVE') !== filter.liveOnly) continue;
       if (filter.style && t.style !== filter.style) continue;
       if (filter.segment && t.segment !== filter.segment) continue;
+      if (filter.rankFor && !rankEligible(t.paperSkipped, filter.rankFor)) continue;
       const list = by.get(t.strategyId!) ?? [];
       if (list.length < RECORD_WINDOW) list.push(t); // newest first
       by.set(t.strategyId!, list);
@@ -1722,10 +1723,11 @@ async function refreshStrategyRecords(): Promise<void> {
   };
   strategyRecordsLive = recordsOf({ liveOnly: true });
   strategyRecordsPaper = recordsOf({ liveOnly: false });
+  // The LIVE ranking counts only trades each engine's LIVE filters would have taken.
   rankingRecords = {
-    INTRADAY: recordsOf({ style: 'INTRADAY', segment: 'EQ' }),
-    SWING: recordsOf({ style: 'SWING', segment: 'EQ' }),
-    FNO: recordsOf({ segment: 'FO' }),
+    INTRADAY: recordsOf({ style: 'INTRADAY', segment: 'EQ', ...(equity ? { rankFor: equity.auto } : {}) }),
+    SWING: recordsOf({ style: 'SWING', segment: 'EQ', ...(equity ? { rankFor: equity.auto } : {}) }),
+    FNO: recordsOf({ segment: 'FO', ...(fno ? { rankFor: fno.auto } : {}) }),
   };
   const intradayTrades = all.filter((t) => t.style === 'INTRADAY' && t.segment !== 'FO');
   pooledTargetR = learnTarget(intradayTrades.slice(0, RECORD_WINDOW * 4), POOLED_TARGET_MIN_TRADES);
