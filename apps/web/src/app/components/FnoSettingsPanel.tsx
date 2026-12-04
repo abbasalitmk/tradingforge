@@ -59,6 +59,13 @@ export interface EngineLimits {
   maxSpendPerTrade: number;
   maxDeployed: number;
   dailyLossLimitPct: number;
+  /** Derive LIVE max spend / max deployed from the capital (5× risk, 25% of capital by default). */
+  autoFromCapital?: boolean;
+  autoSpendRiskMultiple?: number;
+  autoDeployedPct?: number;
+  /** What LIVE enforces right now (server-computed). */
+  effective?: { maxSpendPerTrade: number; maxDeployed: number; auto: boolean };
+  riskCapital?: number;
 }
 
 const PRESET_UNDERLYINGS = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'RELIANCE', 'HDFCBANK', 'ICICIBANK', 'SBIN', 'INFY', 'TCS'];
@@ -497,24 +504,50 @@ export default function FnoSettingsPanel({
               />
             </label>
           )}
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}>
-            Max Spend / Trade (₹)
-            <input
-              type="number" min={500} max={50_000_000} step={1000}
-              value={limitsDraft.maxSpendPerTrade}
-              onChange={(e) => setLimitsDraft((l) => ({ ...l, maxSpendPerTrade: Math.max(500, Number(e.target.value) || 500) }))}
-              style={inputStyle}
-            />
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}>
-            Max Deployed F&amp;O Capital (₹)
-            <input
-              type="number" min={1000} max={100_000_000} step={5000}
-              value={limitsDraft.maxDeployed}
-              onChange={(e) => setLimitsDraft((l) => ({ ...l, maxDeployed: Math.max(1000, Number(e.target.value) || 1000) }))}
-              style={inputStyle}
-            />
-          </label>
+          {limitsDraft.autoFromCapital ? (
+            <>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}
+                title="Max premium per trade = this × the risk per trade (risk % of capital). For bought options the most a trade can lose is the premium.">
+                Max Spend = × Risk / Trade
+                <input
+                  type="number" min={1} max={20} step={0.5}
+                  value={limitsDraft.autoSpendRiskMultiple ?? 5}
+                  onChange={(e) => setLimitsDraft((l) => ({ ...l, autoSpendRiskMultiple: Math.min(20, Math.max(1, Number(e.target.value) || 5)) }))}
+                  style={inputStyle}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}>
+                Max Deployed (% of capital)
+                <input
+                  type="number" min={1} max={100} step={1}
+                  value={limitsDraft.autoDeployedPct ?? 25}
+                  onChange={(e) => setLimitsDraft((l) => ({ ...l, autoDeployedPct: Math.min(100, Math.max(1, Number(e.target.value) || 25)) }))}
+                  style={inputStyle}
+                />
+              </label>
+            </>
+          ) : (
+            <>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}>
+                Max Spend / Trade (₹)
+                <input
+                  type="number" min={500} max={50_000_000} step={1000}
+                  value={limitsDraft.maxSpendPerTrade}
+                  onChange={(e) => setLimitsDraft((l) => ({ ...l, maxSpendPerTrade: Math.max(500, Number(e.target.value) || 500) }))}
+                  style={inputStyle}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}>
+                Max Deployed F&amp;O Capital (₹)
+                <input
+                  type="number" min={1000} max={100_000_000} step={5000}
+                  value={limitsDraft.maxDeployed}
+                  onChange={(e) => setLimitsDraft((l) => ({ ...l, maxDeployed: Math.max(1000, Number(e.target.value) || 1000) }))}
+                  style={inputStyle}
+                />
+              </label>
+            </>
+          )}
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--muted)', fontWeight: 600 }}>
             F&amp;O Daily Loss Breaker (%)
             <input
@@ -524,6 +557,17 @@ export default function FnoSettingsPanel({
               style={inputStyle}
             />
           </label>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <Chip on={Boolean(limitsDraft.autoFromCapital)} onClick={() => setLimitsDraft((l) => ({ ...l, autoFromCapital: !l.autoFromCapital }))}>
+            Limits {limitsDraft.autoFromCapital ? 'auto from capital' : 'fixed ₹'}
+          </Chip>
+          {limits.effective && (
+            <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+              LIVE now: max spend ₹{limits.effective.maxSpendPerTrade.toLocaleString('en-IN')} · max deployed ₹{limits.effective.maxDeployed.toLocaleString('en-IN')}
+              {limits.effective.auto && limits.riskCapital ? ` (from capital ₹${limits.riskCapital.toLocaleString('en-IN')})` : ''}
+            </span>
+          )}
         </div>
         <Note>
           NSE_FO freeze-quantity slicing (`slice: true`) is active automatically on exits, and F&amp;O LIVE kills flatten only NSE_FO without touching Equity positions.

@@ -892,7 +892,7 @@ async function sizeFno(
 
   const deployed = engine.trader.deployed(broker);
   const cap = engine.capitalPaise(account.capitalPaise, broker);
-  const limits = engine.limitsNow(broker);
+  const limits = engine.limitsNow(broker, cap);
   const baseInput = {
     mode: engine.sizing.mode,
     entry: plan.entry,
@@ -902,7 +902,7 @@ async function sizeFno(
     budget: rupeesToPaise(engine.sizing.budget),
     riskPct: engine.sizing.riskPct,
     capital: cap,
-    availableMargin: broker === 'PAPER' ? UNBOUNDED_PAISE : Math.max(0, rupeesToPaise(engine.limits.maxDeployed) - deployed) as Paise,
+    availableMargin: broker === 'PAPER' ? UNBOUNDED_PAISE : Math.max(0, limits.maxDeployedCapitalPaise - deployed) as Paise,
     lotSize: c.lotSize,
     avgDailyVolume: volume > 0 ? volume : Number.MAX_SAFE_INTEGER,
     deployedCapital: deployed,
@@ -2806,6 +2806,8 @@ function engineStateView(eng: EngineUnit): Record<string, unknown> {
     limits: {
       ...eng.limits,
       riskCapital: paiseToRupees(capPaise),
+      // What LIVE enforces now: the fixed values, or the ones derived from the capital (autoFromCapital).
+      effective: eng.effectiveLimits(eng.capitalPaise(account.capitalPaise, 'UPSTOX')),
     },
     account: {
       riskCapital: paiseToRupees(capPaise),
@@ -2814,7 +2816,7 @@ function engineStateView(eng: EngineUnit): Record<string, unknown> {
       marginUtilisationPct: eng.marginUtilisationPct(inputs),
       maxExposure: paiseToRupees((eng.trader.activeBroker === 'PAPER'
         ? capPaise * eng.auto.maxLeverage
-        : Math.min(rupeesToPaise(eng.limits.maxDeployed), capPaise * eng.auto.maxLeverage)) as Paise),
+        : Math.min(rupeesToPaise(eng.effectiveLimits(capPaise).maxDeployed), capPaise * eng.auto.maxLeverage)) as Paise),
       deployed: paiseToRupees(eng.trader.deployed()),
     },
     pnl: eng.summaryPnl(ltpOf),
@@ -2880,6 +2882,8 @@ function engineAnalysisView(eng: EngineUnit): Record<string, unknown> {
     auto: eng.auto,
     sizing: eng.sizing,
     limits: eng.limits,
+    // What LIVE actually enforces now (auto limits follow the capital).
+    effectiveLimits: eng.effectiveLimits(eng.capitalPaise(account.capitalPaise, 'UPSTOX')),
     entriesToday: eng.entryTally().count,
     entriesBySession: eng.entryTally().bySession,
     account: {
@@ -2889,7 +2893,7 @@ function engineAnalysisView(eng: EngineUnit): Record<string, unknown> {
       marginUtilisationPct: eng.marginUtilisationPct(inputs),
       maxExposure: paiseToRupees((eng.trader.activeBroker === 'PAPER'
         ? capPaise * eng.auto.maxLeverage
-        : Math.min(rupeesToPaise(eng.limits.maxDeployed), capPaise * eng.auto.maxLeverage)) as Paise),
+        : Math.min(rupeesToPaise(eng.effectiveLimits(capPaise).maxDeployed), capPaise * eng.auto.maxLeverage)) as Paise),
       deployed: paiseToRupees(eng.trader.deployed()),
     },
     focus: eng.id === 'equity' && shared.focus ? {

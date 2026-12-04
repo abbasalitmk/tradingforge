@@ -245,6 +245,17 @@ describe('Two-Engine Concurrency & Isolation (Equity + F&O)', () => {
       onPositionClosed: () => undefined,
     });
 
+    // F&O limits that follow the capital: spend = 5 × the risk per trade, deployed = 25% of capital.
+    fno.sizing = { ...fno.sizing, riskPct: 1 };
+    fno.limits = { ...fno.limits, autoFromCapital: true, autoSpendRiskMultiple: 5, autoDeployedPct: 25 };
+    expect(fno.effectiveLimits(rupeesToPaise(200_000))).toEqual({ maxSpendPerTrade: 10_000, maxDeployed: 50_000, auto: true });
+    expect(fno.effectiveLimits(rupeesToPaise(400_000))).toMatchObject({ maxSpendPerTrade: 20_000, maxDeployed: 100_000 });
+    expect(fno.limitsNow('UPSTOX', rupeesToPaise(400_000)).maxSpendPerTradePaise).toBe(rupeesToPaise(20_000));
+    // Without a known capital, or switched off, the fixed rupee limits apply.
+    expect(fno.effectiveLimits(null).auto).toBe(false);
+    fno.limits = { ...fno.limits, autoFromCapital: false };
+    expect(fno.effectiveLimits(rupeesToPaise(400_000)).maxSpendPerTrade).toBe(fno.limits.maxSpendPerTrade);
+
     const healthyInputs = (divergence: boolean): SharedRiskInputs => ({
       ltpOf: () => 100,
       lastTickMs: clock.ms(),
@@ -261,7 +272,7 @@ describe('Two-Engine Concurrency & Isolation (Equity + F&O)', () => {
 
     // Edit F&O settings independently & round-trip persistence
     fno.fnoConfig = { ...fno.fnoConfig, symbols: ['NIFTY', 'FINNIFTY'], instrument: 'FUTURES', maxLots: 5, timeStopMin: 45 };
-    fno.limits = { maxSpendPerTrade: 25_000, maxDeployed: 120_000, dailyLossLimitPct: 3 };
+    fno.limits = { maxSpendPerTrade: 25_000, maxDeployed: 120_000, dailyLossLimitPct: 3, autoFromCapital: false, autoSpendRiskMultiple: 5, autoDeployedPct: 25 };
     const persisted = fno.toPersisted();
 
     const fnoReloaded = new EngineUnit({

@@ -91,6 +91,17 @@ export const EngineLimitsSchema = z.object({
   maxSpendPerTrade: z.number().min(500).max(50_000_000),
   maxDeployed: z.number().min(1_000).max(100_000_000),
   dailyLossLimitPct: z.number().min(0.25).max(20),
+  /**
+   * Derive the LIVE spend and deployed limits from the capital instead of the
+   * fixed rupee values: max spend per trade = `autoSpendRiskMultiple` × the
+   * risk per trade (`sizing.riskPct` of capital) — for long options the most
+   * a trade can lose is the premium, so this caps the worst case at a fixed
+   * multiple of the planned risk — and max deployed = `autoDeployedPct` % of
+   * capital. They follow the Upstox funds as the account grows or shrinks.
+   */
+  autoFromCapital: z.boolean().default(false),
+  autoSpendRiskMultiple: z.number().min(1).max(20).default(5),
+  autoDeployedPct: z.number().min(1).max(100).default(25),
 });
 export type EngineLimitsConfig = z.infer<typeof EngineLimitsSchema>;
 
@@ -241,11 +252,11 @@ export class EngineUnit {
       riskPct: Math.min(deps.cfg.TF_RISK_PCT, MAX_RISK_PCT),
     };
 
-    this.limits = {
+    this.limits = EngineLimitsSchema.parse({
       maxSpendPerTrade: deps.cfg.TF_MAX_SPEND_PER_TRADE,
       maxDeployed: deps.cfg.TF_MAX_DEPLOYED_CAPITAL,
       dailyLossLimitPct: deps.cfg.TF_DAILY_LOSS_LIMIT_PCT,
-    };
+    });
 
     this.fnoConfig = {
       deskEnabled: true,
@@ -382,11 +393,26 @@ export class EngineUnit {
     return Math.max(0, Math.min(ceiling, this.capitalPaise(accountCapitalPaise, 'UPSTOX') * mult - deployed)) as Paise;
   }
 
-  limitsNow(broker: BrokerId = this.trader.activeBroker): Limits {
+  /** LIVE spend / deployed limits in rupees: fixed, or derived from `capitalPaise` (see `autoFromCapital`). */
+  effectiveLimits(capitalPaise: Paise | null): { maxSpendPerTrade: number; maxDeployed: number; auto: boolean } {
+    if (!this.limits.autoFromCapital || capitalPaise === null || !(capitalPaise > 0)) {
+      return { maxSpendPerTrade: this.limits.maxSpendPerTrade, maxDeployed: this.limits.maxDeployed, auto: false };
+    }
+    const capital = paiseToRupees(capitalPaise);
+    const riskRs = (capital * this.sizing.riskPct) / 100;
+    return {
+      maxSpendPerTrade: Math.max(500, Math.round(riskRs * this.limits.autoSpendRiskMultiple)),
+      maxDeployed: Math.max(1_000, Math.round((capital * this.limits.autoDeployedPct) / 100)),
+      auto: true,
+    };
+  }
+
+  limitsNow(broker: BrokerId = this.trader.activeBroker, capitalPaise: Paise | null = null): Limits {
+    const eff = this.effectiveLimits(capitalPaise);
     const base: Limits = {
       ...DEFAULT_LIMITS,
-      maxSpendPerTradePaise: rupeesToPaise(this.limits.maxSpendPerTrade),
-      maxDeployedCapitalPaise: rupeesToPaise(this.limits.maxDeployed),
+      maxSpendPerTradePaise: rupeesToPaise(eff.maxSpendPerTrade),
+      maxDeployedCapitalPaise: rupeesToPaise(eff.maxDeployed),
       dailyLossPct: this.limits.dailyLossLimitPct,
     };
     if (broker !== 'PAPER') {
