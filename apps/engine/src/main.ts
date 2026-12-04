@@ -1757,7 +1757,28 @@ async function refreshStrategyRecords(): Promise<void> {
  * uses the 12-month study prior; swing and F&O rank on live + paper performance alone.
  */
 function rankingFor(engine: EngineUnit, style: RankCategory) {
-  return paperLiveRanking(rankingRecords[style], style === 'INTRADAY' ? engine.auto : { ...engine.auto, priorOf: () => 0 });
+  // Every strategy the category can trade appears, untested ones with 0 trades,
+  // so a ranking never shows only the few strategies that happen to have traded.
+  const records = new Map(rankingRecords[style]);
+  for (const id of rankableStrategies(engine, style)) if (!records.has(id)) records.set(id, { trades: 0, expectancyR: 0 });
+  return paperLiveRanking(records, style === 'INTRADAY' ? engine.auto : { ...engine.auto, priorOf: () => 0 });
+}
+
+/**
+ * The strategies a ranking category can trade: swing strategies for SWING;
+ * intraday strategies for INTRADAY (cash — the option-chain strategies need
+ * an F&O underlying) and for FNO (all of them, run on the underlying and
+ * traded as options). Vote-only strategies never lead a trade, so they are
+ * not ranked. An engine's strategy whitelist, when set, narrows the list.
+ */
+function rankableStrategies(engine: EngineUnit, style: RankCategory): string[] {
+  const optionChainOnly = (id: string): boolean => id.endsWith('_FNO') || id === 'OI_WALL_REVERSAL';
+  const ids = STRATEGY_CATALOG
+    .filter((d) => (style === 'SWING' ? d.style === 'SWING' : d.style === 'INTRADAY'))
+    .filter((d) => style === 'FNO' || !optionChainOnly(d.id))
+    .filter((d) => !d.voteOnly)
+    .map((d) => d.id);
+  return engine.auto.strategies.length > 0 ? ids.filter((id) => engine.auto.strategies.includes(id)) : ids;
 }
 
 /** Everything `decide()` needs to know about one EngineUnit + Broker right now. */
