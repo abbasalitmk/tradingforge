@@ -127,12 +127,14 @@ describe('production stock-picking filters', () => {
 
   it('LIVE lets a strong setup trade against the NIFTY at reduced size, and only a strong one', () => {
     const live = { ...ctx, mode: 'LIVE' as const, paperLive: () => true };
-    const strong = { marketSide: 'SELL' as const, quality: 97, agreeing: ['X'], conflicting: [] as string[] };
+    const strong = { marketSide: 'SELL' as const, quality: 97, agreeing: [] as string[], conflicting: [] as string[] };
     const d = decide({ ...clean, ...strong }, target, PRODUCTION, live);
     expect(d.blockers.join()).not.toMatch(/NIFTY is falling/);
     expect(d.marketExempt).toBe(true);
     // Not strong enough, a dissenting strategy, or the exemption off: the NIFTY rule blocks.
-    expect(decide({ ...clean, ...strong, quality: 90 }, target, PRODUCTION, live).blockers.join()).toMatch(/NIFTY is falling/);
+    expect(decide({ ...clean, ...strong, quality: 89 }, target, PRODUCTION, live).blockers.join()).toMatch(/NIFTY is falling/);
+    expect(decide({ ...clean, ...strong, quality: 90 }, target, PRODUCTION, live).marketExempt).toBe(true); // no agreement needed
+    expect(decide({ ...clean, ...strong }, target, { ...PRODUCTION, marketExemptMinAgreeing: 1 }, live).blockers.join()).toMatch(/NIFTY is falling/);
     expect(decide({ ...clean, ...strong, conflicting: ['Y'] }, target, PRODUCTION, live).blockers.join()).toMatch(/NIFTY is falling/);
     expect(decide({ ...clean, ...strong }, target, { ...PRODUCTION, marketStrongExempt: false }, live).blockers.join()).toMatch(/NIFTY is falling/);
     // With the market, nothing to exempt.

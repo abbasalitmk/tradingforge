@@ -362,15 +362,17 @@ export const AutoConfigSchema = z.object({
    */
   rankLiveEligibleOnly: z.boolean().default(true),
   /**
-   * A strong setup — quality ≥ `liveStrongMinQuality`, at least
-   * `liveStrongMinAgreeing` other strategies agreeing and none against — may
-   * trade against the NIFTY direction (owner's choice, 3 Dec 2026). The trade
-   * study found entries against the NIFTY lost even when the stock was strong,
-   * so such entries trade at `marketExemptSize` of normal size. Every other
-   * LIVE rule (relative strength included) still applies.
+   * A strong setup — quality ≥ `marketExemptMinQuality`, at least
+   * `marketExemptMinAgreeing` other strategies agreeing and none against — is
+   * never blocked by the NIFTY direction alone (owner's choice, 3–4 Dec 2026).
+   * The trade study found entries against the NIFTY lost even when the stock
+   * was strong, so such entries trade at `marketExemptSize` of normal size.
+   * Every other LIVE rule (relative strength included) still applies.
    */
   marketStrongExempt: z.boolean().default(true),
   marketExemptSize: z.number().min(0.1).max(1).default(0.5),
+  marketExemptMinQuality: z.number().int().min(0).max(100).default(90),
+  marketExemptMinAgreeing: z.number().int().min(0).max(10).default(0),
   /**
    * Swing (CNC) chandelier exit: the stop trails this many daily ATRs below
    * the best price since entry (3 = the standard chandelier). Swing positions
@@ -473,6 +475,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   rankLiveEligibleOnly: true,
   marketStrongExempt: true,
   marketExemptSize: 0.5,
+  marketExemptMinQuality: 90,
+  marketExemptMinAgreeing: 0,
   swingTrailAtr: 3,
   swingConfirmation: true,
 };
@@ -1264,8 +1268,8 @@ export function decide(
   // aggressive PAPER only tags the filter anyway, so the exemption is for LIVE.
   const marketHit = marketBlockers(setup, target, { ...filterCfg, relativeStrength: false });
   const marketExempt = !study && cfg.marketStrongExempt && marketHit.length > 0 && setup.marketSide !== undefined
-    && setup.quality >= cfg.liveStrongMinQuality
-    && setup.agreeing.length >= cfg.liveStrongMinAgreeing
+    && setup.quality >= cfg.marketExemptMinQuality
+    && setup.agreeing.length >= cfg.marketExemptMinAgreeing
     && setup.conflicting.length === 0;
   if (!marketExempt) context('MARKET', marketHit);
   context('REL_STRENGTH', marketBlockers(setup, target, { ...filterCfg, marketFilter: false }));
