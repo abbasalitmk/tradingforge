@@ -746,6 +746,9 @@ export function liveEnforcedSkips(
   if (cfg.maxVwapStretchAtr > 0) on.add('VWAP_STRETCH');
   if (cfg.minPrice > 0 || (cfg.maxPrice > 0 && cfg.maxPrice < 500000)) on.add('PRICE_RANGE');
   if (cfg.entryLocationFilter) on.add('ENTRY_LOCATION');
+  // The option planner always enforces these in LIVE.
+  on.add('OPTION_BIAS');
+  on.add('OPTION_COST');
   return on;
 }
 
@@ -877,7 +880,9 @@ export interface LiveSetup extends HybridSetup {
  * Market-context filters aggressive PAPER skips. Each paper trade records the
  * ones it failed, so its results show whether the filter earns its keep.
  */
-export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION';
+export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION'
+  /** F&O option-planner vetoes aggressive PAPER records instead of obeying: chain bias against, IV/theta ceilings. */
+  | 'OPTION_BIAS' | 'OPTION_COST';
 
 export interface LiveAnalysis {
   readonly instrumentKey: string;
@@ -1252,7 +1257,7 @@ export function decide(
   const context = (code: PaperSkip, reasons: ReadonlyArray<string | null>): void => {
     const hit = reasons.filter((r): r is string => r !== null);
     if (hit.length === 0) return;
-    const respected = liveEnforced !== null && liveEnforced.has(code) && cfg.paperRespectFilters.includes(code);
+    const respected = liveEnforced !== null && liveEnforced.has(code) && (cfg.paperRespectFilters as readonly string[]).includes(code);
     if (study && !respected) skipped.push(code);
     else blockers.push(...hit);
   };

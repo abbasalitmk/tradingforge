@@ -934,13 +934,22 @@ async function enterFno(
   if (isLiveOrder && !engine.fnoConfig.deskEnabled) return { ok: false, reason: 'F&O desk disabled' };
   if (engine.trader.live(broker).some((p) => p.underlyingSymbol === symbol)) return { ok: false, reason: `already positioned in ${symbol}` };
 
-  const planned = await fnoDesk.plan(symbol, signal);
+  // Aggressive PAPER records the planner's judgement vetoes (chain bias, IV, theta) and trades anyway;
+  // LIVE obeys them. Such paper trades are tagged so the LIVE ranking leaves them out.
+  const recordOnly = !isLiveOrder && engine.auto.paperAggressive;
+  const planned = await fnoDesk.plan(symbol, signal, { recordOnly });
   if (!planned.ok) {
     const reason = planned.reasons.join('; ');
     fnoDesk.record(fnoDesk.view(symbol, signal, null, 'REJECTED', reason));
     return { ok: false, reason };
   }
   let { plan } = planned;
+  const vetoes = planned.plan.flags;
+  const paperSkipped = [
+    ...(meta.paperSkipped ?? []),
+    ...(vetoes.includes('CHAIN_BIAS_VETO') ? ['OPTION_BIAS'] : []),
+    ...(vetoes.includes('IV_ABOVE_CEILING') || vetoes.includes('THETA_ABOVE_CEILING') ? ['OPTION_COST'] : []),
+  ];
   // Enforce option plan's own post-flag confidence floor in LIVE mode (so WALL_BEFORE_TARGET / CHAIN_BIAS penalties matter).
   if (isLiveOrder && plan.confidence < Math.min(engine.auto.minQuality, 60)) {
     const reason = `option plan confidence ${plan.confidence} too low after flags (${plan.flags.join(', ') || 'none'})`;
@@ -1072,7 +1081,7 @@ async function enterFno(
     strategyId: meta.strategyId,
     ...(meta.strategyVersion ? { strategyVersion: meta.strategyVersion } : {}),
     quality: meta.quality,
-    ...(meta.paperSkipped?.length ? { paperSkipped: meta.paperSkipped } : {}),
+    ...(paperSkipped.length ? { paperSkipped } : {}),
     ...(meta.aiMeta ? { aiMeta: meta.aiMeta } : {}),
   }, { broker });
   if (!r.ok) return fail(r.reason);

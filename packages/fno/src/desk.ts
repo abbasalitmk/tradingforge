@@ -318,7 +318,8 @@ export class FnoDesk {
   }
 
   /** Build a plan from a signal on the underlying. Chains older than 10s are refetched. */
-  async plan(symbol: string, signal: Signal): Promise<DeskPlan> {
+  /** `recordOnly`: see `planOption` — aggressive PAPER records the judgement vetoes instead of obeying them. */
+  async plan(symbol: string, signal: Signal, opts: { readonly recordOnly?: boolean } = {}): Promise<DeskPlan> {
     const s = await this.refresh(symbol, 10_000);
     if (!s) return { ok: false, reasons: [`${symbol} is not on the F&O desk`] };
     if (s.error) return { ok: false, reasons: [s.error] };
@@ -335,7 +336,7 @@ export class FnoDesk {
     if (!s.chain || !s.analytics || !s.expiry) return { ok: false, reasons: ['no option chain yet'] };
     const u = this.universe!;
     const expiry = s.expiry;
-    const r = planOption(signal, s.chain, s.analytics, (strike, type) => u.option(symbol, expiry, strike, type), this.settings.plan);
+    const r = planOption(signal, s.chain, s.analytics, (strike, type) => u.option(symbol, expiry, strike, type), this.settings.plan, opts);
     if (!r.ok) return r;
     const row = s.chain.rows.find((x) => x.strike === r.plan.contract.strike);
     const leg = r.plan.contract.instrumentType === 'CE' ? row?.call : row?.put;

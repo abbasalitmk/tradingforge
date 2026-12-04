@@ -123,14 +123,25 @@ export function planOption(
   analytics: ChainAnalytics,
   resolve: (strike: number, type: 'CE' | 'PE') => DerivativeContract | null,
   p: OptionPlanParams = DEFAULT_OPTION_PLAN,
+  /**
+   * `recordOnly` (aggressive PAPER): the judgement vetoes — chain bias
+   * against the view, IV and theta ceilings — become flags instead of
+   * rejections (`CHAIN_BIAS_VETO`, `IV_ABOVE_CEILING`, `THETA_ABOVE_CEILING`),
+   * so paper still trades and records them. Liquidity, spread, contract and
+   * reward:risk stay hard rejections.
+   */
+  opts: { readonly recordOnly?: boolean } = {},
 ): PlanResult {
   const long = signal.side === 'BUY';
   const type = long ? 'CE' : 'PE';
+  const vetoFlags: string[] = [];
 
   // Vet against chain positioning before doing any work.
   const against = long ? -analytics.biasScore : analytics.biasScore;
   if (against >= p.vetoBiasScore) {
-    return { ok: false, reasons: [`option chain strongly ${analytics.bias} (${analytics.biasScore}) against a ${long ? 'bullish' : 'bearish'} signal`] };
+    const why = `option chain strongly ${analytics.bias} (${analytics.biasScore}) against a ${long ? 'bullish' : 'bearish'} signal`;
+    if (!opts.recordOnly) return { ok: false, reasons: [why] };
+    vetoFlags.push('CHAIN_BIAS_VETO');
   }
 
   const picked = pickStrike(chain, type, p.strike);
@@ -142,16 +153,18 @@ export function planOption(
   const tick = contract.tickSize;
 
   const reasons: string[] = [];
-  const flags: string[] = [];
+  const flags: string[] = [...vetoFlags];
 
   if (quote.iv !== null && quote.iv > p.maxIv) {
-    return { ok: false, reasons: [`IV ${quote.iv.toFixed(1)}% above ${p.maxIv}% ceiling`] };
+    if (!opts.recordOnly) return { ok: false, reasons: [`IV ${quote.iv.toFixed(1)}% above ${p.maxIv}% ceiling`] };
+    flags.push('IV_ABOVE_CEILING');
   }
 
   const premium = ceilTick(quote.ask ?? quote.ltp!, tick);
   const thetaPct = quote.theta !== null ? (Math.abs(quote.theta) / premium) * 100 : null;
   if (thetaPct !== null && thetaPct > p.maxThetaPctPerDay) {
-    return { ok: false, reasons: [`theta ${thetaPct.toFixed(1)}%/day of premium above ${p.maxThetaPctPerDay}%`] };
+    if (!opts.recordOnly) return { ok: false, reasons: [`theta ${thetaPct.toFixed(1)}%/day of premium above ${p.maxThetaPctPerDay}%`] };
+    flags.push('THETA_ABOVE_CEILING');
   }
 
   const entryU = paiseToRupees(signal.entry);

@@ -733,7 +733,9 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
 
   it('ranks strategies for LIVE only on trades LIVE\'s own filters would have taken', () => {
     const cfg = { ...DEFAULT_AUTO, marketFilter: false, relativeStrength: true, htfBias: true, entryLocationFilter: true };
-    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['ENTRY_LOCATION', 'HTF_BIAS', 'REL_STRENGTH', 'VWAP_STRETCH']);
+    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['ENTRY_LOCATION', 'HTF_BIAS', 'OPTION_BIAS', 'OPTION_COST', 'REL_STRENGTH', 'VWAP_STRETCH']);
+    // An F&O paper trade that overrode the option planner's veto never ranks a strategy for LIVE.
+    expect(rankEligible(['OPTION_BIAS'], cfg)).toBe(false);
     // MARKET is off in LIVE, so a trade tagged only MARKET still counts; one LIVE would have refused does not.
     expect(rankEligible(['MARKET'], cfg)).toBe(true);
     expect(rankEligible(['HTF_BIAS'], cfg)).toBe(false);

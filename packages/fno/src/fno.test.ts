@@ -238,6 +238,22 @@ describe('option trade plan', () => {
     expect(r.ok).toBe(false);
   });
 
+  it('aggressive PAPER (recordOnly) records the judgement vetoes and still plans; hard limits still reject', () => {
+    const rec = { recordOnly: true };
+    const bearish = { ...a, biasScore: -70, bias: 'BEARISH' as const };
+    const vetoed = planOption(signal('BUY'), c, bearish, resolver(c), DEFAULT_OPTION_PLAN, rec);
+    expect(vetoed.ok && vetoed.plan.flags).toContain('CHAIN_BIAS_VETO');
+    // High IV with enough reward on the underlying that the premium R:R still clears 1.5.
+    const hot = chain({ iv: 90 });
+    const iv = planOption(signal('BUY', 25010, 40, 4), hot, analyzeChain(hot), resolver(hot), DEFAULT_OPTION_PLAN, rec);
+    expect(iv.ok && iv.plan.flags).toContain('IV_ABOVE_CEILING');
+    const decaying = chain({ theta: -60 });
+    const theta = planOption(signal('BUY'), decaying, analyzeChain(decaying), resolver(decaying), DEFAULT_OPTION_PLAN, rec);
+    expect(theta.ok && theta.plan.flags).toContain('THETA_ABOVE_CEILING');
+    // Reward:risk is a hard limit even in PAPER.
+    expect(planOption(signal('BUY', 25010, 40, 0.5), c, a, resolver(c), DEFAULT_OPTION_PLAN, rec).ok).toBe(false);
+  });
+
   it('flags a call wall sitting between spot and the target', () => {
     const r = planOption(signal('BUY'), c, { ...a, callWall: 25050 }, resolver(c));
     expect(r.ok && r.plan.flags.some((f) => f.startsWith('CALL_WALL'))).toBe(true);
