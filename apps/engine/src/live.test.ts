@@ -549,16 +549,20 @@ describe('session discipline', () => {
     expect(g.votes[0]!.signal!.stopLoss).toBe(Math.round(g.stopLoss * 100));
   });
 
-  it('takes trend entries only with the NIFTY and in stocks leading it', () => {
-    expect(decide(setup({ marketSide: 'SELL' }), equity, on, paper).blockers.join()).toContain('NIFTY is falling — no longs');
-    expect(decide(setup({ marketSide: null }), equity, on, paper).blockers.join()).toContain('no clear direction');
-    expect(decide(setup({ relStrengthPct: -0.4 }), equity, on, paper).blockers.join()).toContain('-0.40% vs NIFTY — weaker than the market');
-    // Without market data at all, nothing trades blind.
+  it('defaults marketFilter off so strong stocks are not blocked by NIFTY direction, and enforces it when enabled', () => {
+    expect(DEFAULT_AUTO.marketFilter).toBe(false);
+    // Default (marketFilter off): a strong stock moving up is allowed even while NIFTY is falling.
+    expect(decide(setup({ marketSide: 'SELL', relStrengthPct: 1 }), equity, on, paper).blockers).toEqual([]);
+    const withMarket = { ...on, marketFilter: true };
+    expect(decide(setup({ marketSide: 'SELL' }), equity, withMarket, paper).blockers.join()).toContain('NIFTY is falling — no longs');
+    expect(decide(setup({ marketSide: null }), equity, withMarket, paper).blockers.join()).toContain('no clear direction');
+    expect(decide(setup({ relStrengthPct: -0.4 }), equity, withMarket, paper).blockers.join()).toContain('-0.40% vs NIFTY — weaker than the market');
+    // Without market data at all, nothing trades blind when marketFilter is enabled.
     const { marketSide: _m, ...blind } = setup();
-    expect(decide(blind, equity, on, paper).blockers.join()).toContain('NIFTY data unavailable');
+    expect(decide(blind, equity, withMarket, paper).blockers.join()).toContain('NIFTY data unavailable');
     // Fades are exempt; an index has no relative strength; both can be switched off.
-    expect(decide(setup({ marketSide: 'SELL', relStrengthPct: -1, primaryStrategyId: 'BB_RSI_REVERSION' }), equity, on, paper).blockers).toEqual([]);
-    expect(decide(setup({ relStrengthPct: null }), index, { ...on, segments: { ...on.segments, fno: true } }, paper).blockers).toEqual([]);
+    expect(decide(setup({ marketSide: 'SELL', relStrengthPct: -1, primaryStrategyId: 'BB_RSI_REVERSION' }), equity, withMarket, paper).blockers).toEqual([]);
+    expect(decide(setup({ relStrengthPct: null }), index, { ...withMarket, segments: { ...on.segments, fno: true } }, paper).blockers).toEqual([]);
     expect(decide(setup({ marketSide: 'SELL', relStrengthPct: -1 }), equity, { ...on, marketFilter: false, relativeStrength: false }, paper).blockers).toEqual([]);
   });
 
@@ -854,8 +858,8 @@ describe('swing entry confirmation (professional swing practice)', () => {
 });
 
 describe('market-aware counter-trend fades', () => {
-  it('FAILED_BREAKOUT_TRAP no longer fades against the NIFTY; other fades stay exempt', () => {
-    const cfg = { ...on, tradeSide: 'BOTH' as const };
+  it('FAILED_BREAKOUT_TRAP no longer fades against the NIFTY when marketFilter is on; other fades stay exempt', () => {
+    const cfg = { ...on, marketFilter: true, tradeSide: 'BOTH' as const };
     const fade = (id: string, marketSide: 'BUY' | 'SELL') =>
       decide(setup({ primaryStrategyId: id, side: 'SELL', bias: downBias, marketSide, relStrengthPct: -1 }), equity, cfg, paper).blockers.join();
     // Shorting a failed upside break while the NIFTY rises: refused.

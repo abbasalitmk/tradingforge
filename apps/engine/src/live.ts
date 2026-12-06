@@ -99,10 +99,12 @@ export const AutoConfigSchema = z.object({
   stopClusterGuard: z.boolean().default(true),
   /**
    * Trend entries only with the market: buy when the NIFTY's 15-min EMAs
-   * point up and it trades above today's open, short on the mirror. Better in
-   * both months of the two-month backtest. Counter-trend strategies exempt.
+   * point up and it trades above today's open, short on the mirror. Off by
+   * default (owner's choice, 6 Dec 2026): individual stocks frequently rally
+   * against a weak index, so relative strength handles index context without
+   * blocking counter-index stock leaders. Counter-trend strategies exempt.
    */
-  marketFilter: z.boolean().default(true),
+  marketFilter: z.boolean().default(false),
   /**
    * With the market filter, also require the NIFTY above today's open for
    * longs (below, for shorts). On: over 20 months (Mar 2025 – Nov 2026) it
@@ -417,7 +419,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   maxSetupAgeMin: 10,
   minStopPct: 1,
   stopClusterGuard: true,
-  marketFilter: true,
+  marketFilter: false,
   marketAboveOpen: true,
   marketFlatRsPct: MARKET_FLAT_RS_DEFAULT,
   marketAgainstRsPct: MARKET_AGAINST_RS_DEFAULT,
