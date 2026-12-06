@@ -22,7 +22,7 @@ import {
 import { AiReviewer, type AiDecision } from '@tradeforger/ai';
 import {
   DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseMaster, parseEquities, FnoDesk, reanchorOptionPlan,
-  pickFnoAutoUnderlyings, daysToExpiry,
+  pickFnoAutoUnderlyings, daysToExpiry, optionTimeStopMinutes,
   type FnoPlan, type FnoPlanView, type DerivativeContract, type EquityInstrument, type FnoAutoPick, type FnoQuoteSample,
 } from '@tradeforger/fno';
 import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, type ScanFilters, type QuoteLite, type OptionWalls } from '@tradeforger/strategy';
@@ -35,7 +35,7 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, tradePriorityScore, chaseBlocker,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, tradePriorityScore, chaseBlocker, repriceToMarket,
   type AutoConfig, type ExcursionSample, type FilterStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
@@ -618,7 +618,8 @@ async function primePrice(instrumentKey: string): Promise<number | null> {
 
 const noteExit = (engine: EngineUnit, p: ManagedPosition): void => {
   if (p.closedAt !== null) {
-    engine.recordExitTime(p.broker, p.underlyingSymbol ?? p.symbol, p.closedAt);
+    const loss = p.realisedPnl !== null && p.realisedPnl < 0 && !isOperatorExit(p.exitReason);
+    engine.recordExitTime(p.broker, p.underlyingSymbol ?? p.symbol, p.closedAt, loss);
   }
 };
 
@@ -910,9 +911,22 @@ async function sizeFno(
     maxQuantity: Math.min(c.freezeQuantity, maxLots * c.lotSize),
   };
   let sized = sizePosition(baseInput, limits);
-  // PAPER builds the F&O ranking even when 1 lot's stop exceeds 1% of paperCapital.
-  if (!sized.ok && sized.reason === 'QTY_BELOW_ONE' && broker === 'PAPER' && c.lotSize * costPerUnit <= cap) {
-    sized = sizePosition({ ...baseInput, mode: 'FIXED_QTY', fixedQty: c.lotSize }, limits);
+  // PAPER builds the F&O ranking even when 1 lot exceeds 1% risk, but enforces a
+  // risk-parity ceiling (<= 2% of paper capital at the stop and <= 20% premium outlay)
+  // so oversized single-lot stock options (e.g. ₹53k spend / ₹6.3k risk) never skew P&L.
+  if (!sized.ok && sized.reason === 'QTY_BELOW_ONE' && broker === 'PAPER') {
+    const oneLotCost = c.lotSize * costPerUnit;
+    const oneLotRisk = c.lotSize * Math.abs(plan.entry - plan.stopLoss);
+    const maxPaperRisk = Math.max(Math.round((cap * engine.sizing.riskPct) / 100) * 2, Math.round(cap * 0.02));
+    const maxPaperCost = Math.round(cap * 0.2);
+    if (oneLotCost <= maxPaperCost && oneLotRisk <= maxPaperRisk) {
+      sized = sizePosition({ ...baseInput, mode: 'FIXED_QTY', fixedQty: c.lotSize }, limits);
+    } else {
+      return {
+        ok: false,
+        reason: `1 lot (${c.lotSize} qty) exceeds PAPER risk parity: cost ₹${paiseToRupees(oneLotCost as Paise).toFixed(0)} (max ₹${paiseToRupees(maxPaperCost as Paise).toFixed(0)}), risk ₹${paiseToRupees(oneLotRisk as Paise).toFixed(0)} (max ₹${paiseToRupees(maxPaperRisk as Paise).toFixed(0)})`,
+      };
+    }
   }
   if (!sized.ok) return { ok: false, reason: `${sized.reason}: ${sized.detail}` };
 
@@ -1029,30 +1043,36 @@ async function enterFno(
     return fail(`F&O net R:R after ₹${fnoCostAtTarget.toFixed(2)} charges is ${fnoNetRR.toFixed(2)} (min ${engine.auto.minNetRewardRisk})`);
   }
 
-  const fnoTfMin = getStrategy(meta.strategyId)?.timeframe === '15m' ? 15 : 5;
+  const fnoTfMin: 5 | 15 = getStrategy(meta.strategyId)?.timeframe === '15m' ? 15 : 5;
   const fnoDte = c.expiry ? daysToExpiry(c.expiry, istDateKey(clock.now())) : 7;
   const baseTimeStop = engine.fnoConfig.timeStopMin;
-  // Scale option time-stop by strategy bar duration and DTE: 15m strategies and >=10 DTE monthly
-  // stock options need >= 4–5 bars of runway (60–75m) rather than a 2-bar (30m) midday guillotine,
-  // while <5 DTE weekly index options keep a tight 30–45m theta guard.
-  const effectiveTimeStopMin = c.instrumentType !== 'FUT' && baseTimeStop > 0
-    ? Math.max(
-        baseTimeStop,
-        fnoDte >= 10 ? fnoTfMin * 5 : fnoDte >= 5 ? fnoTfMin * 4 : fnoTfMin * 3,
-      )
+  // Scale option time-stop by DTE and bar size: low-theta monthly options (>=10 DTE)
+  // get 60–75m runway instead of a 30m guillotine; near-expiry (<5 DTE) keep 30–45m.
+  const effectiveTimeStopMin = c.instrumentType !== 'FUT'
+    ? optionTimeStopMinutes(baseTimeStop, fnoTfMin, fnoDte)
     : null;
   const optRiskPaise = Math.abs(plan.entry - plan.stopLoss);
   const fnoCostR = fnoRiskRs > 0 ? fnoCostAtStop / fnoRiskRs : 0.15;
-  const fnoStagedTrail = engine.auto.stagedTrail && optRiskPaise > 0
+  const fnoTrailR = engine.auto.exitMode === 'TRAIL_R' && optRiskPaise > 0;
+  const optStartR = c.instrumentType !== 'FUT' ? engine.fnoConfig.optionTrailStartR : engine.auto.trailStartR;
+  const optGapR = c.instrumentType !== 'FUT' ? engine.fnoConfig.optionTrailGapR : engine.auto.trailGapR;
+  const fnoStagedTrail = fnoTrailR
     ? {
-        breakevenR: 1.3,
-        breakevenLockR: Math.round(Math.max(0.35, fnoCostR + 0.12) * 100) / 100,
-        trailLockAtR: 1.6,
-        trailLockMinR: Math.round(Math.max(0.95, fnoCostR + 0.65) * 100) / 100,
-        trailFromR: 1.6,
-        trailGapPaise: Math.round(optRiskPaise * 0.65) as Paise,
+        breakevenR: optStartR,
+        breakevenLockR: Math.round(Math.max(0.2, optStartR - optGapR) * 100) / 100,
+        trailFromR: optStartR,
+        trailGapPaise: Math.round(optGapR * optRiskPaise) as Paise,
       }
-    : null;
+    : engine.auto.stagedTrail && optRiskPaise > 0
+      ? {
+          breakevenR: 1.3,
+          breakevenLockR: Math.round(Math.max(0.35, fnoCostR + 0.12) * 100) / 100,
+          trailLockAtR: 1.6,
+          trailLockMinR: Math.round(Math.max(0.95, fnoCostR + 0.65) * 100) / 100,
+          trailFromR: 1.6,
+          trailGapPaise: Math.round(optRiskPaise * 0.65) as Paise,
+        }
+      : null;
 
   const r = await engine.trader.open({
     segment: 'FO',
@@ -1138,10 +1158,12 @@ const candleSource = {
   options: optionWallsFor,
   market: (): Candle[] => candleSource.intraday(MARKET_KEY),
 };
-const equityAnalyzer = new LiveAnalyzer(clock, candleSource);
+// Equity cash analysis must never receive F&O option chains (prevents F&O-native strategies from leaking into cash).
+const equityCandleSource = { ...candleSource, options: () => null };
+const equityAnalyzer = new LiveAnalyzer(clock, equityCandleSource);
 const fnoAnalyzer = new LiveAnalyzer(clock, candleSource);
 const shadowAnalyzers: Record<EngineId, LiveAnalyzer> = {
-  equity: new LiveAnalyzer(clock, candleSource),
+  equity: new LiveAnalyzer(clock, equityCandleSource),
   fno: new LiveAnalyzer(clock, candleSource),
 };
 const analyzerFor = (id: EngineId): LiveAnalyzer => (id === 'fno' ? fnoAnalyzer : equityAnalyzer);
@@ -1781,10 +1803,9 @@ function rankingFor(engine: EngineUnit, style: RankCategory) {
  * not ranked. An engine's strategy whitelist, when set, narrows the list.
  */
 function rankableStrategies(engine: EngineUnit, style: RankCategory): string[] {
-  const optionChainOnly = (id: string): boolean => id.endsWith('_FNO') || id === 'OI_WALL_REVERSAL';
   const ids = STRATEGY_CATALOG
     .filter((d) => (style === 'SWING' ? d.style === 'SWING' : d.style === 'INTRADAY'))
-    .filter((d) => style === 'FNO' || !optionChainOnly(d.id))
+    .filter((d) => style === 'FNO' || !d.fnoOnly)
     .filter((d) => !d.voteOnly)
     .map((d) => d.id);
   return engine.auto.strategies.length > 0 ? ids.filter((id) => engine.auto.strategies.includes(id)) : ids;
@@ -1853,6 +1874,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   let ai: AiDecision;
   let effectiveMultiplier = 1;
   let aiMeta: ManagedPosition['aiMeta'];
+  let aiSkippedReject = false;
 
   if (engine.auto.aiReview) {
     // LIVE uses full LLM + quantitative consensus; PAPER defaults to free local models unless aiLlmInPaper is on.
@@ -1884,6 +1906,9 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     if (enforced) {
       if (consensus.blocked) return log('AI_BLOCKED', consensus.rationale);
       effectiveMultiplier = consensus.sizeMultiplier;
+    } else if (consensus.blocked) {
+      // Tag un-enforced PAPER AI rejects so LIVE rankings exclude them and filterStudy tracks AI accuracy.
+      aiSkippedReject = true;
     }
   } else {
     ai = {
@@ -1901,12 +1926,12 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   }
 
   // Post-AI live-LTP re-check: LLM review can take several seconds, during which
-  // LTP may have bolted past chase limits or already crossed the stop loss.
+  // LTP may have bolted past chase limits, fallen back inside ORB / across VWAP, or crossed the stop.
   const liveRupees = lastLtp.get(lead.instrumentKey);
   if (liveRupees !== undefined && liveRupees > 0) {
-    const stopCrossed = s.side === 'BUY' ? liveRupees <= s.stopLoss : liveRupees >= s.stopLoss;
-    if (stopCrossed) {
-      return log('REJECTED', `live LTP ₹${liveRupees.toFixed(2)} crossed stop ₹${s.stopLoss.toFixed(2)} during AI review`);
+    const postAiReprice = repriceToMarket(s, liveRupees);
+    if (postAiReprice.invalid) {
+      return log('REJECTED', `post-AI ${postAiReprice.invalid}`);
     }
     const postAiChase = chaseBlocker({ ...s, entry: liveRupees }, engine.auto);
     if (postAiChase) return log('REJECTED', `post-AI ${postAiChase}`);
@@ -1915,11 +1940,14 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   // A strong setup trading against the NIFTY direction goes at reduced size.
   if (s.marketExempt) effectiveMultiplier *= engine.auto.marketExemptSize;
 
+  const combinedPaperSkipped = aiSkippedReject
+    ? [...new Set([...(s.paperSkipped ?? []), 'AI_REJECT'])]
+    : s.paperSkipped;
   const meta: EntryMeta = {
     strategyId: s.primaryStrategyId,
     strategyVersion: strategyVersionFor(s.primaryStrategyId),
     quality: s.quality,
-    paperSkipped: s.paperSkipped,
+    paperSkipped: combinedPaperSkipped,
     ...(aiMeta ? { aiMeta } : {}),
   };
   const r = engine.id === 'fno'

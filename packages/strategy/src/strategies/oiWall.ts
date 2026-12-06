@@ -33,7 +33,7 @@ export const DEFAULT_OI_WALL: OiWallParams = {
   maxStopAtr: 2.5,
   targetRR: 2,
   minRoomR: 1.5,
-  minConfidence: 60,
+  minConfidence: 70,
 };
 
 /**
@@ -92,6 +92,12 @@ export class OiWallProfile implements StrategyProfile {
     if (delta15m !== undefined && delta15m < 0) return null;
     const long = side === 'BUY';
     const dir = long ? 1 : -1;
+    // Refuse fading an OI wall when overall option-chain positioning is strongly against the fade.
+    if (oi.biasScore !== undefined && (long ? -oi.biasScore : oi.biasScore) >= 40) return null;
+    // Require concrete price-action rejection at the wall (wick or strong directional close).
+    const hasWick = recent.some((b) => rejectionWick(b, side) >= 0.25);
+    const hasStrongClose = closeLocation(last, side) >= 0.6;
+    if (!hasWick && !hasStrongClose) return null;
 
     const extreme = long ? Math.min(low, wall) : Math.max(high, wall);
     const structural = (price - extreme) * dir + p.stopBufferAtr * atrNow;
@@ -112,8 +118,8 @@ export class OiWallProfile implements StrategyProfile {
     const checks: Confluence[] = [
       { name: 'intradayWriters', passed: delta15m === undefined ? oiChange > 0 : delta15m > 0, weight: 2, detail: `${long ? 'Put' : 'Call'} writers adding at wall ${long ? oi.putWall : oi.callWall} (+${fmt(delta15m ?? oiChange, 0)} OI)` },
       { name: 'writerBuildup', passed: writerBuildup, weight: 2, detail: `Option buildup confirms writer defence` },
-      { name: 'rejectionWick', passed: recent.some((b) => rejectionWick(b, side) >= 0.25), weight: 2, detail: 'Rejection wick at the wall' },
-      { name: 'closeStrong', passed: closeLocation(last, side) >= 0.6, weight: 2, detail: 'Closed near its extreme' },
+      { name: 'rejectionWick', passed: hasWick, weight: 2, detail: 'Rejection wick at the wall' },
+      { name: 'closeStrong', passed: hasStrongClose, weight: 2, detail: 'Closed near its extreme' },
       { name: 'room', passed: room * 0.9 >= stopDistance * p.targetRR, weight: 2, detail: `${long ? 'Call' : 'Put'} wall ${long ? oi.callWall : oi.putWall} beyond the target` },
     ];
     const confidence = scoreConfluence(checks);
@@ -138,8 +144,9 @@ export const OI_WALL_REVERSAL: StrategyDefinition = {
   name: 'Option Chain OI Wall Reversal (F&O)',
   style: 'INTRADAY',
   timeframe: '5m',
-  description: 'Bounce off the peak put-OI strike (or rejection at the peak call-OI strike) while writers are still adding OI there; stop beyond the wall. Needs a live option chain.',
+  description: 'Bounce off the peak put-OI strike (or rejection at the peak call-OI strike) while writers are still adding OI there, confirmed by a rejection wick or strong close; stop beyond the wall. Needs a live option chain.',
   counterTrend: true,
+  fnoOnly: true,
   defaults: DEFAULT_OI_WALL as unknown as StrategyDefinition['defaults'],
   bounds: {
     touchAtr: { min: 0.1, max: 1, step: 0.1 },

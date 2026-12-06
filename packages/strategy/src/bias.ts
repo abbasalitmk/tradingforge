@@ -115,3 +115,17 @@ export function dayChangePct(closed5m: readonly Candle[]): number | null {
   const prevClose = prev[prev.length - 1]?.close;
   return last && prevClose ? ((last.close - prevClose) / prevClose) * 100 : null;
 }
+
+/**
+ * Pure intraday change from today's 09:15 session open, %.
+ * Strips out overnight gap noise so intraday relative strength reflects how
+ * the stock is actually moving TODAY vs the NIFTY (a stock that gapped up +2%
+ * and is selling off -1.5% intraday is weak today, not strong).
+ */
+export function intradayChangePct(closed5m: readonly Candle[]): number | null {
+  if (closed5m.length === 0) return null;
+  const start = sessionStartIndex(closed5m);
+  const open = closed5m[start]?.open;
+  const last = closed5m[closed5m.length - 1];
+  return last && open && open > 0 ? ((last.close - open) / open) * 100 : null;
+}

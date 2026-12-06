@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { FixedClock, type Signal, newSignalId, rupeesToPaise } from '@tradeforger/core';
 import { FreeRealtimeAnalyzer } from './free-analyzer.ts';
+import { BreakoutPatternAnalyzer } from './breakout-pattern-analyzer.ts';
 import { AiReviewer } from './reviewer.ts';
 
 const clock = new FixedClock(new Date('2026-09-14T05:30:00Z')); // 11:00 IST
@@ -92,6 +93,39 @@ describe('FreeRealtimeAnalyzer', () => {
     expect(decision.verdict).toBe('CONFIRM');
     expect(decision.model).toBe('ai-consensus-ensemble-v1');
     expect(decision.votes.some((v) => v.model === 'free-realtime-quant-v1')).toBe(true);
+  });
+
+  it('does not penalize healthy 3.5x 5m-ATR structural intraday stops (only flags > 4.5x)', () => {
+    const structural = makeSignal({
+      entry: rupeesToPaise(1000),
+      stopLoss: rupeesToPaise(965), // 35 = 3.5x ATR
+      target: rupeesToPaise(1070),
+      atr: 10,
+    });
+    const d = analyzer.analyze(structural);
+    expect(d.verdict).toBe('CONFIRM');
+    expect(d.riskFlags).not.toContain('WIDE_INTRADAY_STOP');
+
+    const extreme = makeSignal({
+      entry: rupeesToPaise(1000),
+      stopLoss: rupeesToPaise(950), // 50 = 5.0x ATR
+      target: rupeesToPaise(1100),
+      atr: 10,
+    });
+    expect(analyzer.analyze(extreme).riskFlags).toContain('WIDE_INTRADAY_STOP');
+  });
+
+  it('BreakoutPatternAnalyzer REJECTS ORB entries that fell back inside the opening range', () => {
+    const pattern = new BreakoutPatternAnalyzer({ clock });
+    const insideOrb = makeSignal({
+      strategyId: 'ORB_SUPERTREND',
+      entry: rupeesToPaise(1500),
+      indicators: { atr: 10, rsi: 58, rvol: 1.8, orbHigh: 1505, orbLow: 1490 },
+    });
+    const d = pattern.analyze(insideOrb);
+    expect(d.verdict).toBe('REJECT');
+    expect(d.blocked).toBe(true);
+    expect(d.riskFlags).toContain('INSIDE_RANGE_ENTRY');
   });
 });
 

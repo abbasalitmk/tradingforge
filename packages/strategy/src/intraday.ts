@@ -68,16 +68,16 @@ export const DEFAULT_INTRADAY: IntradayParams = {
   targetRR: 2,
   minRelativeVolume: 1.5,
   minAdx: 20,
-  rsiUpper: 80,
-  rsiLower: 20,
-  freshBars: 3,
+  rsiUpper: 74,
+  rsiLower: 26,
+  freshBars: 2,
   minConfidence: 70,
   stopBufferAtr: 0.1,
   maxStopDailyAtr: 0.6,
   minRangeDailyAtr: 0.15,
   maxRangeDailyAtr: 1.0,
   maxChaseAtr: 0.5,
-  lastEntryMinute: 11 * 60 + 15,
+  lastEntryMinute: 10 * 60 + 45,
 };
 
 /**
@@ -196,8 +196,8 @@ export class IntradayProfile implements StrategyProfile {
       ? (long ? (last.close - last.low) / barRange : (last.high - last.close) / barRange)
       : 0.5;
 
-    // Never trade directly against both Supertrend and session VWAP.
-    if (vwapNow !== null && (long ? price < vwapNow : price > vwapNow) && stDir !== (long ? 1 : -1)) return null;
+    // Always trade on the right side of session VWAP (trade study: counter-VWAP ORB entries went 0/4).
+    if (vwapNow !== null && (long ? price <= vwapNow : price >= vwapNow)) return null;
 
     if (this.opts.hardGates) {
       if (stDir !== (long ? 1 : -1)) return null;
@@ -312,8 +312,8 @@ export const ORB_SUPERTREND_15M: StrategyDefinition = {
     orbMinutes: 30,
     minRelativeVolume: 1.5,
     minAdx: 25,
-    rsiUpper: 80,
-    rsiLower: 20,
+    rsiUpper: 74,
+    rsiLower: 26,
     freshBars: 1,
     stopAtrMultiple: 2.0,
     targetRR: 2.0,

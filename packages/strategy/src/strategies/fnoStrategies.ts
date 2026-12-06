@@ -184,6 +184,7 @@ export const GAMMA_WALL_BREAKOUT_FNO: StrategyDefinition = {
   style: 'INTRADAY',
   timeframe: '5m',
   description: 'F&O breakout beyond the dominant call/put OI wall confirmed by writer unwinding (ΔOI < 0), session VWAP alignment, and >=1.3x RVOL.',
+  fnoOnly: true,
   defaults: DEFAULT_GAMMA_WALL_BREAKOUT as unknown as StrategyDefinition['defaults'],
   bounds: {
     maxChainAgeMin: { min: 1, max: 15, step: 1 },
@@ -378,6 +379,7 @@ export const VWAP_OI_TREND_FNO: StrategyDefinition = {
   style: 'INTRADAY',
   timeframe: '15m',
   description: '15-min F&O trend continuation: first trigger after a 1–3 bar pullback to VWAP/EMA9, confirmed by accelerating intraday near-ATM writer OI (ΔPCR) and ADX >= 21; stop beyond the pullback, target within 1.5x 15-min ATR.',
+  fnoOnly: true,
   defaults: DEFAULT_VWAP_OI_TREND as unknown as StrategyDefinition['defaults'],
   bounds: {
     maxChainAgeMin: { min: 1, max: 15, step: 1 },
@@ -548,6 +550,7 @@ export const ORB_STRADDLE_OPT_FNO: StrategyDefinition = {
   style: 'INTRADAY',
   timeframe: '15m',
   description: '15-min Opening Range Breakout (until ~11:15 IST, range <= 2.5x 15-min ATR) on F&O underlyings gated by ATM straddle expansion (>+1%) so long options enter volatility expansion rather than theta crush.',
+  fnoOnly: true,
   defaults: DEFAULT_ORB_STRADDLE as unknown as StrategyDefinition['defaults'],
   bounds: {
     orbMinutes: { min: 15, max: 45, step: 15 },

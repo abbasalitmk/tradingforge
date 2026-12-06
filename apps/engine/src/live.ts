@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { FixedClock, istDateKey, istMinutes, paiseToRupees, SESSION, type Candle, type Clock, type EntrySession, type Mode, type Side } from '@tradeforger/core';
 import { atr, latest, vwap } from '@tradeforger/indicators';
 import {
-  analyzeHybrid, completeBars15, dayChangePct, getStrategy, guardSignalStop, marketAllows, marketDirection,
+  analyzeHybrid, completeBars15, dayChangePct, intradayChangePct, getStrategy, guardSignalStop, marketAllows, marketDirection,
   remainingMoveAtr, repriceToMarket, setupQuality, structureTarget, trendBias15,
   type HybridSetup, type StrategyVote, type Params, type TrendBias, type OptionWalls,
 } from '@tradeforger/strategy';
@@ -52,6 +52,8 @@ export const AutoConfigSchema = z.object({
   maxPerSector: z.number().int().min(1).max(50).default(2),
   /** Minutes before a symbol may be entered again after a position in it closes (one 5-min bar). */
   reentryCooldownMin: z.number().int().min(0).max(120).default(5),
+  /** Longer cooldown (minutes) before re-entering a symbol that just stopped out / closed at a loss. */
+  lossReentryCooldownMin: z.number().int().min(0).max(240).default(30),
   /**
    * Intraday setups are read off CLOSED 5-minute bars only. With this off they
    * include the still-forming bar, and a signal can appear and vanish within it.
@@ -407,6 +409,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   maxEntriesAfternoon: 3,
   maxPerSector: 2,
   reentryCooldownMin: 5,
+  lossReentryCooldownMin: 30,
   closedBarEntries: true,
   htfBias: true,
   htfBiasStrict: false,
@@ -737,7 +740,7 @@ export interface FilterStudyRow {
 
 /** The PAPER-skip tags whose filter LIVE enforces under `cfg`: a trade carrying one LIVE would have refused. */
 export function liveEnforcedSkips(
-  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'>,
+  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'aiReview'>>,
 ): Set<PaperSkip> {
   const on = new Set<PaperSkip>();
   if (cfg.marketFilter) on.add('MARKET');
@@ -746,6 +749,7 @@ export function liveEnforcedSkips(
   if (cfg.maxVwapStretchAtr > 0) on.add('VWAP_STRETCH');
   if (cfg.minPrice > 0 || (cfg.maxPrice > 0 && cfg.maxPrice < 500000)) on.add('PRICE_RANGE');
   if (cfg.entryLocationFilter) on.add('ENTRY_LOCATION');
+  if (cfg.aiReview ?? true) on.add('AI_REJECT');
   // The option planner always enforces these in LIVE.
   on.add('OPTION_BIAS');
   on.add('OPTION_COST');
@@ -772,7 +776,7 @@ export function filterStudy(
 ): FilterStudyRow[] {
   const avg = (rs: number[]): number | null =>
     rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
-  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION'];
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'AI_REJECT'];
   return filters.map((filter) => {
     const blocked: number[] = [];
     const passed: number[] = [];
@@ -880,7 +884,7 @@ export interface LiveSetup extends HybridSetup {
  * Market-context filters aggressive PAPER skips. Each paper trade records the
  * ones it failed, so its results show whether the filter earns its keep.
  */
-export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION'
+export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'AI_REJECT'
   /** F&O option-planner vetoes aggressive PAPER records instead of obeying: chain bias against, IV/theta ceilings. */
   | 'OPTION_BIAS' | 'OPTION_COST';
 
@@ -1167,6 +1171,7 @@ export function canLead(
   if (!vote.side) return false;
   const allowPaperFno = ctx.mode !== 'LIVE' && cfg.paperAggressive;
   const route = routeFor(vote.style, target, cfg, allowPaperFno).route;
+  if (getStrategy(vote.strategyId)?.fnoOnly && route !== 'FNO') return false;
   if (!(allowPaperFno && route === 'FNO') && sideBlocker(vote.side, route, cfg)) return false;
   const relaxed = ctx.mode !== 'LIVE' && cfg.paperAggressive;
   if (!relaxed && biasBlocker(vote.style, vote.side, bias, cfg, vote.strategyId)) return false;
@@ -1263,6 +1268,9 @@ export function decide(
   };
   const { route, blocker } = routeFor(setup.style, target, cfg, allowPaperFno);
   if (blocker) blockers.push(blocker);
+  if (getStrategy(setup.primaryStrategyId)?.fnoOnly && route !== 'FNO') {
+    blockers.push(`${setup.primaryStrategyId} is an F&O-only option-chain strategy`);
+  }
   const side = allowPaperFno && route === 'FNO' ? null : sideBlocker(setup.side, route, cfg);
   if (side) blockers.push(side);
   context('HTF_BIAS', [biasBlocker(setup.style, setup.side, setup.bias, filterCfg, setup.primaryStrategyId)]);
@@ -1600,7 +1608,7 @@ export class LiveAnalyzer {
     const marketSide = market && market.length > 0
       ? marketDirection(market, { requireAboveOpen: cfg.marketAboveOpen })
       : undefined;
-    const marketChange = market && market.length > 0 ? dayChangePct(market) : null;
+    const marketChange = market && market.length > 0 ? (intradayChangePct(market) ?? dayChangePct(market)) : null;
 
     for (const t of targets) {
       // A REST fetch can hand back the bar still forming; only bars whose five
@@ -1684,7 +1692,7 @@ export class LiveAnalyzer {
           dayRangePos: s.style === 'INTRADAY' ? dayRangePosition(closed, todayKey, ltp) : null,
           dailyAtr: dAtr,
           relStrengthPct: (() => {
-            const own = dayChangePct(closed);
+            const own = intradayChangePct(closed) ?? dayChangePct(closed);
             return own !== null && marketChange !== null ? Math.round((own - marketChange) * 100) / 100 : null;
           })(),
           invalidReason: s.invalidReason ?? null,

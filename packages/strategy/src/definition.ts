@@ -40,6 +40,11 @@ export interface StrategyDefinition {
    * agree or disagree with a setup but never lead one.
    */
   readonly voteOnly?: boolean;
+  /**
+   * Option-chain / derivatives-native strategy: only valid on the F&O route
+   * (`route === 'FNO'`) and must never lead cash equity entries.
+   */
+  readonly fnoOnly?: boolean;
   readonly defaults: Params;
   readonly bounds: Readonly<Record<string, ParamBound>>;
   create(params?: Params): StrategyProfile;

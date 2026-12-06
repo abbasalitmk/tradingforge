@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Candle } from '@tradeforger/core';
-import { trendBias15, marketDirection, marketAllows, dayChangePct } from './bias.ts';
+import { trendBias15, marketDirection, marketAllows, dayChangePct, intradayChangePct } from './bias.ts';
 import { sectorOf } from './sectors.ts';
 
 /** `n` session days of 5-min bars (09:15–15:25 IST) stepping `drift` per bar. */
@@ -79,6 +79,20 @@ describe('market direction and relative strength', () => {
     const prevClose = bars[74]!.close;
     expect(dayChangePct(bars)).toBeCloseTo(((bars[149]!.close - prevClose) / prevClose) * 100, 9);
     expect(dayChangePct(bars.slice(0, 75))).toBeNull();
+  });
+
+  it('measures pure intraday change from today open, stripping overnight gap distortion', () => {
+    const day1 = trending(1, 0.1, 100);
+    const t2 = new Date('2026-11-11T09:15:00+05:30').getTime();
+    // Stock gaps UP +5% to 113, then sells off intraday to 111 (-1.77% intraday, still +3.25% vs prevClose)
+    const day2: Candle[] = [
+      { ts: t2, open: 113, high: 113.5, low: 112, close: 112.2, volume: 1000 },
+      { ts: t2 + 300_000, open: 112.2, high: 112.3, low: 110.8, close: 111, volume: 1000 },
+    ];
+    const bars = [...day1, ...day2];
+    expect(dayChangePct(bars)!).toBeGreaterThan(0);
+    expect(intradayChangePct(bars)!).toBeCloseTo(((111 - 113) / 113) * 100, 6);
+    expect(intradayChangePct(bars)!).toBeLessThan(0);
   });
 });
 

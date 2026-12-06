@@ -55,6 +55,21 @@ const floorTick = (x: number, tick: number): number => Math.floor(x / tick + 1e-
 const ceilTick = (x: number, tick: number): number => Math.ceil(x / tick - 1e-9) * tick;
 const r2 = (x: number): number => Math.round(x * 100) / 100;
 
+/**
+ * Option intraday time-stop runway in minutes, scaled by DTE and strategy bar size.
+ * Low-theta monthly options (≥10 DTE) need ≥60–75m of runway rather than a 30m
+ * guillotine; mid-DTE (5–9) get 45–60m; high-theta near-expiry (<5 DTE) keep 30–45m.
+ */
+export function optionTimeStopMinutes(baseTimeStopMin: number, tfMin: 5 | 15, dte: number): number | null {
+  if (!(baseTimeStopMin > 0)) return null;
+  const floor = dte >= 10
+    ? (tfMin === 15 ? 75 : 60)
+    : dte >= 5
+      ? (tfMin === 15 ? 60 : 45)
+      : (tfMin === 15 ? 45 : 30);
+  return Math.max(baseTimeStopMin, floor);
+}
+
 /** Standard normal CDF (Abramowitz & Stegun 7.1.26, max error < 1.5e-7). */
 function normCdf(x: number): number {
   const sign = x < 0 ? -1 : 1;

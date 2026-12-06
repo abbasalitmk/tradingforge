@@ -249,3 +249,32 @@ Scripts used are in the session scratchpad; the method: export `trade_log`,
 per trade day and `days/1` for 150 days; replay each trade's path minute by
 minute from entry (stop assumed first when a bar spans stop and target; exit
 slippage 0.09R as observed; charges scaled to the new risk).
+
+---
+
+## 8. Full 275-Trade Audit & F&O Study (20 Nov – 4 Dec 2026)
+
+With the Dec 3 afternoon and full Dec 4 sessions added (275 closed trades total:
+207 equity intraday, 23 F&O intraday, 45 equity swing), nine concrete system
+and strategy flaws were isolated and fixed (verified across 44 test files / 823 tests):
+
+| Segment / Period | Trades | Win % | Avg R | Total R | PF (R) | Net ₹ |
+|---|---|---|---|---|---|---|
+| LIVE equity intraday | 15 | 46.7% | +0.129 | +1.94 | 1.23 | +138 |
+| PAPER equity intraday (all) | 192 | 45.3% | −0.119 | −22.78 | 0.75 | −69,696 |
+| PAPER equity intraday (Dec 4) | 40 | 45.0% | −0.195 | −7.80 | 0.65 | −31,090 |
+| PAPER F&O intraday (all) | 23 | 30.4% | −0.104 | −2.39 | 0.71 | −10,096 |
+| PAPER F&O intraday (Dec 4) | 16 | 43.8% | −0.048 | −0.77 | 0.89 | −5,810 |
+| PAPER equity swing (all MANUAL) | 45 | 17.8% | −0.048 | −2.17 | 0.37 | −2,820 |
+
+### Implemented fixes (6 Dec 2026)
+
+1. **Strict F&O-only strategy isolation (`fnoOnly: true`)**: `OI_WALL_REVERSAL`, `ORB_STRADDLE_OPT_FNO`, `GAMMA_WALL_BREAKOUT_FNO`, and `VWAP_OI_TREND_FNO` leaked into cash equity via shared `candleSource.options` (losing −3.44R / −₹13,719 on Dec 4 equity). Equity analyzers now receive `options: () => null` and `canLead()`/`decide()` restrict `fnoOnly` strategies to `route === 'FNO'`.
+2. **F&O `TRAIL_R` exit wiring (`optionTrailStartR: 0.90`, `optionTrailGapR: 0.55`)**: `enterFno()` had stayed on legacy `stagedTrail` (`breakevenR: 1.3`, `breakevenLockR: 0.35`, `trailFromR: 1.6`), giving back 1.0–1.25R on NIFTY/BANKNIFTY winners and leaving +1.03R RELIANCE / +1.01R TCS options unprotected until `TIME_STOP`. Wiring option-calibrated `TRAIL_R` adds ~+2.5R across the 23 F&O trades.
+3. **F&O DTE-scaled time-stop fix (`optionTimeStopMinutes`)**: `fnoTfMin * 5` left 5m strategies on 25-DTE monthly options stuck at a 30-min guillotine (12/23 F&O exits were `TIME_STOP`, 0% WR, −4.10R). Monthly options (≥10 DTE) now get ≥60m (5m) / ≥75m (15m); mid-DTE (5–9) get 45m / 60m; near-expiry (<5 DTE) keep 30m / 45m.
+4. **F&O PAPER risk-parity cap (`sizeFno`)**: 1-lot PAPER fallback no longer admits oversized stock-option lots (>2% capital risk or >20% capital outlay), eliminating 4.1× single-lot risk blowups (e.g. PAYTM 1720 PE −₹6,807).
+5. **Failed-breakout & VWAP-reversal invalidation (`repriceToMarket` + post-AI check)**: Live LTP falling back inside ORH/ORL (`INSIDE_RANGE_ENTRY`: 1/6 wins, −3.80R) or crossing the wrong side of session VWAP (`COUNTER_VWAP_BIAS`: 0/4 wins, −3.76R) now invalidates the setup before entry; `BreakoutPatternAnalyzer` upgrades `INSIDE_RANGE_ENTRY` to `REJECT`.
+6. **Intraday Relative Strength from today's open (`intradayChangePct`)**: `REL_STRENGTH` used `prevClose` (dominated by overnight gaps), blocking 5/5 winners on Dec 4 (+3.31R) and +4.50R (PF 1.61) overall. `relStrengthPct` now measures pure intraday performance from today's 09:15 open.
+7. **`AI_REJECT` tracking & `WIDE_INTRADAY_STOP` calibration**: `AI=REJECT` averaged −0.683R (16.7% WR, PF 0.09, −8.20R) and is now tagged in `paperSkipped` (`AI_REJECT`), excluded from LIVE rankings, and tracked in `filterStudy()`. `FreeRealtimeAnalyzer` raises `WIDE_INTRADAY_STOP` from 3.0× to 4.5× 5m ATR because 1.5–2.5% structural stops won across 4/4 days (+0.286R, PF 2.12).
+8. **Post-loss re-entry cooldown (`lossReentryCooldownMin: 30`)**: Re-entering a symbol after a same-day loss averaged −0.382R (33% WR). Loss exits now enforce a 30-minute cooldown while win exits keep 5 minutes.
+9. **Strategy tightening (`ORB_SUPERTREND` & `OI_WALL_REVERSAL`)**: `ORB_SUPERTREND` tightens RSI 74/26, `freshBars: 2`, 5m cutoff 10:45 IST, and mandatory VWAP alignment; `OI_WALL_REVERSAL` requires price-action rejection (`rejectionWick >= 0.25` or `closeLocation >= 0.60`), `minConfidence: 70`, and blocks fades against strong chain bias (`>= 40`).

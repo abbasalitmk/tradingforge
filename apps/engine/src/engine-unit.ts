@@ -134,6 +134,9 @@ export const FnoEngineConfigSchema = z.object({
   autoUniverseSize: z.number().int().min(0).max(15).default(6),
   chainRefreshSec: z.number().int().min(15).max(300).default(60),
   trail: z.boolean().default(false),
+  /** Long-option TRAIL_R activation & trail gap (tighter than equity to defend against intraday theta). */
+  optionTrailStartR: z.number().min(0.25).max(5).default(0.9),
+  optionTrailGapR: z.number().min(0.1).max(3).default(0.55),
 });
 export type FnoEngineConfig = z.infer<typeof FnoEngineConfigSchema>;
 
@@ -198,7 +201,7 @@ export class EngineUnit {
   acting = false;
   autoEntries: { day: string; byBroker: Partial<Record<BrokerId, EntryTally>> } = { day: '', byBroker: {} };
   readonly cooldown = new Map<string, number>();
-  readonly lastExitAt = new Map<string, number>();
+  readonly lastExitAt = new Map<string, { at: number; loss: boolean }>();
   readonly autoLog: AutoLogEntry[] = [];
   readonly aiReviewLog: AiReviewLogEntry[] = [];
   readonly recentSignals: SignalWithAi[] = [];
@@ -276,6 +279,8 @@ export class EngineUnit {
       autoUniverseSize: 6,
       chainRefreshSec: deps.cfg.TF_FNO_CHAIN_REFRESH_SEC,
       trail: false,
+      optionTrailStartR: 0.9,
+      optionTrailGapR: 0.55,
     };
 
     this.paperBroker = new PaperBroker(this.clock);
@@ -359,14 +364,21 @@ export class EngineUnit {
     return `${broker}|${symbol}`;
   }
 
-  recordExitTime(broker: BrokerId, symbol: string, atMs: number): void {
-    this.lastExitAt.set(this.exitKey(broker, symbol), atMs);
+  recordExitTime(broker: BrokerId, symbol: string, atMs: number, loss = false): void {
+    const k = this.exitKey(broker, symbol);
+    const prev = this.lastExitAt.get(k);
+    if (!prev || atMs >= prev.at) {
+      this.lastExitAt.set(k, { at: atMs, loss });
+    }
   }
 
   reentryWaitSec(symbol: string, broker: BrokerId = this.trader.activeBroker): number {
-    const cooldownMs = this.auto.reentryCooldownMin * 60_000;
-    const last = this.lastExitAt.get(this.exitKey(broker, symbol)) ?? 0;
-    return Math.max(0, Math.ceil((last + cooldownMs - this.clock.ms()) / 1000));
+    const last = this.lastExitAt.get(this.exitKey(broker, symbol));
+    if (!last) return 0;
+    const minCooldown = last.loss
+      ? Math.max(this.auto.reentryCooldownMin, this.auto.lossReentryCooldownMin)
+      : this.auto.reentryCooldownMin;
+    return Math.max(0, Math.ceil((last.at + minCooldown * 60_000 - this.clock.ms()) / 1000));
   }
 
   liveCapitalPaise(accountCapitalPaise: Paise | null): Paise {

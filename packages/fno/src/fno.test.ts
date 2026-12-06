@@ -3,7 +3,7 @@ import { newSignalId, FixedClock, type Paise, type Signal } from '@tradeforger/c
 import { parseMaster, parseEquities, FnoUniverse, daysToExpiry, type DerivativeContract } from './contracts.ts';
 import { analyzeChain, classifyBuildup, computeChainDelta, type OptionChain, type OptionQuote, type ChainRow } from './chain.ts';
 import { pickExpiry, pickStrike, DEFAULT_STRIKE_PARAMS } from './select.ts';
-import { planOption, planFuture, bsmPrice, reanchorOptionPlan, DEFAULT_OPTION_PLAN } from './plan.ts';
+import { planOption, planFuture, bsmPrice, reanchorOptionPlan, optionTimeStopMinutes, DEFAULT_OPTION_PLAN } from './plan.ts';
 import { FnoDesk } from './desk.ts';
 
 const P = (r: number) => Math.round(r * 100) as Paise;
@@ -367,5 +367,20 @@ describe('Phase 2 F&O hardening', () => {
     expect(reanchored.entry).toBeGreaterThan(r.plan.entry);
     expect(reanchored.stopLoss).toBeLessThan(reanchored.entry);
     expect(reanchored.target).toBeGreaterThan(reanchored.entry);
+  });
+
+  it('scales option time-stop runway properly for low-theta monthly options vs near-expiry weeklies', () => {
+    expect(optionTimeStopMinutes(0, 5, 25)).toBeNull();
+    // Monthly options (>=10 DTE) get >=60m on 5m strategies and >=75m on 15m strategies (not 30m guillotine)
+    expect(optionTimeStopMinutes(30, 5, 25)).toBe(60);
+    expect(optionTimeStopMinutes(30, 15, 25)).toBe(75);
+    // Mid-DTE (5-9)
+    expect(optionTimeStopMinutes(30, 5, 6)).toBe(45);
+    expect(optionTimeStopMinutes(30, 15, 6)).toBe(60);
+    // Near-expiry (<5 DTE) keeps tight theta guard
+    expect(optionTimeStopMinutes(30, 5, 2)).toBe(30);
+    expect(optionTimeStopMinutes(30, 15, 2)).toBe(45);
+    // Respects higher user-configured baseTimeStop
+    expect(optionTimeStopMinutes(90, 5, 2)).toBe(90);
   });
 });

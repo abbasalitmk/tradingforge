@@ -102,7 +102,7 @@ export class FreeRealtimeAnalyzer {
       if (atrMultiple < 0.6) {
         flags.push('TIGHT_STOP_NOISE_RISK');
         notes.push(`Stop is only ${(atrMultiple).toFixed(2)}x ATR; vulnerable to market noise`);
-      } else if (signal.style === 'INTRADAY' && atrMultiple > 3.0) {
+      } else if (signal.style === 'INTRADAY' && atrMultiple > 4.5) {
         flags.push('WIDE_INTRADAY_STOP');
         notes.push(`Stop is ${(atrMultiple).toFixed(2)}x ATR; requires large move to hit target`);
       } else {

@@ -520,11 +520,11 @@ describe('session discipline', () => {
     const fires = (i: number) => def.create().evaluate({
       instrumentKey: 'K', symbol: 'S', candles: bars.slice(0, i + 1), higherTf: [], clock: new FixedClock(new Date(closeOf(bars[i]!, '5m'))),
     });
-    // A bar where ORB fired on this bar and the two before it.
-    const i = bars.findIndex((_, k) => k > 2 && [k, k - 1, k - 2].every((j) => fires(j)?.side === 'BUY'));
+    // A bar where ORB fired on this bar and the one before it (freshBars = 2).
+    const i = bars.findIndex((_, k) => k > 1 && [k, k - 1].every((j) => fires(j)?.side === 'BUY'));
     expect(i).toBeGreaterThan(0);
     const age = signalAgeMs('ORB_SUPERTREND', 'BUY', bars.slice(0, i + 1), [], undefined, 5, { instrumentKey: 'K', symbol: 'S' });
-    expect(age).toBeGreaterThanOrEqual(2 * 5 * 60_000);
+    expect(age).toBeGreaterThanOrEqual(5 * 60_000);
     expect(signalAgeMs('ORB_SUPERTREND', 'SELL', bars.slice(0, i + 1), [], undefined, 5, { instrumentKey: 'K', symbol: 'S' })).toBe(0);
   });
 
@@ -733,15 +733,54 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
 
   it('ranks strategies for LIVE only on trades LIVE\'s own filters would have taken', () => {
     const cfg = { ...DEFAULT_AUTO, marketFilter: false, relativeStrength: true, htfBias: true, entryLocationFilter: true };
-    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['ENTRY_LOCATION', 'HTF_BIAS', 'OPTION_BIAS', 'OPTION_COST', 'REL_STRENGTH', 'VWAP_STRETCH']);
+    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'ENTRY_LOCATION', 'HTF_BIAS', 'OPTION_BIAS', 'OPTION_COST', 'REL_STRENGTH', 'VWAP_STRETCH']);
     // An F&O paper trade that overrode the option planner's veto never ranks a strategy for LIVE.
     expect(rankEligible(['OPTION_BIAS'], cfg)).toBe(false);
+    // An AI_REJECT paper trade never ranks a strategy for LIVE when aiReview is enabled.
+    expect(rankEligible(['AI_REJECT'], cfg)).toBe(false);
+    expect(rankEligible(['AI_REJECT'], { ...cfg, aiReview: false })).toBe(true);
+    expect(filterStudy([]).map((r) => r.filter)).toContain('AI_REJECT');
     // MARKET is off in LIVE, so a trade tagged only MARKET still counts; one LIVE would have refused does not.
     expect(rankEligible(['MARKET'], cfg)).toBe(true);
     expect(rankEligible(['HTF_BIAS'], cfg)).toBe(false);
     expect(rankEligible(['ENTRY_LOCATION', 'MARKET'], cfg)).toBe(false);
     expect(rankEligible(undefined, cfg)).toBe(true);
     expect(rankEligible(['HTF_BIAS'], { ...cfg, rankLiveEligibleOnly: false })).toBe(true);
+  });
+
+  it('blocks F&O-only option-chain strategies from leading cash equity trades', () => {
+    const oiVote = { strategyId: 'OI_WALL_REVERSAL', name: 'OI Wall', style: 'INTRADAY' as const, side: 'BUY' as const, confidence: 80, signal: null, reasons: [] };
+    const straddleVote = { strategyId: 'ORB_STRADDLE_OPT_FNO', name: 'ORB Straddle', style: 'INTRADAY' as const, side: 'BUY' as const, confidence: 80, signal: null, reasons: [] };
+    const fnoOn = { ...on, segments: { ...on.segments, fno: true } };
+    expect(canLead(oiVote, equity, on, paper, upBias)).toBe(false);
+    expect(canLead(straddleVote, equity, on, paper, upBias)).toBe(false);
+    expect(canLead(oiVote, index, fnoOn, paper, upBias)).toBe(true);
+    expect(canLead(straddleVote, index, fnoOn, paper, upBias)).toBe(true);
+    expect(decide(setup({ primaryStrategyId: 'OI_WALL_REVERSAL' }), equity, on, paper).blockers.join()).toContain('F&O-only');
+    expect(decide(setup({ primaryStrategyId: 'ORB_STRADDLE_OPT_FNO' }), equity, on, paper).blockers.join()).toContain('F&O-only');
+    expect(decide(setup({ primaryStrategyId: 'OI_WALL_REVERSAL' }), index, fnoOn, paper).blockers).toEqual([]);
+  });
+
+  it('invalidates ORB breakouts when live LTP falls back inside the opening range and trend setups that cross VWAP', () => {
+    const orbSig = {
+      id: 'sig1' as SignalId, instrumentKey: 'NSE_EQ|X', symbol: 'X', style: 'INTRADAY' as const, side: 'BUY' as const,
+      entry: 10_200 as Paise, stopLoss: 10_000 as Paise, target: 10_600 as Paise, atr: 1, confidence: 80, reasons: [],
+      indicators: { orbHigh: 101.5, orbLow: 99.5, vwap: 101.0 }, generatedAt: 0,
+    };
+    const orbSetup = setup({
+      primaryStrategyId: 'ORB_SUPERTREND', entry: 102, barCloseEntry: 102, stopLoss: 100, target: 106,
+      votes: [{ strategyId: 'ORB_SUPERTREND', name: 'ORB', style: 'INTRADAY', side: 'BUY', confidence: 80, signal: orbSig, reasons: [] }],
+    });
+    expect(repriceToMarket(orbSetup, 102.2).invalid).toBeNull();
+    expect(repriceToMarket(orbSetup, 101.4).invalid).toContain('inside opening range');
+
+    const stSig = { ...orbSig, indicators: { vwap: 101.0 } };
+    const stSetup = setup({
+      primaryStrategyId: 'SUPERTREND_MOMENTUM', entry: 102, barCloseEntry: 102, stopLoss: 100, target: 106,
+      votes: [{ strategyId: 'SUPERTREND_MOMENTUM', name: 'ST', style: 'INTRADAY', side: 'BUY', confidence: 80, signal: stSig, reasons: [] }],
+    });
+    expect(repriceToMarket(stSetup, 101.2).invalid).toBeNull();
+    expect(repriceToMarket(stSetup, 100.8).invalid).toContain('session VWAP');
   });
 
   it('warm-up LIVE promotion still needs liveTopMinTrades closed trades', () => {

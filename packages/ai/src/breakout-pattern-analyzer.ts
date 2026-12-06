@@ -118,7 +118,7 @@ export class BreakoutPatternAnalyzer {
     let verdict: 'CONFIRM' | 'CAUTION' | 'REJECT';
     let confidence: number;
 
-    if (flags.includes('COUNTER_VWAP_BIAS') || flags.includes('AGAINST_SUPERTREND')) {
+    if (flags.includes('COUNTER_VWAP_BIAS') || flags.includes('AGAINST_SUPERTREND') || flags.includes('INSIDE_RANGE_ENTRY')) {
       verdict = 'REJECT';
       confidence = 25;
     } else if (flags.length > 0) {

@@ -101,11 +101,11 @@ describe('session windows are enforced before any computation', () => {
     expect(p.evaluate({ ...ctx(candles, new FixedClock(new Date('2026-09-14T09:35:00Z'))), marketHoursEntry: true })).toBeNull();     // 15:05 IST
   });
 
-  it('is a morning trade: no breakout bar from 11:15 IST on 5m', () => {
+  it('is a morning trade: no breakout bar from 10:45 IST on 5m', () => {
     const p = new IntradayProfile(DEFAULT_INTRADAY);
-    // Breakout bar at 11:10 (fires) vs 11:15 (too late).
-    expect(p.evaluate({ ...ctx(orbDay({ insideBars: 20 }), clock(), dailyBars(4)), marketHoursEntry: true })).not.toBeNull();
-    expect(p.evaluate({ ...ctx(orbDay({ insideBars: 21 }), clock(), dailyBars(4)), marketHoursEntry: true })).toBeNull();
+    // Breakout bar at 10:40 (insideBars: 14 -> fires) vs 10:45 (insideBars: 15 -> too late).
+    expect(p.evaluate({ ...ctx(orbDay({ insideBars: 14 }), clock(), dailyBars(4)), marketHoursEntry: true })).not.toBeNull();
+    expect(p.evaluate({ ...ctx(orbDay({ insideBars: 15 }), clock(), dailyBars(4)), marketHoursEntry: true })).toBeNull();
     expect(new IntradayProfile({ ...DEFAULT_INTRADAY, lastEntryMinute: 12 * 60 })
       .evaluate({ ...ctx(orbDay({ insideBars: 21 }), clock(), dailyBars(4)), marketHoursEntry: true })).not.toBeNull();
     // The cutoff is a parameter: 10:00 excludes the default 10:00 breakout bar.
@@ -115,7 +115,7 @@ describe('session windows are enforced before any computation', () => {
   it('the 15m variant runs to 11:30 IST with the 30-min range and an opposite-end stop', () => {
     expect(ORB_SUPERTREND_15M.defaults['lastEntryMinute']).toBe(11 * 60 + 30);
     expect(ORB_SUPERTREND_15M.defaults['orbMinutes']).toBe(30);
-    expect(DEFAULT_INTRADAY.lastEntryMinute).toBe(11 * 60 + 15);
+    expect(DEFAULT_INTRADAY.lastEntryMinute).toBe(10 * 60 + 45);
   });
 });
 
@@ -174,11 +174,11 @@ describe('confluence requirements', () => {
     expect(new IntradayProfile({ ...loose, stopAtrMultiple: 99, rsiUpper: 101 } as typeof DEFAULT_INTRADAY).evaluate(ctx(vertical))).not.toBeNull();
   });
 
-  it('allows RSI up to 80 / down to 20 (strong opening breakouts are not exhaustion)', () => {
-    expect(DEFAULT_INTRADAY.rsiUpper).toBe(80);
-    expect(DEFAULT_INTRADAY.rsiLower).toBe(20);
-    expect(ORB_SUPERTREND_15M.defaults['rsiUpper']).toBe(80);
-    expect(ORB_SUPERTREND_15M.defaults['rsiLower']).toBe(20);
+  it('caps RSI at 74 / 26 to avoid chasing exhausted spikes (aligned with AI consensus)', () => {
+    expect(DEFAULT_INTRADAY.rsiUpper).toBe(74);
+    expect(DEFAULT_INTRADAY.rsiLower).toBe(26);
+    expect(ORB_SUPERTREND_15M.defaults['rsiUpper']).toBe(74);
+    expect(ORB_SUPERTREND_15M.defaults['rsiLower']).toBe(26);
     // The gate is live: this breakout's RSI (~63) fails a 60 ceiling.
     expect(new IntradayProfile({ ...DEFAULT_INTRADAY, rsiUpper: 60 }).evaluate(ctx(orbDay()))).toBeNull();
   });

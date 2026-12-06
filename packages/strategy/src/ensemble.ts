@@ -279,6 +279,35 @@ export function repriceToMarket(s: HybridSetup, ltp: number): { setup: HybridSet
   if (long ? ltp >= s.target : ltp <= s.target) {
     return { setup: { ...s, signalEntry, barCloseEntry }, invalid: `price ${fmt(ltp)} already past target ${fmt(s.target)}` };
   }
+  // Microstructure invalidation: if live LTP already fell back inside an ORB
+  // opening range or crossed to the wrong side of session VWAP after the bar
+  // closed on the trend side, the breakout / trend entry has already failed.
+  if (s.style === 'INTRADAY') {
+    const leadSig = s.votes.find((v) => v.strategyId === s.primaryStrategyId)?.signal;
+    const ind = leadSig?.indicators;
+    if (ind) {
+      if (s.primaryStrategyId.startsWith('ORB_')) {
+        const orbHigh = ind['orbHigh'];
+        const orbLow = ind['orbLow'];
+        if (long && orbHigh && orbHigh > 0 && ltp <= orbHigh) {
+          return { setup: { ...s, signalEntry, barCloseEntry }, invalid: `breakout failed — price ${fmt(ltp)} fell back inside opening range (ORH ${fmt(orbHigh)})` };
+        }
+        if (!long && orbLow && orbLow > 0 && ltp >= orbLow) {
+          return { setup: { ...s, signalEntry, barCloseEntry }, invalid: `breakdown failed — price ${fmt(ltp)} climbed back inside opening range (ORL ${fmt(orbLow)})` };
+        }
+      }
+      const leadDef = getStrategy(s.primaryStrategyId);
+      const vw = ind['vwap'];
+      if (!leadDef?.counterTrend && vw && vw > 0) {
+        if (long && barCloseEntry > vw && ltp < vw) {
+          return { setup: { ...s, signalEntry, barCloseEntry }, invalid: `trend invalidated — price ${fmt(ltp)} slipped below session VWAP ${fmt(vw)}` };
+        }
+        if (!long && barCloseEntry < vw && ltp > vw) {
+          return { setup: { ...s, signalEntry, barCloseEntry }, invalid: `trend invalidated — price ${fmt(ltp)} climbed above session VWAP ${fmt(vw)}` };
+        }
+      }
+    }
+  }
   const rewardRisk = Math.round((Math.abs(s.target - ltp) / Math.abs(ltp - s.stopLoss)) * 100) / 100;
   const entryPaise = rupeesToPaise(ltp);
   const votes = s.votes.map((v) => (v.strategyId === s.primaryStrategyId && v.signal
