@@ -38,7 +38,7 @@ describe('autonomous entry decision', () => {
 
   it('applies the user quality and reward:risk floors', () => {
     const d = decide(setup({ quality: 60, rewardRisk: 1.1 }), equity, on, paper);
-    expect(d.blockers).toEqual(expect.arrayContaining(['quality 60 < 70', 'R:R 1.10 < 1.5']));
+    expect(d.blockers).toEqual(expect.arrayContaining(['quality 60 < 70', 'R:R 1.10 < 1.7']));
   });
 
   it('waits for a setup to hold before trusting the forming bar', () => {
@@ -70,12 +70,15 @@ describe('autonomous entry decision', () => {
     expect(d.blockers).toEqual(expect.arrayContaining(['ORB_SUPERTREND not enabled', 'daily entry cap 5 reached']));
   });
 
-  it('gives PAPER its own wider caps so the ranking gets its sample', () => {
+  it('gives PAPER its own wider caps while preventing correlated strategy/side/sector bursts', () => {
     expect(decide(setup(), equity, on, { ...paper, entriesToday: 5 }).blockers).toEqual([]);
     expect(decide(setup(), equity, on, { ...paper, entriesToday: 100 }).blockers).toContain('daily entry cap 100 reached');
-    const busy = { total: 6, byStrategy: { ORB_SUPERTREND: 4 }, bySide: { BUY: 6, SELL: 0 } };
+    const busy = { total: 6, byStrategy: { ORB_SUPERTREND: 2 }, bySide: { BUY: 5, SELL: 1 } };
     expect(decide(setup(), equity, on, { ...paper, open: busy }).blockers).toEqual([]);
-    expect(decide(setup(), equity, on, { ...paper, open: { ...busy, total: 20 } }).blockers).toContain('20 positions open (max 20)');
+    expect(decide(setup(), equity, on, { ...paper, open: { ...busy, total: 10 } }).blockers).toContain('10 positions open (max 10)');
+    expect(decide(setup(), equity, on, { ...paper, open: { ...busy, byStrategy: { ORB_SUPERTREND: 3 } } }).blockers).toContain('3 open from ORB_SUPERTREND (max 3)');
+    expect(decide(setup(), equity, on, { ...paper, open: { ...busy, bySide: { BUY: 6, SELL: 0 } } }).blockers).toContain('6 long positions open (max 6)');
+    expect(decide(setup(), { ...equity, sector: 'Banking' }, on, { ...paper, open: { ...busy, bySector: { Banking: 3 } } }).blockers).toContain('3 open in Banking (max 3 per sector)');
     // Session caps are LIVE's; a losing record pauses a strategy only in LIVE.
     expect(decide(setup(), equity, on, { ...paper, session: 'AFTERNOON' as const, entriesBySession: { MORNING: 5, AFTERNOON: 3 } }).blockers).toEqual([]);
     expect(decide(setup(), equity, on, { ...paper, record: () => ({ trades: 25, expectancyR: -0.12 }) }).blockers).toEqual([]);
@@ -340,8 +343,8 @@ describe('autonomous entry decision', () => {
     const paperDecision = decide(setup(tightIndexStop), index, aggPaper, paper);
     expect(paperDecision.route).toBe('FNO');
     expect(paperDecision.blockers).toEqual([]);
-    // Cash equity stops under minStopPct (1% default) still block even on aggressive PAPER.
-    expect(decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, aggPaper, paper).blockers.join()).toMatch(/min 1%/);
+    // Cash equity stops under minStopPct (1.15% default) still block even on aggressive PAPER.
+    expect(decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, aggPaper, paper).blockers.join()).toMatch(/min 1\.15%/);
     // In LIVE, F&O stays blocked when segments.fno is off and uses the separate FNO ranking when on.
     const liveFnoOnly = {
       ...paper,
@@ -650,7 +653,8 @@ describe('session discipline', () => {
   it('defaults paperCapital to 2 lakh (200,000) and achievable targetR / top-5 ranking even for older persisted configs', () => {
     const { paperCapital: _omit, ...legacy } = DEFAULT_AUTO;
     expect(DEFAULT_AUTO.paperCapital).toBe(200_000);
-    expect(DEFAULT_AUTO.targetR).toBe(1.8);
+    expect(DEFAULT_AUTO.targetR).toBe(1.9);
+    expect(DEFAULT_AUTO.minRewardRisk).toBe(1.7);
     expect(DEFAULT_AUTO.liveTopStrategies).toBe(8);
     expect(AutoConfigSchema.parse(legacy).paperCapital).toBe(200_000);
     expect(AutoConfigSchema.parse({ ...legacy, paperCapital: 500_000 }).paperCapital).toBe(500_000);
@@ -687,6 +691,33 @@ describe('session discipline', () => {
     });
     expect(late.target).toBe(110);
     expect(late.rewardRisk).toBe(2.5);
+  });
+
+  it('snaps trend targets inside close overhead PDH (<1.1R) and exhausted afternoon moves so decide() skips <1.7R setups', () => {
+    const mkBar = (date: string, i: number, o: number, h: number, l: number, c: number) => ({
+      ts: Date.parse(`${date}T09:15:00+05:30`) + i * 300_000, open: o, high: h, low: l, close: c, volume: 1000,
+    });
+    const closed = [
+      mkBar('2026-01-05', 0, 100, 101.8, 99, 101), // PDH at 101.8 (only +0.9R above entry 100 with stop 98!)
+      mkBar('2026-01-05', 1, 101, 101.5, 100, 101.2),
+      ...Array.from({ length: 15 }, (_, i) => mkBar('2026-01-06', i, 99.5, 100.2, 99.2, 100.0)),
+    ];
+    const sig = {
+      id: 'sig' as SignalId, instrumentKey: 'K', symbol: 'S', style: 'INTRADAY' as const, side: 'BUY' as const,
+      entry: 10_000 as Paise, stopLoss: 9_800 as Paise, target: 10_380 as Paise, atr: 1, confidence: 80, reasons: [], indicators: {}, generatedAt: 0,
+    };
+    const vote = { strategyId: 'ORB_SUPERTREND', name: 'ORB', style: 'INTRADAY' as const, side: 'BUY' as const, confidence: 80, signal: sig, reasons: [] };
+    const snapped = restateTarget(setup({ entry: 100, stopLoss: 98, target: 103.8, votes: [vote] }), 1.9, {
+      closed, useStructureTarget: true,
+    });
+    expect(snapped.target).toBeCloseTo(101.6, 2); // 101.8 - 0.1 * 2 = 101.6 (0.8R)
+    expect(snapped.rewardRisk).toBe(0.8);
+    expect(decide({ ...setup(), target: snapped.target, rewardRisk: snapped.rewardRisk }, equity, on, paper).blockers).toContain('R:R 0.80 < 1.7');
+
+    // Late-afternoon entry cutoff (13:45 IST = 825 min) blocks cash equity intraday but leaves F&O and swing open.
+    expect(decide(setup(), equity, on, { ...paper, minutesIst: 825 }).blockers.join()).toContain('past 13:45 IST intraday entry cutoff');
+    expect(decide(setup(), equity, on, { ...paper, minutesIst: 820 }).blockers).toEqual([]);
+    expect(decide(setup(), index, { ...on, segments: { ...on.segments, fno: true } }, { ...paper, minutesIst: 840 }).blockers).toEqual([]);
   });
 });
 

@@ -178,10 +178,21 @@ export function structureTarget(
   const dir = long ? 1 : -1;
   const session = candles.slice(sessionStartIndex(candles));
   const levels = liquidityLevels(candles, a, { withRound: false });
-  if (session.length > 0) {
-    levels.push(long
-      ? { kind: 'EQH', price: Math.max(...session.map((b) => b.high)), side: 'HIGH' }
-      : { kind: 'EQL', price: Math.min(...session.map((b) => b.low)), side: 'LOW' });
+  // Only treat today's single session high/low as overhead resistance/support once it has
+  // stood unchallenged for at least 6 bars (30 min); a fresh 1–5 bar impulse extreme on a
+  // pullback setup is the trend leg being continued, not a double-top ceiling.
+  if (session.length > 6) {
+    let extIdx = 0;
+    for (let i = 1; i < session.length; i++) {
+      if (long ? session[i]!.high >= session[extIdx]!.high : session[i]!.low <= session[extIdx]!.low) {
+        extIdx = i;
+      }
+    }
+    if (session.length - 1 - extIdx >= 6) {
+      levels.push(long
+        ? { kind: 'EQH', price: session[extIdx]!.high, side: 'HIGH' }
+        : { kind: 'EQL', price: session[extIdx]!.low, side: 'LOW' });
+    }
   }
   const from = entry + dir * (o.minR ?? 0.5) * risk;
   let best: LiquidityLevel | null = null;

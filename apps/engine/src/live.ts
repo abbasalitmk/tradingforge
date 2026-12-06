@@ -29,7 +29,7 @@ export const AutoConfigSchema = z.object({
   }),
   /** Hybrid setup quality (0-100) required before acting. */
   minQuality: z.number().min(40).max(100),
-  minRewardRisk: z.number().min(1).max(10),
+  minRewardRisk: z.number().min(1).max(10).default(1.7),
   /**
    * Reward:risk once round-trip charges are counted (reward minus costs over
    * risk plus costs). Charges are ~0.15% of turnover whatever the size, so on a
@@ -90,7 +90,7 @@ export const AutoConfigSchema = z.object({
    * stocks), trades with stops of 1% or more did ~0.1R a trade better than
    * tighter ones in both years. 0 turns it off.
    */
-  minStopPct: z.number().min(0).max(5).default(1),
+  minStopPct: z.number().min(0).max(5).default(1.15),
   /**
    * Move a stop that sits on a stop cluster (previous-day high/low, opening
    * range, equal highs/lows, a round number) just beyond the sweep zone, if
@@ -131,7 +131,7 @@ export const AutoConfigSchema = z.object({
    * winners more than they add wins. The cap, not a lower multiple, is what
    * keeps a target realistic for the day.
    */
-  targetR: z.number().min(0).max(6).default(1.8),
+  targetR: z.number().min(0).max(6).default(1.9),
   /**
    * Cap intraday targets at this multiple of prior-day 14d Daily ATR from
    * today's open (0 turns off). Scaled down cleanly by remaining session time
@@ -269,15 +269,18 @@ export const AutoConfigSchema = z.object({
   paperAggressive: z.boolean().default(true),
   /**
    * Context filters aggressive PAPER applies anyway, whenever LIVE applies them
-   * too. Empty (the owner's choice, 3 Dec 2026): PAPER trades every setup and
-   * only tags the filters it fails, so it keeps entering whatever the NIFTY is
-   * doing. The trade study found entries against the NIFTY or against the
-   * stock's own day lost (−15R over 94 trades vs +0.39R a trade for the 35 LIVE
-   * would take); LIVE refuses them and the LIVE ranking ignores them, so
-   * listing `MARKET` / `ENTRY_LOCATION` here makes PAPER mirror LIVE.
+   * too. Empty: PAPER trades every setup and tags the filters it fails so
+   * `filterStudy` keeps measuring them while `rankLiveEligibleOnly` excludes
+   * enforced-filter failures from LIVE strategy promotion.
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION'])).default([]),
-  paperMaxOpenPositions: z.number().int().min(1).max(50).default(20),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'AI_REJECT'])).default([]),
+  paperMaxOpenPositions: z.number().int().min(1).max(50).default(10),
+  /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (prevents correlated single-bar bursts). */
+  paperMaxPerStrategy: z.number().int().min(1).max(50).default(3),
+  paperMaxSameSide: z.number().int().min(1).max(50).default(6),
+  paperMaxPerSector: z.number().int().min(1).max(50).default(3),
+  /** Latest IST minute (e.g. 825 = 13:45 IST) for new cash intraday entries so positions have >=80m runway before 15:05 square-off. 0 = use SESSION.ENTRY_END (14:45). */
+  lastIntradayEntryMin: z.number().int().min(0).max(905).default(825),
   /** Virtual capital (₹) for PAPER sizing; PAPER also skips spend-per-trade and deployed ceilings. */
   paperCapital: z.number().min(10_000).max(10_000_000).default(200_000),
   liveTopStrategies: z.number().int().min(1).max(36).default(8),
@@ -319,14 +322,14 @@ export const AutoConfigSchema = z.object({
   offWindowQuality: z.boolean().default(true),
   offWindowMinQuality: z.number().int().min(0).max(100).default(90),
   offWindowMinAgreeing: z.number().int().min(0).max(10).default(1),
-  /** Snap intraday targets just inside overhead structural resistance (PDH/ORH/EQH/day-high) when >= 1.1R away. */
+  /** Snap intraday targets just inside overhead structural resistance (PDH/ORH/EQH/stale day-high) when >= 0.6R away. */
   structureTargetCap: z.boolean().default(true),
   /** While this engine is armed LIVE, keep a shadow PAPER track running so every strategy keeps building ranking evidence. */
   paperShadowWhenLive: z.boolean().default(true),
   /** Run AI consensus review on entries (enforced in LIVE; recorded in PAPER unless aiEnforcePaper is on). */
   aiReview: z.boolean().default(true),
-  /** Apply AI REJECT/CAUTION verdicts in PAPER mode as well as LIVE. */
-  aiEnforcePaper: z.boolean().default(false),
+  /** Apply AI REJECT/CAUTION verdicts in PAPER mode as well as LIVE (uses zero-cost local ensemble unless aiLlmInPaper is on). */
+  aiEnforcePaper: z.boolean().default(true),
   /** Consult external LLMs (Gemini/Grok/Groq) on PAPER entries too (otherwise local models only in PAPER). */
   aiLlmInPaper: z.boolean().default(false),
   /**
@@ -402,7 +405,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   maxPrice: 500000,
   segments: { intraday: true, swing: false, fno: false },
   minQuality: 70,
-  minRewardRisk: 1.5,
+  minRewardRisk: 1.7,
   minNetRewardRisk: 1.25,
   confirmSeconds: 6,
   strategies: [],
@@ -417,14 +420,14 @@ export const DEFAULT_AUTO: AutoConfig = {
   htfBiasStrict: false,
   maxVwapStretchAtr: 5,
   maxSetupAgeMin: 10,
-  minStopPct: 1,
+  minStopPct: 1.15,
   stopClusterGuard: true,
   marketFilter: false,
   marketAboveOpen: true,
   marketFlatRsPct: MARKET_FLAT_RS_DEFAULT,
   marketAgainstRsPct: MARKET_AGAINST_RS_DEFAULT,
   relativeStrength: true,
-  targetR: 1.8,
+  targetR: 1.9,
   maxTargetDailyAtr: 1.25,
   minRoomDailyAtr: 0.5,
   maxEntryChaseAtr: 0.5,
@@ -450,7 +453,11 @@ export const DEFAULT_AUTO: AutoConfig = {
   retestBars: 3,
   liveFromPaper: true,
   paperMaxEntriesPerDay: 100,
-  paperMaxOpenPositions: 20,
+  paperMaxOpenPositions: 10,
+  paperMaxPerStrategy: 3,
+  paperMaxSameSide: 6,
+  paperMaxPerSector: 3,
+  lastIntradayEntryMin: 825,
   paperAggressive: true,
   paperRespectFilters: [],
   paperCapital: 200_000,
@@ -469,7 +476,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   structureTargetCap: true,
   paperShadowWhenLive: true,
   aiReview: true,
-  aiEnforcePaper: false,
+  aiEnforcePaper: true,
   aiLlmInPaper: false,
   exitMode: 'TRAIL_R',
   trailStartR: 1,
@@ -939,6 +946,8 @@ export interface DecisionContext {
   readonly verdict?: (strategyId: string) => { status: 'APPROVED' | 'VALIDATED' | 'REJECTED'; oosExpectancyR: number | null } | null;
   /** Target (R) learned from paper excursions for this strategy; null = use `targetR`. Read in LIVE only. */
   readonly learnedTargetR?: (strategyId: string, style?: RankCategory) => number | null;
+  /** Current IST minute of day (0–1439) for intraday late-afternoon runway enforcement. */
+  readonly minutesIst?: number;
 }
 
 /** Where a setup of this style on this target would be entered, or why it cannot be. */
@@ -1320,6 +1329,11 @@ export function decide(
   blockers.push(...strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, isStrongSetup(setup, cfg, ctx, rankKey)));
   const dailyCap = paper ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
   if (ctx.entriesToday >= dailyCap) blockers.push(`daily entry cap ${dailyCap} reached`);
+  if (setup.style === 'INTRADAY' && route !== 'FNO' && cfg.lastIntradayEntryMin > 0 && ctx.minutesIst !== undefined && ctx.minutesIst >= cfg.lastIntradayEntryMin) {
+    const hh = String(Math.floor(cfg.lastIntradayEntryMin / 60)).padStart(2, '0');
+    const mm = String(cfg.lastIntradayEntryMin % 60).padStart(2, '0');
+    blockers.push(`past ${hh}:${mm} IST intraday entry cutoff — insufficient runway before 15:05 square-off`);
+  }
   // Between the LIVE intraday entry sessions only the strongest intraday setups go
   // (swing delivery trades are multi-day and exempt from intraday session caps).
   if (setup.style === 'INTRADAY' && !paper && ctx.session === null && cfg.offWindowQuality) {
@@ -1341,7 +1355,7 @@ export function decide(
   if (ctx.open) {
     const maxOpen = paper ? cfg.paperMaxOpenPositions : cfg.maxOpenPositions;
     const [perStrategy, perSide, perSector] = paper
-      ? [cfg.paperMaxOpenPositions, cfg.paperMaxOpenPositions, cfg.paperMaxOpenPositions]
+      ? [cfg.paperMaxPerStrategy, cfg.paperMaxSameSide, cfg.paperMaxPerSector]
       : [cfg.maxPerStrategy, cfg.maxSameSide, cfg.maxPerSector];
     if (ctx.open.total >= maxOpen) blockers.push(`${ctx.open.total} positions open (max ${maxOpen})`);
     const byLead = ctx.open.byStrategy[setup.primaryStrategyId] ?? 0;
@@ -1444,16 +1458,22 @@ export function restateTarget(s: HybridSetup, r: number, opts?: TargetRestateOpt
     };
   }
 
-  // Empirical remaining-move cap (30th-percentile reachable move before 15:05 IST).
+  // Empirical remaining-move cap (active movers scale ~1.5x unconditional 30th-percentile range;
+  // never fabricate an artificial upward floor so genuinely exhausted setups fall below minRewardRisk and skip).
   if (opts?.minutesIst != null && opts.dailyAtr && opts.dailyAtr > 0 && opts.dayOpen && opts.dayOpen > 0 && risk > 0) {
     const entryRs = paiseToRupees(lead.signal.entry);
     const remAtr = remainingMoveAtr(lead.signal.side, entryRs, opts.dayOpen, opts.dailyAtr, opts.minutesIst, 30);
     if (remAtr !== null && remAtr > 0) {
-      const remCap = Math.round((entryRs + dir * remAtr * opts.dailyAtr * 1.15) * 100);
-      const minSensibleTarget = Math.round(lead.signal.entry + dir * risk * 1.25);
-      const boundedCap = dir === 1 ? Math.max(remCap, minSensibleTarget) : Math.min(remCap, minSensibleTarget);
-      if (dir === 1 ? target > boundedCap : target < boundedCap) {
-        target = boundedCap;
+      const remCap = Math.round((entryRs + dir * remAtr * opts.dailyAtr * 1.5) * 100);
+      if (dir === 1 ? remCap <= lead.signal.entry : remCap >= lead.signal.entry) {
+        return {
+          ...s,
+          rewardRisk: 0,
+          invalidReason: `empirical remaining move exhausted (${remAtr.toFixed(2)}× ADR left before square-off)`,
+        };
+      }
+      if (dir === 1 ? target > remCap : target < remCap) {
+        target = remCap;
         adrCapped = true;
         extraReasons.push(`target capped to empirical remaining move (${remAtr.toFixed(2)}× ADR)`);
       }
@@ -1461,16 +1481,17 @@ export function restateTarget(s: HybridSetup, r: number, opts?: TargetRestateOpt
   }
 
   // Structural target snapping: pull target just inside overhead resistance/support
-  // (PDH/PDL, ORH/ORL, EQH/EQL, session high/low) when it still preserves >= 1.1R.
+  // (PDH/PDL, ORH/ORL, EQH/EQL, stale >=30m session extreme) from 0.6R onward so close walls
+  // reduce R:R below minRewardRisk and cause decide() to skip rather than trade straight into supply.
   if (opts?.useStructureTarget && opts.closed && opts.closed.length >= 16 && risk > 0) {
     const entryRs = paiseToRupees(lead.signal.entry);
     const stopRs = paiseToRupees(lead.signal.stopLoss);
     const targetRs = paiseToRupees(target as typeof lead.signal.target);
-    const snapped = structureTarget(lead.signal.side, entryRs, stopRs, targetRs, opts.closed, { minR: 1.1, bufferR: 0.1 });
+    const snapped = structureTarget(lead.signal.side, entryRs, stopRs, targetRs, opts.closed, { minR: 0.6, bufferR: 0.1 });
     if (snapped) {
       const snappedPaise = Math.round(snapped.target * 100);
       const snappedRR = ((snappedPaise - lead.signal.entry) * dir) / risk;
-      if (snappedRR >= 1.1 && (dir === 1 ? snappedPaise < target : snappedPaise > target)) {
+      if (snappedRR > 0 && (dir === 1 ? snappedPaise < target : snappedPaise > target)) {
         target = snappedPaise;
         adrCapped = true;
         extraReasons.push(`target snapped inside ${snapped.level.kind} ₹${snapped.level.price.toFixed(2)}`);
@@ -1699,7 +1720,7 @@ export class LiveAnalyzer {
           })(),
           invalidReason: s.invalidReason ?? null,
         };
-        const d = decide(base, t, cfg, ctx);
+        const d = decide(base, t, cfg, { ...ctx, minutesIst: nowMins });
         setups.push({
           ...base, route: d.route, blockers: d.blockers, eligible: d.route !== null && d.blockers.length === 0,
           ...(d.paperSkipped ? { paperSkipped: d.paperSkipped } : {}),

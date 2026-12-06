@@ -68,8 +68,14 @@ describe('hybrid analysis', () => {
       const input = { instrumentKey: 'K', symbol: 'S', intraday: series.slice(0, i + 1), daily: dailies, clock: new FixedClock(new Date(closeOf(series[i]!, '5m'))) };
       return { input, r: analyzeHybrid(input) };
     };
-    const busy = [...series.keys()].slice(100).map(firingAt)
-      .find(({ r: x }) => x.votes.filter((v) => v.style === 'INTRADAY' && v.signal && !getStrategy(v.strategyId)?.voteOnly).length >= 2);
+    let busy: ReturnType<typeof firingAt> | undefined;
+    for (let i = 100; i < series.length; i++) {
+      const cur = firingAt(i);
+      if (cur.r.votes.filter((v) => v.style === 'INTRADAY' && v.signal && !getStrategy(v.strategyId)?.voteOnly).length >= 2) {
+        busy = cur;
+        break;
+      }
+    }
     expect(busy).toBeDefined();
     const { input, r: base } = busy!;
     const top = base.best.INTRADAY!.primaryStrategyId;
@@ -85,10 +91,15 @@ describe('hybrid analysis', () => {
   });
 
   it('ignores votes from strategies that may not vote (failed validation)', () => {
-    const busy = [...series.keys()].slice(100).map((i) => {
+    let busy: { input: Parameters<typeof analyzeHybrid>[0]; r: ReturnType<typeof analyzeHybrid> } | undefined;
+    for (let i = 100; i < series.length; i++) {
       const input = { instrumentKey: 'K', symbol: 'S', intraday: series.slice(0, i + 1), daily: dailies, clock: new FixedClock(new Date(closeOf(series[i]!, '5m'))) };
-      return { input, r: analyzeHybrid(input) };
-    }).find(({ r: x }) => x.best.INTRADAY && [...x.best.INTRADAY.agreeing, ...x.best.INTRADAY.conflicting].length > 0);
+      const r = analyzeHybrid(input);
+      if (r.best.INTRADAY && [...r.best.INTRADAY.agreeing, ...r.best.INTRADAY.conflicting].length > 0) {
+        busy = { input, r };
+        break;
+      }
+    }
     expect(busy).toBeDefined();
     const { input, r: base } = busy!;
     const muted = [...base.best.INTRADAY!.agreeing, ...base.best.INTRADAY!.conflicting][0]!;

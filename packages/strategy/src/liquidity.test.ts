@@ -76,4 +76,25 @@ describe('structure-aware targets', () => {
     expect(structureTarget('BUY', 102, 101, 102.8, candles)).toBeNull();
     expect(structureTarget('BUY', 102.9, 102, 106, candles)).toBeNull();
   });
+
+  it('does not squash pullback targets below a fresh impulse high, but caps under a stale >=30m session ceiling', () => {
+    const prior: Bar[] = [[98, 99, 97, 98.5], [98.5, 99.5, 98, 99]]; // PDH = 99.5 (well below entry)
+    // Fresh impulse high at bar 14 (only 1 bar ago): pullback at bar 15 should NOT be capped below 104.6
+    const freshPullback: Bar[] = [
+      ...Array.from({ length: 14 }, (): Bar => [100, 101, 99.8, 100.5]),
+      [101, 104.6, 100.8, 104.2],
+      [104.2, 104.3, 102.8, 103.0],
+    ];
+    expect(structureTarget('BUY', 103, 102, 105, [...day('2026-01-05', prior), ...day('2026-01-06', freshPullback)], { minR: 0.6 })).toBeNull();
+
+    // Stale morning high at bar 4 (11 bars / 55 min ago): acts as real overhead supply
+    const staleCeiling: Bar[] = [
+      [100, 101, 99.8, 100.5], [100.5, 101.2, 100.2, 101], [101, 101.5, 100.8, 101.2], [101.2, 102, 101, 101.8],
+      [101.8, 104.6, 101.5, 103.5], // bar 4 high = 104.6
+      ...Array.from({ length: 11 }, (): Bar => [102.5, 103.2, 102.0, 102.8]),
+    ];
+    const capped = structureTarget('BUY', 103, 102, 105, [...day('2026-01-05', prior), ...day('2026-01-06', staleCeiling)], { minR: 0.6 });
+    expect(capped?.level.kind).toBe('EQH');
+    expect(capped!.target).toBeCloseTo(104.5, 6);
+  });
 });

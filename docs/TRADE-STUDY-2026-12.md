@@ -252,11 +252,9 @@ slippage 0.09R as observed; charges scaled to the new risk).
 
 ---
 
-## 8. Full 275-Trade Audit & F&O Study (20 Nov – 4 Dec 2026)
+## 8. Full 275-Trade Audit, Study Verification & Non-`MARKET` Root Causes (20 Nov – 4 Dec 2026)
 
-With the Dec 3 afternoon and full Dec 4 sessions added (275 closed trades total:
-207 equity intraday, 23 F&O intraday, 45 equity swing), nine concrete system
-and strategy flaws were isolated and fixed (verified across 44 test files / 823 tests):
+With the full Dec 3 (44 equity intraday trades, −6.71R; 34 manual swing closes, −2.26R) and Dec 4 (40 equity intraday, −7.80R; 16 F&O, −0.77R) sessions included (**275 closed trades total**: 207 equity intraday, 23 F&O intraday, 45 equity swing), every claim in earlier sections (§1–§7) was re-audited **strictly excluding `MARKET` / NIFTY-direction filtering (`marketFilter: false`)**, since strong individual stocks frequently rally against a falling index.
 
 | Segment / Period | Trades | Win % | Avg R | Total R | PF (R) | Net ₹ |
 |---|---|---|---|---|---|---|
@@ -267,14 +265,35 @@ and strategy flaws were isolated and fixed (verified across 44 test files / 823 
 | PAPER F&O intraday (Dec 4) | 16 | 43.8% | −0.048 | −0.77 | 0.89 | −5,810 |
 | PAPER equity swing (all MANUAL) | 45 | 17.8% | −0.048 | −2.17 | 0.37 | −2,820 |
 
-### Implemented fixes (6 Dec 2026)
+### 8.1 Where earlier sections (§2–§6) disagreed with full 275-trade reality
 
-1. **Strict F&O-only strategy isolation (`fnoOnly: true`)**: `OI_WALL_REVERSAL`, `ORB_STRADDLE_OPT_FNO`, `GAMMA_WALL_BREAKOUT_FNO`, and `VWAP_OI_TREND_FNO` leaked into cash equity via shared `candleSource.options` (losing −3.44R / −₹13,719 on Dec 4 equity). Equity analyzers now receive `options: () => null` and `canLead()`/`decide()` restrict `fnoOnly` strategies to `route === 'FNO'`.
-2. **F&O `TRAIL_R` exit wiring (`optionTrailStartR: 0.90`, `optionTrailGapR: 0.55`)**: `enterFno()` had stayed on legacy `stagedTrail` (`breakevenR: 1.3`, `breakevenLockR: 0.35`, `trailFromR: 1.6`), giving back 1.0–1.25R on NIFTY/BANKNIFTY winners and leaving +1.03R RELIANCE / +1.01R TCS options unprotected until `TIME_STOP`. Wiring option-calibrated `TRAIL_R` adds ~+2.5R across the 23 F&O trades.
-3. **F&O DTE-scaled time-stop fix (`optionTimeStopMinutes`)**: `fnoTfMin * 5` left 5m strategies on 25-DTE monthly options stuck at a 30-min guillotine (12/23 F&O exits were `TIME_STOP`, 0% WR, −4.10R). Monthly options (≥10 DTE) now get ≥60m (5m) / ≥75m (15m); mid-DTE (5–9) get 45m / 60m; near-expiry (<5 DTE) keep 30m / 45m.
-4. **F&O PAPER risk-parity cap (`sizeFno`)**: 1-lot PAPER fallback no longer admits oversized stock-option lots (>2% capital risk or >20% capital outlay), eliminating 4.1× single-lot risk blowups (e.g. PAYTM 1720 PE −₹6,807).
-5. **Failed-breakout & VWAP-reversal invalidation (`repriceToMarket` + post-AI check)**: Live LTP falling back inside ORH/ORL (`INSIDE_RANGE_ENTRY`: 1/6 wins, −3.80R) or crossing the wrong side of session VWAP (`COUNTER_VWAP_BIAS`: 0/4 wins, −3.76R) now invalidates the setup before entry; `BreakoutPatternAnalyzer` upgrades `INSIDE_RANGE_ENTRY` to `REJECT`.
-6. **Intraday Relative Strength from today's open (`intradayChangePct`)**: `REL_STRENGTH` used `prevClose` (dominated by overnight gaps), blocking 5/5 winners on Dec 4 (+3.31R) and +4.50R (PF 1.61) overall. `relStrengthPct` now measures pure intraday performance from today's 09:15 open.
-7. **`AI_REJECT` tracking & `WIDE_INTRADAY_STOP` calibration**: `AI=REJECT` averaged −0.683R (16.7% WR, PF 0.09, −8.20R) and is now tagged in `paperSkipped` (`AI_REJECT`), excluded from LIVE rankings, and tracked in `filterStudy()`. `FreeRealtimeAnalyzer` raises `WIDE_INTRADAY_STOP` from 3.0× to 4.5× 5m ATR because 1.5–2.5% structural stops won across 4/4 days (+0.286R, PF 2.12).
-8. **Post-loss re-entry cooldown (`lossReentryCooldownMin: 30`)**: Re-entering a symbol after a same-day loss averaged −0.382R (33% WR). Loss exits now enforce a 30-minute cooldown while win exits keep 5 minutes.
-9. **Strategy tightening (`ORB_SUPERTREND` & `OI_WALL_REVERSAL`)**: `ORB_SUPERTREND` tightens RSI 74/26, `freshBars: 2`, 5m cutoff 10:45 IST, and mandatory VWAP alignment; `OI_WALL_REVERSAL` requires price-action rejection (`rejectionWick >= 0.25` or `closeLocation >= 0.60`), `minConfidence: 70`, and blocks fades against strong chain bias (`>= 40`).
+1. **`MARKET` filter (`marketFilter: true`) was masking real engineering bugs, not providing robust edge**: Once F&O-on-equity leaks and `AI=REJECT` are removed (`n = 191`), adding `MARKET` actually **worsened** overall expectancy from **−0.048R (PF 0.90)** to **−0.065R (PF 0.86)**. `marketFilter` is now `false` by default and live on both engines; relative strength from today's 09:15 open (`intradayChangePct`) captures index outperformance without blocking counter-NIFTY stock leaders.
+2. **Target squashing (`R:R 1.50–1.69`) vs §3's *"realistic 1.75R target"* claim**: On Dec 4, **30 of 40 trades (75%)** had planned `R:R < 1.70` because (a) `remainingMoveAtr(..., 30)` capped wide-stop setups down using unconditional 30%-quantile random-stock ranges with a fake `1.25R` floor, and (b) `structureTarget` treated a pullback's own 1-bar-ago impulse high as an `EQH` ceiling while ignoring `PDH/PDL` walls closer than `1.1R`. Across all 207 equity trades (`marketFilter: false`):
+   - `Planned R:R < 1.50` (`n = 5`): **20.0% WR, −0.824R, −4.12R, PF 0.02 (−₹16,459)**
+   - `Planned R:R 1.50–1.69` (`n = 86`): **44.2% WR, −0.207R, −17.77R, PF 0.60 (−₹74,625)**
+   - **`Planned R:R 1.70–2.25` (`n = 88`, clean)**: **56.8% WR, +0.188R, +16.56R, PF 1.51 (+₹54,839) — positive on 7/7 leave-one-day-out splits!**
+3. **Unbounded PAPER burst concentration (`paperMaxOpenPositions: 50`) & `autoUniverseSize: 200` rotation lag**: `decide()` set `[perStrategy, perSide, perSector] = [50, 50, 50]` in PAPER while VPS `settings:equity` scanned 212 symbols (`> ANALYZE_PER_CYCLE = 60`). The first `< 8` concurrent ranked positions made **+12.14R (+₹50,751, 52.6% WR)**, whereas positions opened when `≥ 8` were already held (`n = 129` lower-tier leftovers & correlated single-bar strategy bursts) lost **−32.98R (−₹120,309)**, and 23 trades with `> 0.06%` stale-cycle entry slippage lost **−0.334R (PF 0.41, −₹21,608)**.
+4. **Late-afternoon runway collapse (`≥ 13:45 IST`)**: §2 dismissed time-of-day as noise, yet entries at/after `13:45 IST` have `< 80` minutes before `15:05` `EOD_SQUARE_OFF` (vs `81m` median winner hold); MFE collapsed to `0.43R` and entries lost **−5.11R (PF 0.42, −₹15,899)**.
+
+### 8.2 Leave-one-day-out proof (`marketFilter: false` throughout)
+
+| Rule Stack (`marketFilter: false` on every row) | Trades | Win % | Avg R | Total R | PF (R) | Net ₹ | LOO Splits > 0 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0. All equity intraday baseline | 207 | 45.4% | −0.101 | −20.84 | 0.79 | −69,558 | 0 / 10 |
+| 1. Isolate F&O-only strategies + block `AI=REJECT` | 191 | 47.6% | −0.048 | −9.20 | 0.90 | −25,046 | 0 / 10 |
+| 2. + PAPER burst caps (`10` open / `3` per-strategy / `6` per-side) | 105 | **54.3%** | **+0.149** | **+15.69** | **1.42** | **+65,985** | **10 / 10** |
+| 3. + `HTF_BIAS` & `ENTRY_LOCATION` + `R:R ∈ [1.70, 2.25]` + `Entry < 13:45` | 64 | **59.4%** | **+0.309** | **+19.76** | **1.93** | **+69,809** | **7 / 7** |
+| 4. **Combined (Step 2 + Step 3, zero `MARKET` filter)** | **52** | **61.5%** | **+0.406** | **+21.13** | **2.41** | **+74,787** | **7 / 7** |
+
+### 8.3 All implemented fixes (6 Dec 2026)
+
+1. **Strict F&O-only strategy isolation (`fnoOnly: true`)**: `OI_WALL_REVERSAL`, `ORB_STRADDLE_OPT_FNO`, `GAMMA_WALL_BREAKOUT_FNO`, and `VWAP_OI_TREND_FNO` isolated from cash equity (`options: () => null` on equity analyzers + `canLead()`/`decide()` route guard).
+2. **Eliminate target squashing & enforce `minRewardRisk: 1.7` / `targetR: 1.9`**:
+   - `structureTarget` (`liquidity.ts`) no longer treats a fresh `< 30m` impulse high/low on a pullback as an `EQH/EQL` ceiling, and snaps from `0.6R` onward (`restateTarget`) so close `PDH/PDL` walls drop `rewardRisk < 1.7` and skip cleanly instead of trading into overhead supply.
+   - `restateTarget` (`live.ts`) scales `remainingMoveAtr` for active movers (`1.5×`) and removes the artificial `1.25R` upward floor so genuinely exhausted setups skip instead of entering at `1.50–1.65R`.
+3. **PAPER burst & universe discipline (`paperMaxOpenPositions: 10`, `paperMaxPerStrategy: 3`, `paperMaxSameSide: 6`, `paperMaxPerSector: 3`) + `targetsThisCycle` priority**: Stops single-strategy correlated bursts in PAPER and prioritizes active setups/open positions every 2s cycle; live VPS `autoUniverseSize` tuned from `200` → `35` (`< ANALYZE_PER_CYCLE = 60`) for zero rotation lag.
+4. **Late-afternoon cash intraday cutoff (`lastIntradayEntryMin: 825` / `13:45 IST`) & wider noise floor (`minStopPct: 1.15%`)**: Ensures `≥ 80m` runway before `15:05` square-off and keeps stops outside `0.204R` slippage+charges drag (`stops ≥ 1.15–1.25%` positive on 8/8 LOO splits).
+5. **Failed-breakout & VWAP-reversal invalidation (`repriceToMarket` + post-AI check)** & **AI enforcement in PAPER (`aiEnforcePaper: true`)**: Invalidates live-LTP fallbacks inside ORH/ORL or across session VWAP; enforces zero-cost local 3-model `REJECT` (block) and `CAUTION` (`0.5×` size) in PAPER as well as LIVE, plus `AI_REJECT` tracking in `paperSkipped` / `filterStudy()`.
+6. **Pure intraday Relative Strength (`intradayChangePct` from 09:15 open)** & **`marketFilter: false`**: Measures stock vs NIFTY strength from today's open without overnight-gap distortion and never blocks strong stocks rallying against NIFTY.
+7. **Post-loss re-entry cooldown (`lossReentryCooldownMin: 30`)** & **strategy tightening (`ORB_SUPERTREND` RSI 74/26, `freshBars: 2`, 10:45 cutoff; `OI_WALL_REVERSAL` wick/close rejection, `minConfidence: 70`)**.
+8. **F&O `TRAIL_R` (`0.90R / 0.55R`), DTE-scaled `optionTimeStopMinutes` (60–75m on ≥10 DTE), and PAPER risk-parity lot cap (`≤ 2%` risk, `≤ 20%` outlay)**.

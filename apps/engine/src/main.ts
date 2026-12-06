@@ -1681,8 +1681,8 @@ const excursionsOf = (entries: readonly TradeLogEntry[]): ExcursionSample[] => e
 });
 
 const learnTarget = (entries: readonly TradeLogEntry[], minTrades?: number): number | null => {
-  const minRR = equity?.auto.minRewardRisk ?? 1.5;
-  const targetR = equity?.auto.targetR ?? 2.2;
+  const minRR = equity?.auto.minRewardRisk ?? 1.7;
+  const targetR = equity?.auto.targetR ?? 1.9;
   return learnedTargetR(excursionsOf(entries), minRR, targetR, minTrades);
 };
 
@@ -1976,11 +1976,28 @@ const analyzeCursor: Record<EngineId, number> = { equity: 0, fno: 0 };
 function targetsThisCycle(engineId: EngineId): Target[] {
   const all = engineId === 'fno' ? fnoTargets() : equityTargets();
   if (all.length <= ANALYZE_PER_CYCLE) return all;
-  analyzeCursor[engineId] %= all.length;
-  const batch = all.slice(analyzeCursor[engineId], analyzeCursor[engineId] + ANALYZE_PER_CYCLE);
-  if (batch.length < ANALYZE_PER_CYCLE) batch.push(...all.slice(0, ANALYZE_PER_CYCLE - batch.length));
-  analyzeCursor[engineId] += ANALYZE_PER_CYCLE;
-  return batch;
+  // Always include instruments with an active setup or open position every cycle so confirmation
+  // timers and post-close invalidations never lag behind round-robin universe rotation.
+  const eng = engineId === 'fno' ? fno : equity;
+  const analyzer = analyzerFor(engineId);
+  const priority: Target[] = [];
+  const priorityKeys = new Set<string>();
+  for (const t of all) {
+    const hasSetup = (analyzer.results.get(t.instrumentKey)?.setups.length ?? 0) > 0;
+    if (hasSetup || eng.trader.holdsAny(t.instrumentKey)) {
+      priority.push(t);
+      priorityKeys.add(t.instrumentKey);
+      if (priority.length >= Math.floor(ANALYZE_PER_CYCLE / 2)) break;
+    }
+  }
+  const rest = all.filter((t) => !priorityKeys.has(t.instrumentKey));
+  const slots = ANALYZE_PER_CYCLE - priority.length;
+  if (rest.length <= slots) return [...priority, ...rest];
+  analyzeCursor[engineId] %= rest.length;
+  const batch = rest.slice(analyzeCursor[engineId], analyzeCursor[engineId] + slots);
+  if (batch.length < slots) batch.push(...rest.slice(0, slots - batch.length));
+  analyzeCursor[engineId] += slots;
+  return [...priority, ...batch];
 }
 
 async function maybeActOnRanked(
