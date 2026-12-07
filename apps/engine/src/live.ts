@@ -273,7 +273,7 @@ export const AutoConfigSchema = z.object({
    * `filterStudy` keeps measuring them while `rankLiveEligibleOnly` excludes
    * enforced-filter failures from LIVE strategy promotion.
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'AI_REJECT'])).default([]),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'AI_REJECT'])).default([]),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(10),
   /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (prevents correlated single-bar bursts). */
   paperMaxPerStrategy: z.number().int().min(1).max(50).default(3),
@@ -749,7 +749,7 @@ export interface FilterStudyRow {
 
 /** The PAPER-skip tags whose filter LIVE enforces under `cfg`: a trade carrying one LIVE would have refused. */
 export function liveEnforcedSkips(
-  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'aiReview'>>,
+  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'aiReview' | 'minStopPct' | 'minStopDailyAtr'>>,
 ): Set<PaperSkip> {
   const on = new Set<PaperSkip>();
   if (cfg.marketFilter) on.add('MARKET');
@@ -758,6 +758,7 @@ export function liveEnforcedSkips(
   if (cfg.maxVwapStretchAtr > 0) on.add('VWAP_STRETCH');
   if (cfg.minPrice > 0 || (cfg.maxPrice > 0 && cfg.maxPrice < 500000)) on.add('PRICE_RANGE');
   if (cfg.entryLocationFilter) on.add('ENTRY_LOCATION');
+  if ((cfg.minStopPct ?? 0) > 0 || (cfg.minStopDailyAtr ?? 0) > 0) on.add('STOP_FLOOR');
   if (cfg.aiReview ?? true) on.add('AI_REJECT');
   // The option planner always enforces these in LIVE.
   on.add('OPTION_BIAS');
@@ -785,7 +786,7 @@ export function filterStudy(
 ): FilterStudyRow[] {
   const avg = (rs: number[]): number | null =>
     rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
-  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'AI_REJECT'];
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'AI_REJECT'];
   return filters.map((filter) => {
     const blocked: number[] = [];
     const passed: number[] = [];
@@ -892,8 +893,10 @@ export interface LiveSetup extends HybridSetup {
 /**
  * Market-context filters aggressive PAPER skips. Each paper trade records the
  * ones it failed, so its results show whether the filter earns its keep.
+ * STOP_FLOOR is the intraday minimum stop (`minStopPct`, `minStopDailyAtr`);
+ * the real charges-vs-risk check (`maxCostPctOfRisk`) still blocks in PAPER.
  */
-export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'AI_REJECT'
+export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'STOP_FLOOR' | 'AI_REJECT'
   /** F&O option-planner vetoes aggressive PAPER records instead of obeying: chain bias against, IV/theta ceilings. */
   | 'OPTION_BIAS' | 'OPTION_COST';
 
@@ -1194,7 +1197,7 @@ export function canLead(
   const guardedSignal = vote.style === 'INTRADAY' && cfg.stopClusterGuard && closed && vote.signal
     ? guardSignalStop(vote.signal, closed)
     : vote.signal;
-  if (vote.style === 'INTRADAY' && route !== 'FNO' && cfg.minStopPct > 0 && guardedSignal) {
+  if (!relaxed && vote.style === 'INTRADAY' && route !== 'FNO' && cfg.minStopPct > 0 && guardedSignal) {
     if (guardedSignal.entry > 0 && (Math.abs(guardedSignal.entry - guardedSignal.stopLoss) / guardedSignal.entry) * 100 < cfg.minStopPct) return false;
   }
   const rankKey: RankCategory = route === 'FNO' ? 'FNO' : vote.style;
@@ -1303,17 +1306,18 @@ export function decide(
   if (!cfg.enabled) blockers.push('autonomous mode off');
   if (setup.quality < cfg.minQuality) blockers.push(`quality ${setup.quality} < ${cfg.minQuality}`);
   if (setup.rewardRisk < cfg.minRewardRisk) blockers.push(`R:R ${setup.rewardRisk.toFixed(2)} < ${cfg.minRewardRisk}`);
-  const stopPct = setup.entry > 0 ? (Math.abs(setup.entry - setup.stopLoss) / setup.entry) * 100 : 0;
-  // Equity brokerage floor does not apply to F&O options (planOption sizes stop on option premium).
-  if (setup.style === 'INTRADAY' && route !== 'FNO' && cfg.minStopPct > 0 && stopPct < cfg.minStopPct) {
-    blockers.push(`stop ${stopPct.toFixed(2)}% from entry — charges eat the edge (min ${cfg.minStopPct}%)`);
-  }
-  const dAtr = setup.dailyAtr ?? null;
-  if (setup.style === 'INTRADAY' && route !== 'FNO' && cfg.minStopDailyAtr > 0 && dAtr !== null && dAtr > 0) {
-    const stopAtr = Math.abs(setup.entry - setup.stopLoss) / dAtr;
-    if (stopAtr < cfg.minStopDailyAtr) {
-      blockers.push(`stop ${stopAtr.toFixed(2)}× daily ATR from entry — inside the day's noise (min ${cfg.minStopDailyAtr}×)`);
-    }
+  // Equity stop floor does not apply to F&O options (planOption sizes stop on option premium).
+  // Blocks in LIVE; aggressive PAPER takes the trade and tags it STOP_FLOOR for the filter study.
+  if (setup.style === 'INTRADAY' && route !== 'FNO') {
+    const stopPct = setup.entry > 0 ? (Math.abs(setup.entry - setup.stopLoss) / setup.entry) * 100 : 0;
+    const dAtr = setup.dailyAtr ?? null;
+    const stopAtr = dAtr !== null && dAtr > 0 ? Math.abs(setup.entry - setup.stopLoss) / dAtr : null;
+    context('STOP_FLOOR', [
+      cfg.minStopPct > 0 && stopPct < cfg.minStopPct
+        ? `stop ${stopPct.toFixed(2)}% from entry — charges eat the edge (min ${cfg.minStopPct}%)` : null,
+      cfg.minStopDailyAtr > 0 && stopAtr !== null && stopAtr < cfg.minStopDailyAtr
+        ? `stop ${stopAtr.toFixed(2)}× daily ATR from entry — inside the day's noise (min ${cfg.minStopDailyAtr}×)` : null,
+    ]);
   }
   if (setup.stableSeconds < cfg.confirmSeconds) blockers.push(`stable ${setup.stableSeconds}s < ${cfg.confirmSeconds}s`);
   if (setup.style === 'INTRADAY' && cfg.maxSetupAgeMin > 0 && setup.stableSeconds > cfg.maxSetupAgeMin * 60) {

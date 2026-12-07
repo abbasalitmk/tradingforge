@@ -343,8 +343,11 @@ describe('autonomous entry decision', () => {
     const paperDecision = decide(setup(tightIndexStop), index, aggPaper, paper);
     expect(paperDecision.route).toBe('FNO');
     expect(paperDecision.blockers).toEqual([]);
-    // Cash equity stops under minStopPct (1.15% default) still block even on aggressive PAPER.
-    expect(decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, aggPaper, paper).blockers.join()).toMatch(/min 1\.15%/);
+    // Cash equity stops under minStopPct (1.15% default): aggressive PAPER takes them tagged STOP_FLOOR, LIVE blocks.
+    const tightCash = decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, aggPaper, paper);
+    expect(tightCash.blockers.join()).not.toMatch(/min 1\.15%/);
+    expect(tightCash.paperSkipped).toContain('STOP_FLOOR');
+    expect(decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, aggPaper, { ...paper, mode: 'LIVE' as const }).blockers.join()).toMatch(/min 1\.15%/);
     // In LIVE, F&O stays blocked when segments.fno is off and uses the separate FNO ranking when on.
     const liveFnoOnly = {
       ...paper,
@@ -768,7 +771,10 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
 
   it('ranks strategies for LIVE only on trades LIVE\'s own filters would have taken', () => {
     const cfg = { ...DEFAULT_AUTO, marketFilter: false, relativeStrength: true, htfBias: true, entryLocationFilter: true };
-    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'ENTRY_LOCATION', 'HTF_BIAS', 'OPTION_BIAS', 'OPTION_COST', 'REL_STRENGTH', 'VWAP_STRETCH']);
+    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'ENTRY_LOCATION', 'HTF_BIAS', 'OPTION_BIAS', 'OPTION_COST', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH']);
+    // A trade under the stop floor that PAPER took never ranks a strategy for LIVE.
+    expect(rankEligible(['STOP_FLOOR'], cfg)).toBe(false);
+    expect(rankEligible(['STOP_FLOOR'], { ...cfg, minStopPct: 0, minStopDailyAtr: 0 })).toBe(true);
     // An F&O paper trade that overrode the option planner's veto never ranks a strategy for LIVE.
     expect(rankEligible(['OPTION_BIAS'], cfg)).toBe(false);
     // An AI_REJECT paper trade never ranks a strategy for LIVE when aiReview is enabled.

@@ -110,7 +110,11 @@ describe('production AutoPilot filters', () => {
     expect(aggressive({}).paperSkipped).toBeUndefined();
     // Setup quality still decides, and LIVE keeps every filter.
     expect(aggressive({ quality: 65, rewardRisk: 1.2 }).blockers).toEqual(expect.arrayContaining(['quality 65 < 70', 'R:R 1.20 < 1.5']));
-    expect(aggressive({ stopLoss: 497.5, target: 506.25 }).blockers.join()).toMatch(/stop 0\.50% from entry/);
+    // The stop floor is tag-only in aggressive PAPER (STOP_FLOOR) and blocks in LIVE.
+    const tight = aggressive({ stopLoss: 497.5, target: 506.25 });
+    expect(tight.blockers.join()).not.toMatch(/from entry/);
+    expect(tight.paperSkipped).toContain('STOP_FLOOR');
+    expect(aggressive({ stopLoss: 497.5, target: 506.25 }, { mode: 'LIVE', paperLive: () => true }).blockers.join()).toMatch(/stop 0\.50% from entry/);
     expect(aggressive({ marketSide: 'SELL' }, { mode: 'LIVE', paperLive: () => true }).blockers.join()).toMatch(/NIFTY is falling/);
   });
 });
