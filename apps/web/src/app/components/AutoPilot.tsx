@@ -39,6 +39,7 @@ interface AutoConfig {
   maxVwapStretchAtr: number;
   maxSetupAgeMin: number;
   minStopPct: number;
+  minStopDailyAtr: number;
   stopClusterGuard: boolean;
   marketFilter: boolean;
   marketStrongExempt: boolean;
@@ -83,6 +84,7 @@ interface AutoConfig {
   aiReview: boolean;
   aiEnforcePaper: boolean;
   aiLlmInPaper: boolean;
+  paperRespectFilters: string[];
 }
 
 interface PaperRank {
@@ -118,6 +120,9 @@ interface FilterStudyRow {
   passedExpectancyR: number | null;
   verdict: 'HELPS' | 'HURTS' | null;
 }
+
+/** Every filter aggressive PAPER can obey; it obeys one only while LIVE has it switched on. */
+const PAPER_LIVE_RULES = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'AI_REJECT'] as const;
 
 const FILTER_LABEL: Record<string, string> = {
   MARKET: 'NIFTY direction', REL_STRENGTH: 'Relative strength', HTF_BIAS: '15-min trend',
@@ -252,7 +257,7 @@ type Draft = Pick<AutoConfig,
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
   | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
-  | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper'>;
+  | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
   minQuality: a.minQuality, minRewardRisk: a.minRewardRisk, minNetRewardRisk: a.minNetRewardRisk, confirmSeconds: a.confirmSeconds,
@@ -300,6 +305,8 @@ const draftOf = (a: AutoConfig): Draft => ({
   aiReview: a.aiReview ?? true,
   aiEnforcePaper: a.aiEnforcePaper ?? false,
   aiLlmInPaper: a.aiLlmInPaper ?? false,
+  minStopDailyAtr: a.minStopDailyAtr ?? 0.2,
+  paperRespectFilters: [...(a.paperRespectFilters ?? [])],
 });
 const sameDraft = (x: Draft, y: Draft): boolean => JSON.stringify(x) === JSON.stringify(y);
 
@@ -503,6 +510,8 @@ export default function AutoPilot({
       aiReview: draft.aiReview,
       aiEnforcePaper: draft.aiEnforcePaper,
       aiLlmInPaper: draft.aiLlmInPaper,
+      minStopDailyAtr: draft.minStopDailyAtr,
+      paperRespectFilters: draft.paperRespectFilters,
     });
     setSaving(false);
     if (!r.ok) return onToast(`${engineLabel} autopilot rules NOT saved: ${r.error}`, 'error');
@@ -743,6 +752,14 @@ export default function AutoPilot({
                 title="PAPER skips the market-context filters (NIFTY direction, relative strength, 15-min trend, VWAP stretch, price range) so every strategy trades as often as it signals; quality, R:R, stop, chase and staleness gates still apply. Each paper trade records the filters it skipped, for the filter study">
                 Aggressive PAPER {draft.paperAggressive ? 'on' : 'off'}
               </Chip>
+              <Chip on={PAPER_LIVE_RULES.every((f) => draft.paperRespectFilters.includes(f))}
+                onClick={() => setDraft({
+                  ...draft,
+                  paperRespectFilters: PAPER_LIVE_RULES.every((f) => draft.paperRespectFilters.includes(f)) ? [] : [...PAPER_LIVE_RULES],
+                })}
+                title="On: aggressive PAPER obeys every filter LIVE has switched on (15-min trend, NIFTY, relative strength, VWAP stretch, price range, entry location, min stop, AI reject), so PAPER results forecast LIVE. PAPER still trades every strategy, not just LIVE's top N. Off: PAPER only tags those filters for the filter study">
+                PAPER follows LIVE rules {PAPER_LIVE_RULES.every((f) => draft.paperRespectFilters.includes(f)) ? 'on' : 'off'}
+              </Chip>
               <Chip on={draft.paperShadowWhenLive} onClick={() => setDraft({ ...draft, paperShadowWhenLive: !draft.paperShadowWhenLive })}
                 title="When this engine is LIVE with real money, simultaneously run a parallel PAPER pass across all 36 strategies so strategy rankings keep learning without risking capital">
                 Shadow PAPER while LIVE {draft.paperShadowWhenLive ? 'on' : 'off'}
@@ -775,6 +792,7 @@ export default function AutoPilot({
                 ['minRewardRisk', 'Min reward : risk', 1, 10, 0.1, 'strategy levels, at the live price'],
                 ['minNetRewardRisk', 'Min R:R after charges', 0.5, 10, 0.05, 'brokerage, STT, fees, GST, stamp'],
                 ['minStopPct', 'Min intraday stop (%)', 0, 5, 0.05, 'tighter stops lose the edge to charges; 0 = off'],
+                ['minStopDailyAtr', 'Min intraday stop (× daily ATR)', 0, 2, 0.05, "tighter stops sit inside the day's noise; 0 = off"],
                 ['maxCostPctOfRisk', 'Max fee % of 1R risk', 0, 100, 5, 'reject if charges exceed this % of initial stop risk; 0 = off'],
                 ['targetR', 'Trend target (× risk)', 0, 6, 0.25, "winners must carry charges; 0 = strategy's own"],
                 ['maxTargetDailyAtr', 'Max daily ADR target (× ATR)', 0, 5, 0.25, 'caps intraday target within prior 14d Daily ATR from open'],

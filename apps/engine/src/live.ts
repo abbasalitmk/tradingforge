@@ -1187,9 +1187,12 @@ export function canLead(
   const route = routeFor(vote.style, target, cfg, allowPaperFno).route;
   if (getStrategy(vote.strategyId)?.fnoOnly && route !== 'FNO') return false;
   if (!(allowPaperFno && route === 'FNO') && sideBlocker(vote.side, route, cfg)) return false;
-  const relaxed = ctx.mode !== 'LIVE' && cfg.paperAggressive;
-  if (!relaxed && biasBlocker(vote.style, vote.side, bias, cfg, vote.strategyId)) return false;
-  if (!relaxed && stretchBlocker(vote.style, vote.side, stretch, cfg, vote.strategyId)) return false;
+  // Aggressive PAPER relaxes a filter here only when decide() will not enforce it either,
+  // so a vote decide() will block never hides one that would pass.
+  const relaxed = (code: PaperSkip): boolean =>
+    ctx.mode !== 'LIVE' && cfg.paperAggressive && !(cfg.paperRespectFilters as readonly string[]).includes(code);
+  if (!relaxed('HTF_BIAS') && biasBlocker(vote.style, vote.side, bias, cfg, vote.strategyId)) return false;
+  if (!relaxed('VWAP_STRETCH') && stretchBlocker(vote.style, vote.side, stretch, cfg, vote.strategyId)) return false;
   // The minimum stop blocks most tight-stop votes; one that will be blocked
   // for it must not hide a wider-stop vote that would pass. Judged on the stop
   // the stop-cluster guard would leave, as decide() sees it. Skip equity minStopPct
@@ -1197,7 +1200,7 @@ export function canLead(
   const guardedSignal = vote.style === 'INTRADAY' && cfg.stopClusterGuard && closed && vote.signal
     ? guardSignalStop(vote.signal, closed)
     : vote.signal;
-  if (!relaxed && vote.style === 'INTRADAY' && route !== 'FNO' && cfg.minStopPct > 0 && guardedSignal) {
+  if (!relaxed('STOP_FLOOR') && vote.style === 'INTRADAY' && route !== 'FNO' && cfg.minStopPct > 0 && guardedSignal) {
     if (guardedSignal.entry > 0 && (Math.abs(guardedSignal.entry - guardedSignal.stopLoss) / guardedSignal.entry) * 100 < cfg.minStopPct) return false;
   }
   const rankKey: RankCategory = route === 'FNO' ? 'FNO' : vote.style;

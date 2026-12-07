@@ -146,6 +146,10 @@ describe('autonomous entry decision', () => {
     expect(canLead(withStop(0.5), equity, on, paper, upBias)).toBe(false);
     expect(canLead(withStop(1.2), equity, on, paper, upBias)).toBe(true);
     expect(canLead(withStop(0.5), equity, { ...on, minStopPct: 0 }, paper, upBias)).toBe(true);
+    // Aggressive PAPER lets a tight-stop vote lead only when it will not enforce the stop floor.
+    const agg = { ...on, paperAggressive: true };
+    expect(canLead(withStop(0.5), equity, { ...agg, paperRespectFilters: [] }, paper, upBias)).toBe(true);
+    expect(canLead(withStop(0.5), equity, { ...agg, paperRespectFilters: ['STOP_FLOOR'] }, paper, upBias)).toBe(false);
   });
 
   it('ranks strategies by paper results and lets only the qualified top N trade LIVE', () => {
