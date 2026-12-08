@@ -1778,7 +1778,9 @@ async function refreshStrategyRecords(): Promise<void> {
     FNO: recordsOf({ segment: 'FO', ...(fno ? { rankFor: fno.auto } : {}) }),
   };
   const intradayTrades = all.filter((t) => t.style === 'INTRADAY' && t.segment !== 'FO');
-  pooledTargetR = learnTarget(intradayTrades.slice(0, RECORD_WINDOW * 4), POOLED_TARGET_MIN_TRADES);
+  // Learn LIVE's pooled fallback target strictly from LIVE-eligible trades so aggressive PAPER skips never skew LIVE targets.
+  const eligibleIntraday = equity ? intradayTrades.filter((t) => rankEligible(t.paperSkipped, equity.auto)) : intradayTrades;
+  pooledTargetR = learnTarget(eligibleIntraday.slice(0, RECORD_WINDOW * 4), POOLED_TARGET_MIN_TRADES);
   const paperIntraday = intradayTrades.filter((t) => t.mode !== 'LIVE');
   filterStudyRows = filterStudy(paperIntraday.map((t) => ({ rMultiple: t.rMultiple!, paperSkipped: t.paperSkipped ?? [] })));
 }
@@ -1970,7 +1972,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
  * Targets analysed per cycle per engine. On a 1-CPU VPS, a wide equity universe
  * rotates through ANALYZE_PER_CYCLE targets per tick so analysis stays fast.
  */
-const ANALYZE_PER_CYCLE = 60;
+const ANALYZE_PER_CYCLE = 120;
 const analyzeCursor: Record<EngineId, number> = { equity: 0, fno: 0 };
 
 function targetsThisCycle(engineId: EngineId): Target[] {

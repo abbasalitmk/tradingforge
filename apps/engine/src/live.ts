@@ -273,13 +273,13 @@ export const AutoConfigSchema = z.object({
    * `filterStudy` keeps measuring them while `rankLiveEligibleOnly` excludes
    * enforced-filter failures from LIVE strategy promotion.
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'AI_REJECT'])).default([]),
-  paperMaxOpenPositions: z.number().int().min(1).max(50).default(10),
-  /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (prevents correlated single-bar bursts). */
-  paperMaxPerStrategy: z.number().int().min(1).max(50).default(3),
-  paperMaxSameSide: z.number().int().min(1).max(50).default(6),
-  paperMaxPerSector: z.number().int().min(1).max(50).default(3),
-  /** Latest IST minute (e.g. 825 = 13:45 IST) for new cash intraday entries so positions have >=80m runway before 15:05 square-off. 0 = use SESSION.ENTRY_END (14:45). */
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'LATE_ENTRY', 'AI_REJECT'])).default([]),
+  paperMaxOpenPositions: z.number().int().min(1).max(50).default(40),
+  /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (aggressive enough to build fast records without locking out strategies). */
+  paperMaxPerStrategy: z.number().int().min(1).max(50).default(8),
+  paperMaxSameSide: z.number().int().min(1).max(50).default(20),
+  paperMaxPerSector: z.number().int().min(1).max(50).default(8),
+  /** Latest IST minute (e.g. 825 = 13:45 IST) for new LIVE cash intraday entries so positions have >=80m runway before 15:05 square-off (tagged LATE_ENTRY in aggressive PAPER). 0 = use SESSION.ENTRY_END (14:45). */
   lastIntradayEntryMin: z.number().int().min(0).max(905).default(825),
   /** Virtual capital (₹) for PAPER sizing; PAPER also skips spend-per-trade and deployed ceilings. */
   paperCapital: z.number().min(10_000).max(10_000_000).default(200_000),
@@ -328,8 +328,8 @@ export const AutoConfigSchema = z.object({
   paperShadowWhenLive: z.boolean().default(true),
   /** Run AI consensus review on entries (enforced in LIVE; recorded in PAPER unless aiEnforcePaper is on). */
   aiReview: z.boolean().default(true),
-  /** Apply AI REJECT/CAUTION verdicts in PAPER mode as well as LIVE (uses zero-cost local ensemble unless aiLlmInPaper is on). */
-  aiEnforcePaper: z.boolean().default(true),
+  /** Apply AI REJECT/CAUTION verdicts in PAPER mode as well as LIVE. Off by default so aggressive PAPER keeps building sample size while tagging AI_REJECT for filterStudy and excluding it from LIVE rankings. */
+  aiEnforcePaper: z.boolean().default(false),
   /** Consult external LLMs (Gemini/Grok/Groq) on PAPER entries too (otherwise local models only in PAPER). */
   aiLlmInPaper: z.boolean().default(false),
   /**
@@ -453,10 +453,10 @@ export const DEFAULT_AUTO: AutoConfig = {
   retestBars: 3,
   liveFromPaper: true,
   paperMaxEntriesPerDay: 100,
-  paperMaxOpenPositions: 10,
-  paperMaxPerStrategy: 3,
-  paperMaxSameSide: 6,
-  paperMaxPerSector: 3,
+  paperMaxOpenPositions: 40,
+  paperMaxPerStrategy: 8,
+  paperMaxSameSide: 20,
+  paperMaxPerSector: 8,
   lastIntradayEntryMin: 825,
   paperAggressive: true,
   paperRespectFilters: [],
@@ -476,7 +476,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   structureTargetCap: true,
   paperShadowWhenLive: true,
   aiReview: true,
-  aiEnforcePaper: true,
+  aiEnforcePaper: false,
   aiLlmInPaper: false,
   exitMode: 'TRAIL_R',
   trailStartR: 1,
@@ -749,7 +749,7 @@ export interface FilterStudyRow {
 
 /** The PAPER-skip tags whose filter LIVE enforces under `cfg`: a trade carrying one LIVE would have refused. */
 export function liveEnforcedSkips(
-  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'aiReview' | 'minStopPct' | 'minStopDailyAtr'>>,
+  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin'>>,
 ): Set<PaperSkip> {
   const on = new Set<PaperSkip>();
   if (cfg.marketFilter) on.add('MARKET');
@@ -759,6 +759,8 @@ export function liveEnforcedSkips(
   if (cfg.minPrice > 0 || (cfg.maxPrice > 0 && cfg.maxPrice < 500000)) on.add('PRICE_RANGE');
   if (cfg.entryLocationFilter) on.add('ENTRY_LOCATION');
   if ((cfg.minStopPct ?? 0) > 0 || (cfg.minStopDailyAtr ?? 0) > 0) on.add('STOP_FLOOR');
+  if ((cfg.minRewardRisk ?? 0) > 1.25) on.add('LOW_RR');
+  if ((cfg.lastIntradayEntryMin ?? 0) > 0) on.add('LATE_ENTRY');
   if (cfg.aiReview ?? true) on.add('AI_REJECT');
   // The option planner always enforces these in LIVE.
   on.add('OPTION_BIAS');
@@ -786,7 +788,7 @@ export function filterStudy(
 ): FilterStudyRow[] {
   const avg = (rs: number[]): number | null =>
     rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
-  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'AI_REJECT'];
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'LATE_ENTRY', 'AI_REJECT'];
   return filters.map((filter) => {
     const blocked: number[] = [];
     const passed: number[] = [];
@@ -896,7 +898,7 @@ export interface LiveSetup extends HybridSetup {
  * STOP_FLOOR is the intraday minimum stop (`minStopPct`, `minStopDailyAtr`);
  * the real charges-vs-risk check (`maxCostPctOfRisk`) still blocks in PAPER.
  */
-export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'STOP_FLOOR' | 'AI_REJECT'
+export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'STOP_FLOOR' | 'LOW_RR' | 'LATE_ENTRY' | 'AI_REJECT'
   /** F&O option-planner vetoes aggressive PAPER records instead of obeying: chain bias against, IV/theta ceilings. */
   | 'OPTION_BIAS' | 'OPTION_COST';
 
@@ -1308,7 +1310,13 @@ export function decide(
   if (setup.invalidReason) blockers.push(setup.invalidReason);
   if (!cfg.enabled) blockers.push('autonomous mode off');
   if (setup.quality < cfg.minQuality) blockers.push(`quality ${setup.quality} < ${cfg.minQuality}`);
-  if (setup.rewardRisk < cfg.minRewardRisk) blockers.push(`R:R ${setup.rewardRisk.toFixed(2)} < ${cfg.minRewardRisk}`);
+  // Broken R:R (< 1.25) always blocks; between 1.25 and cfg.minRewardRisk (e.g. 1.7) blocks in LIVE
+  // and tags LOW_RR in aggressive PAPER so strategies keep building records without polluting LIVE rankings.
+  if (setup.rewardRisk < Math.min(1.25, cfg.minRewardRisk)) {
+    blockers.push(`R:R ${setup.rewardRisk.toFixed(2)} < ${cfg.minRewardRisk}`);
+  } else if (setup.rewardRisk < cfg.minRewardRisk) {
+    context('LOW_RR', [`R:R ${setup.rewardRisk.toFixed(2)} < ${cfg.minRewardRisk}`]);
+  }
   // Equity stop floor does not apply to F&O options (planOption sizes stop on option premium).
   // Blocks in LIVE; aggressive PAPER takes the trade and tags it STOP_FLOOR for the filter study.
   if (setup.style === 'INTRADAY' && route !== 'FNO') {
@@ -1339,7 +1347,7 @@ export function decide(
   if (setup.style === 'INTRADAY' && route !== 'FNO' && cfg.lastIntradayEntryMin > 0 && ctx.minutesIst !== undefined && ctx.minutesIst >= cfg.lastIntradayEntryMin) {
     const hh = String(Math.floor(cfg.lastIntradayEntryMin / 60)).padStart(2, '0');
     const mm = String(cfg.lastIntradayEntryMin % 60).padStart(2, '0');
-    blockers.push(`past ${hh}:${mm} IST intraday entry cutoff — insufficient runway before 15:05 square-off`);
+    context('LATE_ENTRY', [`past ${hh}:${mm} IST intraday entry cutoff — insufficient runway before 15:05 square-off`]);
   }
   // Between the LIVE intraday entry sessions only the strongest intraday setups go
   // (swing delivery trades are multi-day and exempt from intraday session caps).

@@ -122,12 +122,13 @@ interface FilterStudyRow {
 }
 
 /** Every filter aggressive PAPER can obey; it obeys one only while LIVE has it switched on. */
-const PAPER_LIVE_RULES = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'AI_REJECT'] as const;
+const PAPER_LIVE_RULES = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'LATE_ENTRY', 'AI_REJECT'] as const;
 
 const FILTER_LABEL: Record<string, string> = {
   MARKET: 'NIFTY direction', REL_STRENGTH: 'Relative strength', HTF_BIAS: '15-min trend',
   VWAP_STRETCH: 'VWAP stretch', PRICE_RANGE: 'Price range', ENTRY_LOCATION: 'Entry vs VWAP / day range',
-  STOP_FLOOR: 'Min stop (% / daily ATR)',
+  STOP_FLOOR: 'Min stop (% / daily ATR)', LOW_RR: 'Min R:R floor', LATE_ENTRY: 'Late afternoon cutoff',
+  AI_REJECT: 'AI consensus reject',
 };
 
 interface ClosedTradeAnalysisView {

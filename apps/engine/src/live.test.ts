@@ -70,15 +70,15 @@ describe('autonomous entry decision', () => {
     expect(d.blockers).toEqual(expect.arrayContaining(['ORB_SUPERTREND not enabled', 'daily entry cap 5 reached']));
   });
 
-  it('gives PAPER its own wider caps while preventing correlated strategy/side/sector bursts', () => {
+  it('gives PAPER its own wider caps so strategies build records fast while preventing runaway bursts', () => {
     expect(decide(setup(), equity, on, { ...paper, entriesToday: 5 }).blockers).toEqual([]);
     expect(decide(setup(), equity, on, { ...paper, entriesToday: 100 }).blockers).toContain('daily entry cap 100 reached');
-    const busy = { total: 6, byStrategy: { ORB_SUPERTREND: 2 }, bySide: { BUY: 5, SELL: 1 } };
+    const busy = { total: 12, byStrategy: { ORB_SUPERTREND: 4 }, bySide: { BUY: 10, SELL: 2 } };
     expect(decide(setup(), equity, on, { ...paper, open: busy }).blockers).toEqual([]);
-    expect(decide(setup(), equity, on, { ...paper, open: { ...busy, total: 10 } }).blockers).toContain('10 positions open (max 10)');
-    expect(decide(setup(), equity, on, { ...paper, open: { ...busy, byStrategy: { ORB_SUPERTREND: 3 } } }).blockers).toContain('3 open from ORB_SUPERTREND (max 3)');
-    expect(decide(setup(), equity, on, { ...paper, open: { ...busy, bySide: { BUY: 6, SELL: 0 } } }).blockers).toContain('6 long positions open (max 6)');
-    expect(decide(setup(), { ...equity, sector: 'Banking' }, on, { ...paper, open: { ...busy, bySector: { Banking: 3 } } }).blockers).toContain('3 open in Banking (max 3 per sector)');
+    expect(decide(setup(), equity, on, { ...paper, open: { ...busy, total: 40 } }).blockers).toContain('40 positions open (max 40)');
+    expect(decide(setup(), equity, on, { ...paper, open: { ...busy, byStrategy: { ORB_SUPERTREND: 8 } } }).blockers).toContain('8 open from ORB_SUPERTREND (max 8)');
+    expect(decide(setup(), equity, on, { ...paper, open: { ...busy, bySide: { BUY: 20, SELL: 0 } } }).blockers).toContain('20 long positions open (max 20)');
+    expect(decide(setup(), { ...equity, sector: 'Banking' }, on, { ...paper, open: { ...busy, bySector: { Banking: 8 } } }).blockers).toContain('8 open in Banking (max 8 per sector)');
     // Session caps are LIVE's; a losing record pauses a strategy only in LIVE.
     expect(decide(setup(), equity, on, { ...paper, session: 'AFTERNOON' as const, entriesBySession: { MORNING: 5, AFTERNOON: 3 } }).blockers).toEqual([]);
     expect(decide(setup(), equity, on, { ...paper, record: () => ({ trades: 25, expectancyR: -0.12 }) }).blockers).toEqual([]);
@@ -775,7 +775,15 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
 
   it('ranks strategies for LIVE only on trades LIVE\'s own filters would have taken', () => {
     const cfg = { ...DEFAULT_AUTO, marketFilter: false, relativeStrength: true, htfBias: true, entryLocationFilter: true };
-    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'ENTRY_LOCATION', 'HTF_BIAS', 'OPTION_BIAS', 'OPTION_COST', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH']);
+    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY', 'LOW_RR', 'OPTION_BIAS', 'OPTION_COST', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH']);
+    // Aggressive PAPER tags LOW_RR (1.25 <= R:R < 1.7) and LATE_ENTRY (>= 13:45 IST) instead of blocking, while LIVE blocks both and excludes them from LIVE ranking.
+    const aggPaper = { ...on, paperAggressive: true, paperRespectFilters: [] };
+    const lowRrLate = decide(setup({ rewardRisk: 1.45 }), equity, aggPaper, { ...paper, minutesIst: 840 });
+    expect(lowRrLate.blockers).toEqual([]);
+    expect(lowRrLate.paperSkipped).toEqual(expect.arrayContaining(['LOW_RR', 'LATE_ENTRY']));
+    expect(rankEligible(['LOW_RR'], cfg)).toBe(false);
+    expect(rankEligible(['LATE_ENTRY'], cfg)).toBe(false);
+    expect(rankEligible(['LATE_ENTRY'], { ...cfg, lastIntradayEntryMin: 0 })).toBe(true);
     // A trade under the stop floor that PAPER took never ranks a strategy for LIVE.
     expect(rankEligible(['STOP_FLOOR'], cfg)).toBe(false);
     expect(rankEligible(['STOP_FLOOR'], { ...cfg, minStopPct: 0, minStopDailyAtr: 0 })).toBe(true);
