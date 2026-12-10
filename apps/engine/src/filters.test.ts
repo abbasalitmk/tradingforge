@@ -48,7 +48,7 @@ describe('production AutoPilot filters', () => {
   it('trades a failed strategy in PAPER (skip failed is off) but not in LIVE unless paper-ranked', () => {
     const failed = { verdict: () => ({ status: 'REJECTED' as const, oosExpectancyR: -0.2 }) };
     expect(blockers({}, failed)).toEqual([]);
-    expect(blockers({}, { ...failed, mode: 'LIVE' }).join()).toMatch(/not in the top 8 intraday paper strategies/);
+    expect(blockers({}, { ...failed, mode: 'LIVE' }).join()).toMatch(/not in the top 10 intraday paper strategies/);
     expect(blockers({}, { ...failed, mode: 'LIVE', paperLive: () => true })).toEqual([]);
   });
 
@@ -69,7 +69,7 @@ describe('production AutoPilot filters', () => {
     ['NIFTY falling', () => blockers({ marketSide: 'SELL' }), /NIFTY is falling/],
     ['NIFTY without a clear direction', () => blockers({ marketSide: null }), /NIFTY has no clear direction/],
     ['flat NIFTY, stock not far enough ahead', () => blockers({ marketSide: null, relStrengthPct: 1 }, {}, { marketFlatRsPct: 1.5 }), /no clear direction — no longs \(and not 1\.5% ahead of it\)/],
-    ['weaker than NIFTY', () => blockers({ relStrengthPct: -0.4 }), /weaker than the market/],
+    ['weaker than NIFTY', () => blockers({ relStrengthPct: -0.4 }), /weaker than required/],
     ['chasing far from VWAP', () => blockers({ vwapStretchAtr: 6 }), /chases a move 6\.0 ATR from VWAP \(max 5\)/],
     ['entry chased past the bar close', () => blockers({ entry: 502, barCloseEntry: 500 }), /entry chased 1\.00 ATR past bar close/],
     ['not held long enough', () => blockers({ stableSeconds: 1 }), /stable 1s < 2s/],

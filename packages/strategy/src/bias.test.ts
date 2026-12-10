@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Candle } from '@tradeforger/core';
-import { trendBias15, marketDirection, marketAllows, dayChangePct, intradayChangePct } from './bias.ts';
+import { trendBias15, marketDirection, marketAllows, dayChangePct, intradayChangePct, dailyTrendSide } from './bias.ts';
 import { sectorOf } from './sectors.ts';
 
 /** `n` session days of 5-min bars (09:15–15:25 IST) stepping `drift` per bar. */
@@ -107,5 +107,33 @@ describe('marketAllows', () => {
     expect(marketAllows('BUY', 'SELL', 2.0, o)).toBe(false);
     expect(marketAllows('BUY', 'SELL', 2.6, o)).toBe(true);
     expect(marketAllows('BUY', null, null, o)).toBe(false);
+  });
+});
+
+describe('dailyTrendSide (stock-specific EMA20/50 daily trend)', () => {
+  const makeDaily = (n: number, step: number, start = 100): Candle[] => {
+    const out: Candle[] = [];
+    const baseMs = Date.parse('2026-09-01T09:15:00+05:30');
+    let px = start;
+    for (let i = 0; i < n; i++) {
+      const o = px;
+      px += step;
+      out.push({ ts: baseMs + i * 86_400_000, open: o, close: px, high: Math.max(o, px) + 1, low: Math.min(o, px) - 1, volume: 100_000 });
+    }
+    return out;
+  };
+
+  it('detects daily uptrend, downtrend, insufficient history, and excludes today bar (zero lookahead)', () => {
+    const up = makeDaily(60, 1, 100);
+    const down = makeDaily(60, -1, 300);
+    expect(dailyTrendSide(up, '2026-12-10')).toBe('BUY');
+    expect(dailyTrendSide(down, '2026-12-10')).toBe('SELL');
+    expect(dailyTrendSide(up.slice(0, 49), '2026-12-10')).toBeNull();
+    // Adding a crashing today bar must not flip the prior completed daily uptrend (zero lookahead).
+    const withTodayCrash: Candle[] = [
+      ...up,
+      { ts: Date.parse('2026-12-10T09:15:00+05:30'), open: 160, high: 160, low: 50, close: 50, volume: 100_000 },
+    ];
+    expect(dailyTrendSide(withTodayCrash, '2026-12-10')).toBe('BUY');
   });
 });

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { FixedClock, istDateKey, istMinutes, paiseToRupees, SESSION, type Candle, type Clock, type EntrySession, type Mode, type Side } from '@tradeforger/core';
 import { atr, latest, vwap } from '@tradeforger/indicators';
 import {
-  completeBars15, dayChangePct, evaluateHybridVotes, intradayChangePct, getStrategy, guardSignalStop, marketAllows, marketDirection,
+  completeBars15, dailyTrendSide, dayChangePct, evaluateHybridVotes, intradayChangePct, getStrategy, guardSignalStop, marketAllows, marketDirection,
   remainingMoveAtr, repriceToMarket, selectHybridBest, setupQuality, structureTarget, trendBias15,
   type HybridSetup, type StrategyVote, type Params, type TrendBias, type OptionWalls,
 } from '@tradeforger/strategy';
@@ -84,13 +84,11 @@ export const AutoConfigSchema = z.object({
    */
   maxSetupAgeMin: z.number().int().min(0).max(120).default(10),
   /**
-   * Smallest intraday stop distance, % of entry. Charges and slippage are a
-   * near-fixed share of the money traded, so on a tight stop they are a large
-   * share of the risk. Over two separate years of 5-minute data (19 NSE
-   * stocks), trades with stops of 1% or more did ~0.1R a trade better than
-   * tighter ones in both years. 0 turns it off.
+   * Smallest intraday stop distance, % of entry. Dec 7–9 trade study: stops
+   * under 0.80% lost −18.78R (PF 0.57) as noise and fees ate the edge, while
+   * 0.85–1.10% liquid-stock stops hit 83.3% WR (PF 23.63). 0 turns it off.
    */
-  minStopPct: z.number().min(0).max(5).default(1.15),
+  minStopPct: z.number().min(0).max(5).default(0.85),
   /**
    * Move a stop that sits on a stop cluster (previous-day high/low, opening
    * range, equal highs/lows, a round number) just beyond the sweep zone, if
@@ -124,6 +122,15 @@ export const AutoConfigSchema = z.object({
   marketAgainstRsPct: z.number().min(0).max(10).default(MARKET_AGAINST_RS_DEFAULT),
   /** Trend entries only in stocks beating the NIFTY today (buys) or lagging it (shorts). */
   relativeStrength: z.boolean().default(true),
+  /** Minimum intraday outperformance vs NIFTY (percentage points) required when `relativeStrength` is on (0 = strictly > 0%). */
+  minRelStrengthPct: z.number().min(0).max(5).default(0.25),
+  /**
+   * Stock-specific daily trend alignment (zero lookahead: prior daily close vs EMA20 vs EMA50).
+   * Blocks LIVE intraday trend entries directly fighting an established daily trend (e.g. longs
+   * in a daily downtrend close < EMA20 < EMA50); independent of NIFTY so strong stocks still trade
+   * on weak index days. Tagged DAILY_TREND in aggressive PAPER so PAPER stays full-speed.
+   */
+  dailyTrendFilter: z.boolean().default(true),
   /**
    * Intraday trend targets at this multiple of the risk; 0 keeps each
    * strategy's own. 12 months, 19 NSE stocks, with the daily-range cap below:
@@ -273,7 +280,7 @@ export const AutoConfigSchema = z.object({
    * `filterStudy` keeps measuring them while `rankLiveEligibleOnly` excludes
    * enforced-filter failures from LIVE strategy promotion.
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'LATE_ENTRY', 'AI_REJECT'])).default([]),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'LATE_ENTRY', 'AI_REJECT'])).default([]),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(40),
   /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (aggressive enough to build fast records without locking out strategies). */
   paperMaxPerStrategy: z.number().int().min(1).max(50).default(8),
@@ -283,27 +290,28 @@ export const AutoConfigSchema = z.object({
   lastIntradayEntryMin: z.number().int().min(0).max(905).default(825),
   /** Virtual capital (₹) for PAPER sizing; PAPER also skips spend-per-trade and deployed ceilings. */
   paperCapital: z.number().min(10_000).max(10_000_000).default(200_000),
-  liveTopStrategies: z.number().int().min(1).max(36).default(8),
+  liveTopStrategies: z.number().int().min(1).max(36).default(10),
   liveMinPaperTrades: z.number().int().min(5).max(500).default(30),
   liveMinPaperExpectancyR: z.number().min(0).max(2).default(0.1),
   /**
-   * Warm-up Top-N promotion: when on, any net-profitable strategy (`expectancyR > 0`,
-   * `profitFactor >= 1.0`) in the top `liveTopStrategies` may trade LIVE without waiting
-   * for `liveMinPaperTrades`. Losing strategies never promote to LIVE.
+   * Performance-first Top-N promotion: when on (default), the top `liveTopStrategies`
+   * (default 10) net-profitable strategies (`expectancyR > 0`, `profitFactor >= 1.0`,
+   * recent 10-trade form not collapsed) promote directly to LIVE based on performance
+   * and profitability without waiting for `liveMinPaperTrades`. Losing strategies never promote.
    */
-  liveTopUnconditional: z.boolean().default(false),
+  liveTopUnconditional: z.boolean().default(true),
   /**
-   * Even in warm-up (`liveTopUnconditional`) mode a strategy needs this many
-   * closed trades before it may lead LIVE (owner's choice, 3 Dec 2026: 5).
+   * Minimum closed LIVE-eligible trades required in warm-up (`liveTopUnconditional`) mode
+   * (owner's choice, 10 Dec 2026: 1 — pick Top 10 directly by performance and profitability).
    */
-  liveTopMinTrades: z.number().int().min(0).max(500).default(5),
+  liveTopMinTrades: z.number().int().min(0).max(500).default(1),
   /**
    * How many trades the empirical study (`STUDY_PRIOR`) counts for when ranking:
    * a strategy's forward average is blended with its studied average as if the
-   * study were this many extra trades, preventing 1-trade outliers from outranking
-   * multi-trade compounders while letting real trades take over quickly. 0 = forward only.
+   * study were this many extra trades, gently breaking ties while letting real
+   * forward profitability dominate rapidly. 0 = forward only.
    */
-  rankPriorTrades: z.number().int().min(0).max(500).default(15),
+  rankPriorTrades: z.number().int().min(0).max(500).default(5),
   /**
    * A strong setup trades LIVE although its strategy is outside the top N of
    * its style's ranking: quality ≥ `liveStrongMinQuality`, at least
@@ -314,12 +322,12 @@ export const AutoConfigSchema = z.object({
   liveStrongMinQuality: z.number().int().min(0).max(100).default(95),
   liveStrongMinAgreeing: z.number().int().min(0).max(10).default(1),
   /**
-   * LIVE between the entry sessions (09:20–09:29, 11:30–13:29): instead of no
-   * entries, only setups with quality ≥ `offWindowMinQuality`, at least
-   * `offWindowMinAgreeing` other strategies agreeing and none disagreeing.
-   * Before 09:20 and after the 14:45 cut-off stay closed. Off: the gaps block.
+   * LIVE between the entry sessions (09:20–09:29, 11:30–13:29): Off by default
+   * (Dec 7–9 study: midday 11:30–13:45 lost −13.86R, PF 0.21) so LIVE stays out
+   * of midday chop while PAPER still trades all session. When on, only setups
+   * meeting `offWindowMinQuality` and `offWindowMinAgreeing` pass.
    */
-  offWindowQuality: z.boolean().default(true),
+  offWindowQuality: z.boolean().default(false),
   offWindowMinQuality: z.number().int().min(0).max(100).default(90),
   offWindowMinAgreeing: z.number().int().min(0).max(10).default(1),
   /** Snap intraday targets just inside overhead structural resistance (PDH/ORH/EQH/stale day-high) when >= 0.6R away. */
@@ -345,8 +353,8 @@ export const AutoConfigSchema = z.object({
    * TARGET: the fixed target with `stagedTrail`, when on.
    */
   exitMode: z.enum(['TRAIL_R', 'TARGET']).default('TRAIL_R'),
-  trailStartR: z.number().min(0.25).max(5).default(1),
-  trailGapR: z.number().min(0.1).max(3).default(0.75),
+  trailStartR: z.number().min(0.25).max(5).default(0.95),
+  trailGapR: z.number().min(0.1).max(3).default(0.55),
   runnerTargetR: z.number().min(0).max(20).default(0),
   /**
    * Minimum intraday stop distance as a share of the stock's average daily
@@ -420,13 +428,15 @@ export const DEFAULT_AUTO: AutoConfig = {
   htfBiasStrict: false,
   maxVwapStretchAtr: 5,
   maxSetupAgeMin: 10,
-  minStopPct: 1.15,
+  minStopPct: 0.85,
   stopClusterGuard: true,
   marketFilter: false,
   marketAboveOpen: true,
   marketFlatRsPct: MARKET_FLAT_RS_DEFAULT,
   marketAgainstRsPct: MARKET_AGAINST_RS_DEFAULT,
   relativeStrength: true,
+  minRelStrengthPct: 0.25,
+  dailyTrendFilter: true,
   targetR: 1.9,
   maxTargetDailyAtr: 1.25,
   minRoomDailyAtr: 0.5,
@@ -461,16 +471,16 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperAggressive: true,
   paperRespectFilters: [],
   paperCapital: 200_000,
-  liveTopStrategies: 8,
+  liveTopStrategies: 10,
   liveMinPaperTrades: 30,
   liveMinPaperExpectancyR: 0.1,
-  liveTopUnconditional: false,
-  liveTopMinTrades: 5,
-  rankPriorTrades: 15,
+  liveTopUnconditional: true,
+  liveTopMinTrades: 1,
+  rankPriorTrades: 5,
   liveStrongOverride: true,
   liveStrongMinQuality: 95,
   liveStrongMinAgreeing: 1,
-  offWindowQuality: true,
+  offWindowQuality: false,
   offWindowMinQuality: 90,
   offWindowMinAgreeing: 1,
   structureTargetCap: true,
@@ -479,8 +489,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   aiEnforcePaper: false,
   aiLlmInPaper: false,
   exitMode: 'TRAIL_R',
-  trailStartR: 1,
-  trailGapR: 0.75,
+  trailStartR: 0.95,
+  trailGapR: 0.55,
   runnerTargetR: 0,
   minStopDailyAtr: 0.2,
   entryLocationFilter: true,
@@ -580,9 +590,9 @@ export function strategyRankScore(r: StrategyRecord, minTrades = 30, edgeR: numb
   const wr = r.winRatePct ?? (r.expectancyR > 0 ? 50 : 30);
   const sqn = systemQualityNumber(r);
   const edge = 35 * scale(edgeR, -0.3, 0.6);
-  const recent = 10 * scale(r.recentExpectancyR ?? r.expectancyR, -0.5, 0.8);
+  const recent = 15 * scale(r.recentExpectancyR ?? r.expectancyR, -0.5, 0.8);
   const pfPts = 15 * scale(pf, 0.8, 2.5);
-  const consistency = sqn !== null ? 15 * scale(sqn, -1, 3) : r.expectancyR > 0 ? 7.5 : 2.5;
+  const consistency = sqn !== null ? 10 * scale(sqn, -1, 3) : r.expectancyR > 0 ? 5 : 1.5;
   const wrPts = 5 * scale(wr, 30, 70);
   const ddPts = 10 * (1 - scale(r.maxDrawdownR ?? 0, 0, 6));
   const tail = r.worstR !== undefined && r.worstR !== null ? 5 * (1 - scale(-r.worstR, 1.1, 2.0)) : 2.5;
@@ -608,11 +618,11 @@ export const STUDY_PRIOR: Readonly<Record<string, { readonly trades: number; rea
   GAP_PULLBACK_15M: { trades: 12, expectancyR: 0.110 },
   PDH_PDL_CPR_15M: { trades: 66, expectancyR: 0.060 },
   HOLY_GRAIL_15M: { trades: 50, expectancyR: 0.035 },
-  SUPERTREND_MOMENTUM: { trades: 50, expectancyR: 0.030 },
+  SUPERTREND_MOMENTUM: { trades: 50, expectancyR: 0.015 },
   SMC_STRUCTURE_15M: { trades: 30, expectancyR: 0.030 },
   EMA_CROSS_9_21_15M: { trades: 37, expectancyR: -0.044 },
   VWAP_PULLBACK: { trades: 108, expectancyR: -0.065 },
-  ORB_SUPERTREND: { trades: 65, expectancyR: -0.085 },
+  ORB_SUPERTREND: { trades: 35, expectancyR: 0.020 },
   GMMA_TREND: { trades: 183, expectancyR: -0.095 },
   SMC_STRUCTURE: { trades: 57, expectancyR: -0.115 },
   FAILED_BREAKOUT_TRAP: { trades: 138, expectancyR: -0.147 },
@@ -659,9 +669,12 @@ export function paperLiveRanking(
     const rankR = k > 0 ? (r.trades * r.expectancyR + k * priorR) / (r.trades + k) : r.expectancyR;
     const score = strategyRankScore(r, cfg.liveMinPaperTrades, rankR);
     const netProfitable = r.trades > 0 && r.expectancyR > 0 && profitFactor >= 1.0;
+    // Recent-form safeguard (walk-forward rotation): if a strategy has >= 10 trades and its last
+    // 10 trades collapsed below -0.25R avg, hold it out of LIVE until PAPER proves recovery.
+    const recentFormOk = !(r.trades >= 10 && r.recentExpectancyR !== undefined && r.recentExpectancyR !== null && r.recentExpectancyR < -0.25);
     const qualified = cfg.liveTopUnconditional
-      ? netProfitable && r.trades >= (cfg.liveTopMinTrades ?? 0)
-      : netProfitable
+      ? netProfitable && recentFormOk && r.trades >= (cfg.liveTopMinTrades ?? 0)
+      : netProfitable && recentFormOk
         && r.trades >= cfg.liveMinPaperTrades
         && r.expectancyR >= cfg.liveMinPaperExpectancyR;
     return {
@@ -749,12 +762,13 @@ export interface FilterStudyRow {
 
 /** The PAPER-skip tags whose filter LIVE enforces under `cfg`: a trade carrying one LIVE would have refused. */
 export function liveEnforcedSkips(
-  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin'>>,
+  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'dailyTrendFilter' | 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin'>>,
 ): Set<PaperSkip> {
   const on = new Set<PaperSkip>();
   if (cfg.marketFilter) on.add('MARKET');
   if (cfg.relativeStrength) on.add('REL_STRENGTH');
   if (cfg.htfBias) on.add('HTF_BIAS');
+  if (cfg.dailyTrendFilter) on.add('DAILY_TREND');
   if (cfg.maxVwapStretchAtr > 0) on.add('VWAP_STRETCH');
   if (cfg.minPrice > 0 || (cfg.maxPrice > 0 && cfg.maxPrice < 500000)) on.add('PRICE_RANGE');
   if (cfg.entryLocationFilter) on.add('ENTRY_LOCATION');
@@ -788,7 +802,7 @@ export function filterStudy(
 ): FilterStudyRow[] {
   const avg = (rs: number[]): number | null =>
     rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
-  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'LATE_ENTRY', 'AI_REJECT'];
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'LATE_ENTRY', 'AI_REJECT'];
   return filters.map((filter) => {
     const blocked: number[] = [];
     const passed: number[] = [];
@@ -876,6 +890,8 @@ export interface LiveSetup extends HybridSetup {
   readonly marketSide?: Side | null;
   /** The stock's day change minus the NIFTY's, percentage points. */
   readonly relStrengthPct?: number | null;
+  /** Stock-specific daily trend from completed prior daily bars (close vs EMA20 vs EMA50). */
+  readonly dailyTrend?: Side | null;
   /** Where the price sits in today's range: 0 = day low, 1 = day high; null before today has a bar. */
   readonly dayRangePos?: number | null;
   /** Average daily range (ATR-14 of prior sessions), rupees. */
@@ -898,7 +914,7 @@ export interface LiveSetup extends HybridSetup {
  * STOP_FLOOR is the intraday minimum stop (`minStopPct`, `minStopDailyAtr`);
  * the real charges-vs-risk check (`maxCostPctOfRisk`) still blocks in PAPER.
  */
-export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'STOP_FLOOR' | 'LOW_RR' | 'LATE_ENTRY' | 'AI_REJECT'
+export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'DAILY_TREND' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'STOP_FLOOR' | 'LOW_RR' | 'LATE_ENTRY' | 'AI_REJECT'
   /** F&O option-planner vetoes aggressive PAPER records instead of obeying: chain bias against, IV/theta ceilings. */
   | 'OPTION_BIAS' | 'OPTION_COST';
 
@@ -1116,12 +1132,32 @@ export function marketBlockers(
   // An index or future has no "versus the index".
   if (cfg.relativeStrength && target.cashTradeable) {
     const rs = setup.relStrengthPct;
+    const minRs = cfg.minRelStrengthPct ?? 0;
     if (rs == null) out.push('relative strength unknown');
-    else if ((setup.side === 'BUY' ? rs : -rs) <= 0) {
-      out.push(`${rs >= 0 ? '+' : ''}${rs.toFixed(2)}% vs NIFTY — ${setup.side === 'BUY' ? 'weaker' : 'stronger'} than the market`);
+    else {
+      const along = setup.side === 'BUY' ? rs : -rs;
+      if (minRs > 0 ? along < minRs : along <= 0) {
+        out.push(`${rs >= 0 ? '+' : ''}${rs.toFixed(2)}% vs NIFTY — ${setup.side === 'BUY' ? 'weaker' : 'stronger'} than required (${minRs > 0 ? `≥ ${setup.side === 'BUY' ? '+' : '−'}${minRs.toFixed(2)}%` : 'beat NIFTY'})`);
+      }
     }
   }
   return out;
+}
+
+/**
+ * Stock-specific daily trend filter: blocks LIVE intraday trend entries that
+ * directly fight an established daily trend (prior daily close vs EMA20 vs EMA50).
+ * Neutral/mixed daily trends (`null`) pass cleanly; counter-trend strategies are exempt.
+ */
+export function dailyTrendBlocker(
+  setup: Pick<LiveSetup, 'style' | 'side' | 'primaryStrategyId' | 'dailyTrend'>,
+  cfg: Pick<AutoConfig, 'dailyTrendFilter'>,
+): string | null {
+  if (!cfg.dailyTrendFilter || setup.style !== 'INTRADAY' || getStrategy(setup.primaryStrategyId)?.counterTrend) return null;
+  if (!setup.dailyTrend || setup.dailyTrend === setup.side) return null;
+  return setup.side === 'BUY'
+    ? 'long against daily downtrend (close < EMA20 < EMA50)'
+    : 'short against daily uptrend (close > EMA20 > EMA50)';
 }
 
 /**
@@ -1271,7 +1307,7 @@ export function decide(
   // filter study measures each one even while it is switched off for LIVE.
   const study = paper && cfg.paperAggressive;
   const filterCfg: AutoConfig = study
-    ? { ...cfg, htfBias: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true }
+    ? { ...cfg, htfBias: true, dailyTrendFilter: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true }
     : cfg;
   const liveEnforced = study ? liveEnforcedSkips(cfg) : null;
   /**
@@ -1293,6 +1329,7 @@ export function decide(
   const side = allowPaperFno && route === 'FNO' ? null : sideBlocker(setup.side, route, cfg);
   if (side) blockers.push(side);
   context('HTF_BIAS', [biasBlocker(setup.style, setup.side, setup.bias, filterCfg, setup.primaryStrategyId)]);
+  context('DAILY_TREND', [dailyTrendBlocker(setup, filterCfg)]);
   context('VWAP_STRETCH', [stretchBlocker(setup.style, setup.side, setup.vwapStretchAtr, cfg, setup.primaryStrategyId)]);
   const chase = chaseBlocker(setup, cfg);
   if (chase) blockers.push(chase);
@@ -1626,6 +1663,7 @@ export interface ClosedBarCacheEntry {
   readonly todayHi: number | null;
   readonly todayLo: number | null;
   readonly dailyAtr: number | null;
+  readonly dailyTrend: Side | null;
   readonly ownChangePct: number | null;
 }
 
@@ -1712,6 +1750,7 @@ export class LiveAnalyzer {
     let todayHi: number | null;
     let todayLo: number | null;
     let dAtr: number | null;
+    let dailyTrend: Side | null;
     let ownChangePct: number | null;
     let partial: Candle | null = null;
     let cacheMiss = false;
@@ -1723,7 +1762,7 @@ export class LiveAnalyzer {
       const cacheSlot = `${t.instrumentKey}|${marketHoursEntry ? 'P' : 'L'}`;
       const hit = this.closedCache.get(cacheSlot);
       if (hit && hit.key === cacheKey) {
-        ({ votes, hasFiring, bias, atr14, vwapVal, lastClose, todayOpen, todayHi, todayLo, dailyAtr: dAtr, ownChangePct } = hit);
+        ({ votes, hasFiring, bias, atr14, vwapVal, lastClose, todayOpen, todayHi, todayLo, dailyAtr: dAtr, dailyTrend, ownChangePct } = hit);
       } else {
         cacheMiss = true;
         bias = closed.length > 0 ? trendBias15(closed) : null;
@@ -1740,6 +1779,7 @@ export class LiveAnalyzer {
           todayLo = todayLo === null ? c.low : Math.min(todayLo, c.low);
         }
         dAtr = priorDailyAtr(daily, todayKey);
+        dailyTrend = dailyTrendSide(daily, todayKey);
         ownChangePct = intradayChangePct(closed) ?? dayChangePct(closed);
         votes = evaluateHybridVotes(
           { instrumentKey: t.instrumentKey, symbol: t.symbol, intraday: closed, daily, clock: this.clock, options },
@@ -1748,7 +1788,7 @@ export class LiveAnalyzer {
         hasFiring = votes.some((v) => v.signal !== null);
         this.closedCache.set(cacheSlot, {
           key: cacheKey, votes, hasFiring, bias, atr14, vwapVal, lastClose,
-          todayOpen, todayHi, todayLo, dailyAtr: dAtr, ownChangePct,
+          todayOpen, todayHi, todayLo, dailyAtr: dAtr, dailyTrend, ownChangePct,
         });
       }
     } else {
@@ -1769,6 +1809,7 @@ export class LiveAnalyzer {
         todayLo = todayLo === null ? c.low : Math.min(todayLo, c.low);
       }
       dAtr = priorDailyAtr(daily, todayKey);
+      dailyTrend = dailyTrendSide(daily, todayKey);
       ownChangePct = intradayChangePct(closed) ?? dayChangePct(closed);
       votes = evaluateHybridVotes(
         { instrumentKey: t.instrumentKey, symbol: t.symbol, intraday, daily, clock: this.clock, options },
@@ -1853,6 +1894,7 @@ export class LiveAnalyzer {
           ...(marketSide !== undefined ? { marketSide } : {}),
           dayRangePos: s.style === 'INTRADAY' ? dayPos : null,
           dailyAtr: dAtr,
+          dailyTrend: s.style === 'INTRADAY' ? dailyTrend : null,
           relStrengthPct,
           invalidReason: s.invalidReason ?? null,
         };

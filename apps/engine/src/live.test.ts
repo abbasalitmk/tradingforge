@@ -187,9 +187,11 @@ describe('autonomous entry decision', () => {
     expect(loose.find((r) => r.strategyId === 'LOSER')!.qualified).toBe(false);
     expect(loose.find((r) => r.strategyId === 'WORST')!.live).toBe(false);
 
-    // Default top-8 promotion cleanly picks 8 qualified strategies and excludes the 9th.
-    expect(DEFAULT_AUTO.liveTopStrategies).toBe(8);
-    const nine = new Map([
+    // Default top-10 promotion cleanly picks 10 qualified strategies and excludes the 11th.
+    expect(DEFAULT_AUTO.liveTopStrategies).toBe(10);
+    expect(DEFAULT_AUTO.liveTopUnconditional).toBe(true);
+    expect(DEFAULT_AUTO.liveTopMinTrades).toBe(1);
+    const eleven = new Map([
       ['S1', { trades: 35, expectancyR: 0.45, profitFactor: 2.0, winRatePct: 60 }],
       ['S2', { trades: 35, expectancyR: 0.35, profitFactor: 1.8, winRatePct: 55 }],
       ['S3', { trades: 35, expectancyR: 0.25, profitFactor: 1.5, winRatePct: 52 }],
@@ -198,11 +200,13 @@ describe('autonomous entry decision', () => {
       ['S6', { trades: 35, expectancyR: 0.15, profitFactor: 1.25, winRatePct: 47 }],
       ['S7', { trades: 35, expectancyR: 0.13, profitFactor: 1.2, winRatePct: 46 }],
       ['S8', { trades: 35, expectancyR: 0.12, profitFactor: 1.15, winRatePct: 45 }],
-      ['S9', { trades: 35, expectancyR: 0.11, profitFactor: 1.1, winRatePct: 42 }],
+      ['S9', { trades: 35, expectancyR: 0.11, profitFactor: 1.12, winRatePct: 44 }],
+      ['S10', { trades: 35, expectancyR: 0.10, profitFactor: 1.10, winRatePct: 43 }],
+      ['S11', { trades: 35, expectancyR: 0.08, profitFactor: 1.05, winRatePct: 41 }],
     ]);
-    const top8 = paperLiveRanking(nine, DEFAULT_AUTO);
-    expect(top8.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8']);
-    expect(top8.find((r) => r.strategyId === 'S9')!.live).toBe(false);
+    const top10 = paperLiveRanking(eleven, DEFAULT_AUTO);
+    expect(top10.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10']);
+    expect(top10.find((r) => r.strategyId === 'S11')!.live).toBe(false);
 
     // Combined PAPER + LIVE breakdown is preserved for ranking rows.
     const mixed = paperLiveRanking(new Map([
@@ -267,26 +271,28 @@ describe('autonomous entry decision', () => {
     expect(study.get('HTF_BIAS')).toMatchObject({ blockedTrades: 0, verdict: null });
   });
 
-  it('between the LIVE entry sessions takes only high-quality setups, unless switched off', () => {
+  it('between the LIVE entry sessions blocks midday chop by default and takes only high-quality setups when offWindowQuality is on', () => {
+    expect(DEFAULT_AUTO.offWindowQuality).toBe(false);
     const offWindow = { ...liveOk, session: null };
+    const offWindowOn = { ...on, offWindowQuality: true };
     const strong = setup({ quality: 95, agreeing: ['GMMA_TREND'] });
-    expect(decide(strong, equity, on, offWindow).blockers).toEqual([]);
-    expect(decide(setup({ quality: 85, agreeing: ['GMMA_TREND'] }), equity, on, offWindow).blockers.join())
+    expect(decide(strong, equity, offWindowOn, offWindow).blockers).toEqual([]);
+    expect(decide(setup({ quality: 85, agreeing: ['GMMA_TREND'] }), equity, offWindowOn, offWindow).blockers.join())
       .toMatch(/outside the entry sessions: quality 85 < 90/);
-    expect(decide(setup({ quality: 95, agreeing: [] }), equity, on, offWindow).blockers.join())
+    expect(decide(setup({ quality: 95, agreeing: [] }), equity, offWindowOn, offWindow).blockers.join())
       .toMatch(/outside the entry sessions: 0 other strategies agree \(needs 1\)/);
-    expect(decide(setup({ quality: 95, agreeing: ['GMMA_TREND'], conflicting: ['VWAP_PULLBACK'] }), equity, on, offWindow).blockers.join())
+    expect(decide(setup({ quality: 95, agreeing: ['GMMA_TREND'], conflicting: ['VWAP_PULLBACK'] }), equity, offWindowOn, offWindow).blockers.join())
       .toMatch(/1 strategy disagrees/);
     // Inside a session, and in PAPER, the ordinary floors apply.
-    expect(decide(setup({ quality: 85 }), equity, on, { ...liveOk, session: 'MORNING' as const, entriesBySession: { MORNING: 0, AFTERNOON: 0 } }).blockers).toEqual([]);
-    expect(decide(setup({ quality: 85 }), equity, on, { ...paper, session: null }).blockers).toEqual([]);
+    expect(decide(setup({ quality: 85 }), equity, offWindowOn, { ...liveOk, session: 'MORNING' as const, entriesBySession: { MORNING: 0, AFTERNOON: 0 } }).blockers).toEqual([]);
+    expect(decide(setup({ quality: 85 }), equity, offWindowOn, { ...paper, session: null }).blockers).toEqual([]);
     expect(decide(setup({ quality: 85 }), equity, { ...on, offWindowQuality: false }, offWindow).blockers).toEqual([]);
   });
 
   it('in LIVE, a paper-ranked strategy may lead without approval; others still need it', () => {
     const live = { ...paper, mode: 'LIVE' as const, paperLive: (id: string) => id === 'GAP_AND_GO' };
     expect(decide(setup({ primaryStrategyId: 'GAP_AND_GO' }), equity, on, live).blockers).toEqual([]);
-    expect(decide(setup({ primaryStrategyId: 'GMMA_TREND' }), equity, on, live).blockers.join()).toMatch(/not in the top 8 intraday paper strategies/);
+    expect(decide(setup({ primaryStrategyId: 'GMMA_TREND' }), equity, on, live).blockers.join()).toMatch(/not in the top 10 intraday paper strategies/);
     expect(decide(setup({ primaryStrategyId: 'GAP_AND_GO' }), equity, { ...on, liveFromPaper: false }, live).blockers.join())
       .toMatch(/has no APPROVED version \(required in LIVE\)$/);
   });
@@ -294,7 +300,7 @@ describe('autonomous entry decision', () => {
   it('ranks intraday and swing separately, and lets a strong setup past the ranking', () => {
     // GAP_AND_GO is in the swing top N only: that does not open intraday LIVE to it.
     const swingOnly = { ...paper, mode: 'LIVE' as const, paperLive: (id: string, style: string) => id === 'GAP_AND_GO' && style === 'SWING' };
-    expect(decide(setup({ primaryStrategyId: 'GAP_AND_GO' }), equity, on, swingOnly).blockers.join()).toMatch(/top 8 intraday paper strategies/);
+    expect(decide(setup({ primaryStrategyId: 'GAP_AND_GO' }), equity, on, swingOnly).blockers.join()).toMatch(/top 10 intraday paper strategies/);
     // Outside the top N, a strong setup still goes; a merely good one does not.
     const unranked = { ...paper, mode: 'LIVE' as const, paperLive: () => false };
     const strong = { primaryStrategyId: 'GMMA_TREND', quality: 96, agreeing: ['ORB_SUPERTREND'], conflicting: [] as string[] };
@@ -302,7 +308,7 @@ describe('autonomous entry decision', () => {
     expect(decide(setup({ ...strong, agreeing: [] }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
     expect(decide(setup({ ...strong, conflicting: ['VWAP_PULLBACK'] }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
     expect(decide(setup({ ...strong, quality: 90 }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
-    expect(decide(setup(strong), equity, { ...on, liveStrongOverride: false }, unranked).blockers.join()).toMatch(/not in the top 8/);
+    expect(decide(setup(strong), equity, { ...on, liveStrongOverride: false }, unranked).blockers.join()).toMatch(/not in the top 10/);
   });
 
   it('lets a high-chance profitable non-top-5 setup lead and outrank weaker top-5 entries', () => {
@@ -347,11 +353,11 @@ describe('autonomous entry decision', () => {
     const paperDecision = decide(setup(tightIndexStop), index, aggPaper, paper);
     expect(paperDecision.route).toBe('FNO');
     expect(paperDecision.blockers).toEqual([]);
-    // Cash equity stops under minStopPct (1.15% default): aggressive PAPER takes them tagged STOP_FLOOR, LIVE blocks.
+    // Cash equity stops under minStopPct (0.85% default): aggressive PAPER takes them tagged STOP_FLOOR, LIVE blocks.
     const tightCash = decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, aggPaper, paper);
-    expect(tightCash.blockers.join()).not.toMatch(/min 1\.15%/);
+    expect(tightCash.blockers.join()).not.toMatch(/min 0\.85%/);
     expect(tightCash.paperSkipped).toContain('STOP_FLOOR');
-    expect(decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, aggPaper, { ...paper, mode: 'LIVE' as const }).blockers.join()).toMatch(/min 1\.15%/);
+    expect(decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, aggPaper, { ...paper, mode: 'LIVE' as const }).blockers.join()).toMatch(/min 0\.85%/);
     // In LIVE, F&O stays blocked when segments.fno is off and uses the separate FNO ranking when on.
     const liveFnoOnly = {
       ...paper,
@@ -359,7 +365,7 @@ describe('autonomous entry decision', () => {
       paperLive: (id: string, style: string) => id === 'OI_WALL_REVERSAL' && style === 'FNO',
     };
     const liveWithFnoOn = { ...on, segments: { ...on.segments, fno: true } };
-    expect(decide(setup({ primaryStrategyId: 'ORB_SUPERTREND' }), index, liveWithFnoOn, liveFnoOnly).blockers.join()).toMatch(/not in the top 8 f&o/);
+    expect(decide(setup({ primaryStrategyId: 'ORB_SUPERTREND' }), index, liveWithFnoOn, liveFnoOnly).blockers.join()).toMatch(/not in the top 10 f&o/);
     expect(decide(setup({ primaryStrategyId: 'OI_WALL_REVERSAL', entry: 25_000, stopLoss: 24_950, target: 25_100, rewardRisk: 2 }), index, liveWithFnoOn, liveFnoOnly)).toEqual({ route: 'FNO', blockers: [] });
   });
 
@@ -566,7 +572,10 @@ describe('session discipline', () => {
     const withMarket = { ...on, marketFilter: true };
     expect(decide(setup({ marketSide: 'SELL' }), equity, withMarket, paper).blockers.join()).toContain('NIFTY is falling — no longs');
     expect(decide(setup({ marketSide: null }), equity, withMarket, paper).blockers.join()).toContain('no clear direction');
-    expect(decide(setup({ relStrengthPct: -0.4 }), equity, withMarket, paper).blockers.join()).toContain('-0.40% vs NIFTY — weaker than the market');
+    expect(decide(setup({ relStrengthPct: -0.4 }), equity, withMarket, paper).blockers.join()).toContain('-0.40% vs NIFTY — weaker than required');
+    // Leader margin (minRelStrengthPct = 0.25% default): +0.10% vs NIFTY is too weak, +0.30% passes.
+    expect(decide(setup({ relStrengthPct: 0.10 }), equity, withMarket, paper).blockers.join()).toContain('+0.10% vs NIFTY — weaker than required');
+    expect(decide(setup({ relStrengthPct: 0.30 }), equity, withMarket, paper).blockers).toEqual([]);
     // Without market data at all, nothing trades blind when marketFilter is enabled.
     const { marketSide: _m, ...blind } = setup();
     expect(decide(blind, equity, withMarket, paper).blockers.join()).toContain('NIFTY data unavailable');
@@ -662,7 +671,7 @@ describe('session discipline', () => {
     expect(DEFAULT_AUTO.paperCapital).toBe(200_000);
     expect(DEFAULT_AUTO.targetR).toBe(1.9);
     expect(DEFAULT_AUTO.minRewardRisk).toBe(1.7);
-    expect(DEFAULT_AUTO.liveTopStrategies).toBe(8);
+    expect(DEFAULT_AUTO.liveTopStrategies).toBe(10);
     expect(AutoConfigSchema.parse(legacy).paperCapital).toBe(200_000);
     expect(AutoConfigSchema.parse({ ...legacy, paperCapital: 500_000 }).paperCapital).toBe(500_000);
   });
@@ -775,7 +784,7 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
 
   it('ranks strategies for LIVE only on trades LIVE\'s own filters would have taken', () => {
     const cfg = { ...DEFAULT_AUTO, marketFilter: false, relativeStrength: true, htfBias: true, entryLocationFilter: true };
-    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY', 'LOW_RR', 'OPTION_BIAS', 'OPTION_COST', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH']);
+    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY', 'LOW_RR', 'OPTION_BIAS', 'OPTION_COST', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH']);
     // Aggressive PAPER tags LOW_RR (1.25 <= R:R < 1.7) and LATE_ENTRY (>= 13:45 IST) instead of blocking, while LIVE blocks both and excludes them from LIVE ranking.
     const aggPaper = { ...on, paperAggressive: true, paperRespectFilters: [] };
     const lowRrLate = decide(setup({ rewardRisk: 1.45 }), equity, aggPaper, { ...paper, minutesIst: 840 });
@@ -861,15 +870,43 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
     expect(systemQualityNumber({ trades: 1, expectancyR: 0.3, stdR: 1.5 })).toBeNull();
   });
 
-  it('warm-up LIVE promotion needs 5 closed trades by default', () => {
-    expect(DEFAULT_AUTO.liveTopMinTrades).toBe(5);
-    const rec = (trades: number) => ({ trades, expectancyR: 0.4, winRatePct: 55, profitFactor: 1.8 });
-    const ranked = paperLiveRanking(new Map([['FOUR', rec(4)], ['FIVE', rec(5)]]), { ...DEFAULT_AUTO, liveTopUnconditional: true });
-    expect(ranked.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['FIVE']);
+  it('performance-first LIVE promotion picks top 10 profitable strategies from 1+ trade and blocks recent-form collapses', () => {
+    expect(DEFAULT_AUTO.liveTopMinTrades).toBe(1);
+    expect(DEFAULT_AUTO.liveTopUnconditional).toBe(true);
+    const rec = (trades: number, recentExpectancyR?: number) => ({
+      trades, expectancyR: 0.4, winRatePct: 55, profitFactor: 1.8,
+      ...(recentExpectancyR !== undefined ? { recentExpectancyR } : {}),
+    });
+    const ranked = paperLiveRanking(new Map([
+      ['ONE', rec(1)],
+      ['FIVE', rec(5)],
+      ['COLLAPSED', rec(15, -0.4)],
+      ['LOSER', { trades: 12, expectancyR: -0.1, winRatePct: 40, profitFactor: 0.8 }],
+    ]), DEFAULT_AUTO);
+    expect(ranked.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['FIVE', 'ONE']);
+    expect(ranked.find((r) => r.strategyId === 'COLLAPSED')!.live).toBe(false);
+    expect(ranked.find((r) => r.strategyId === 'LOSER')!.live).toBe(false);
   });
 
-  it('defaults intraday exits to the R trail', () => {
-    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 1, trailGapR: 0.75, runnerTargetR: 0, minStopDailyAtr: 0.2, entryLocationFilter: true });
+  it('blocks LIVE intraday trend entries against the stock daily trend while tagging DAILY_TREND in aggressive PAPER', () => {
+    const aggPaper = { ...on, paperAggressive: true, paperRespectFilters: [] };
+    // Long against a daily downtrend: blocked in LIVE, tagged DAILY_TREND in aggressive PAPER, neutral passes both.
+    const liveAgainst = decide(setup({ side: 'BUY', dailyTrend: 'SELL' }), equity, on, liveOk);
+    expect(liveAgainst.blockers.join()).toMatch(/against daily downtrend/);
+    const paperAgainst = decide(setup({ side: 'BUY', dailyTrend: 'SELL' }), equity, aggPaper, paper);
+    expect(paperAgainst.blockers).toEqual([]);
+    expect(paperAgainst.paperSkipped).toContain('DAILY_TREND');
+    expect(decide(setup({ side: 'BUY', dailyTrend: null }), equity, on, liveOk).blockers).toEqual([]);
+    expect(decide(setup({ side: 'BUY', dailyTrend: 'BUY' }), equity, on, liveOk).blockers).toEqual([]);
+    // Counter-trend strategies are exempt from dailyTrendFilter.
+    expect(decide(setup({ side: 'BUY', dailyTrend: 'SELL', primaryStrategyId: 'BB_RSI_REVERSION' }), equity, on, liveOk).blockers).toEqual([]);
+    expect(rankEligible(['DAILY_TREND'], DEFAULT_AUTO)).toBe(false);
+    expect(rankEligible(['DAILY_TREND'], { ...DEFAULT_AUTO, dailyTrendFilter: false })).toBe(true);
+    expect(filterStudy([]).map((r) => r.filter)).toContain('DAILY_TREND');
+  });
+
+  it('defaults intraday exits to the calibrated R trail (0.95R / 0.55R)', () => {
+    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 0.95, trailGapR: 0.55, runnerTargetR: 0, minStopDailyAtr: 0.2, minStopPct: 0.85, entryLocationFilter: true, dailyTrendFilter: true, minRelStrengthPct: 0.25 });
     expect(AutoConfigSchema.parse({ ...DEFAULT_AUTO, exitMode: undefined }).exitMode).toBe('TRAIL_R');
   });
 });

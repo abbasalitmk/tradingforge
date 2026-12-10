@@ -114,6 +114,8 @@ export class VwapPullbackProfile implements StrategyProfile {
     }
     const trendShare = onSide / windowStart;
     if (trendShare < p.minTrendShare) return null;
+    // Require genuine pre-pullback extension away from VWAP so flat VWAP-hugging chop never fires.
+    if (maxExcursion < 0.5 * atrNow) return null;
 
     // The pullback: some bar in the window reached the VWAP zone, and no bar
     // closed decisively through it.
@@ -129,13 +131,15 @@ export class VwapPullbackProfile implements StrategyProfile {
     }
     if (!touched || pierced) return null;
 
-    // Trigger: the latest bar closes back in the trend direction, in the
-    // favourable half of its range.
-    const resumes = (last.close - last.open) * dir > 0 && closeLocation(last, side) >= 0.5;
+    // Trigger: the latest bar closes back in the trend direction, firmly in the
+    // favourable part of its range.
+    const resumes = (last.close - last.open) * dir > 0 && closeLocation(last, side) >= 0.55;
     if (!resumes) return null;
 
     const wick = rejectionWick(last, side);
     const vwBefore = vw[Math.max(0, windowStart - 1)]!;
+    // Don't buy a VWAP pullback when session VWAP itself has rolled over against the trend.
+    if ((vwNow - vwBefore) * dir < 0) return null;
     const rsiNow = latest(rsi(c, 14));
     // BUG FIX (B8): index `session` (length `n`), NOT multi-day `candles`!
     const prev = session[n - 2]!;

@@ -50,6 +50,8 @@ interface AutoConfig {
   marketFlatRsPct: number;
   marketAgainstRsPct: number;
   relativeStrength: boolean;
+  minRelStrengthPct?: number;
+  dailyTrendFilter?: boolean;
   targetR: number;
   maxTargetDailyAtr: number;
   minRoomDailyAtr: number;
@@ -122,10 +124,11 @@ interface FilterStudyRow {
 }
 
 /** Every filter aggressive PAPER can obey; it obeys one only while LIVE has it switched on. */
-const PAPER_LIVE_RULES = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'LATE_ENTRY', 'AI_REJECT'] as const;
+const PAPER_LIVE_RULES = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'LATE_ENTRY', 'AI_REJECT'] as const;
 
 const FILTER_LABEL: Record<string, string> = {
   MARKET: 'NIFTY direction', REL_STRENGTH: 'Relative strength', HTF_BIAS: '15-min trend',
+  DAILY_TREND: 'Daily trend (EMA20/50)',
   VWAP_STRETCH: 'VWAP stretch', PRICE_RANGE: 'Price range', ENTRY_LOCATION: 'Entry vs VWAP / day range',
   STOP_FLOOR: 'Min stop (% / daily ATR)', LOW_RR: 'Min R:R floor', LATE_ENTRY: 'Late afternoon cutoff',
   AI_REJECT: 'AI consensus reject',
@@ -730,8 +733,12 @@ export default function AutoPilot({
                 NIFTY above open {draft.marketAboveOpen ? 'on' : 'off'}
               </Chip>
               <Chip on={draft.relativeStrength} onClick={() => setDraft({ ...draft, relativeStrength: !draft.relativeStrength })}
-                title="Buy only stocks up more than the NIFTY today; short only those doing worse">
+                title="Buy only stocks beating the NIFTY today by the required margin; short only those lagging it">
                 Relative strength {draft.relativeStrength ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.dailyTrendFilter ?? true} onClick={() => setDraft({ ...draft, dailyTrendFilter: !(draft.dailyTrendFilter ?? true) })}
+                title="Stock-specific daily trend alignment (prior daily close vs EMA20 vs EMA50): blocks LIVE intraday entries directly fighting the stock's established daily trend, independent of NIFTY">
+                Daily trend (EMA20/50) {(draft.dailyTrendFilter ?? true) ? 'on' : 'off'}
               </Chip>
             </div>
           </>

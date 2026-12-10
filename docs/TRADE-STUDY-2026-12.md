@@ -297,3 +297,45 @@ With the full Dec 3 (44 equity intraday trades, −6.71R; 34 manual swing closes
 6. **Pure intraday Relative Strength (`intradayChangePct` from 09:15 open)** & **`marketFilter: false`**: Measures stock vs NIFTY strength from today's open without overnight-gap distortion and never blocks strong stocks rallying against NIFTY.
 7. **Post-loss re-entry cooldown (`lossReentryCooldownMin: 30`)** & **strategy tightening (`ORB_SUPERTREND` RSI 74/26, `freshBars: 2`, 10:45 cutoff; `OI_WALL_REVERSAL` wick/close rejection, `minConfidence: 70`)**.
 8. **F&O `TRAIL_R` (`0.90R / 0.55R`), DTE-scaled `optionTimeStopMinutes` (60–75m on ≥10 DTE), and PAPER risk-parity lot cap (`≤ 2%` risk, `≤ 20%` outlay)**.
+
+---
+
+## 9. Dec 7–9 Follow-Up Study (386 Trades Total), `market-lab` Upgrades & Performance-First Top-10 LIVE Ranking (10 Dec 2026)
+
+Between **Dec 7 and Dec 9, 2026**, the engine recorded **111 new closed PAPER trades** (`90` equity intraday, `21` F&O intraday), bringing the full VPS `trade_log` to **386 trades** (`297` EQ intraday, `44` F&O intraday, `45` EQ swing). Analysis strictly keeps `marketFilter: false` (no NIFTY-direction blocking) and keeps PAPER fully aggressive across all 36 strategies (`paperAggressive: true`, `paperRespectFilters: []`, `aiEnforcePaper: false`) while sharpening LIVE entry selection, ranking, and exits.
+
+### 9.1 Validation of Dec 6 Improvements on Dec 7–9
+
+1. **`ORB_SUPERTREND` turnaround**: After Dec 6 tightening, `ORB_SUPERTREND` flipped from the worst EQ strategy (`−7.98R`) to **#1 EQ strategy on Dec 7–9** (`n = 14`, **57.1% WR, +0.211R avg, +2.95R total, PF 1.48, +₹14,186**).
+2. **F&O `TRAIL_R (0.90 / 0.55)` proof**: F&O `TRAILING_STOP` exits on Dec 7–9 hit **8/8 wins (100% WR), +0.629R avg, +5.03R (+₹10,948)** on `1.26R` avg MFE (**50% MFE capture**).
+3. **Filter study confirmation (non-`MARKET`)**:
+   - `ENTRY_LOCATION` is **0/9 wins (0.0% WR, −1.019R avg, −9.17R / −₹34,407)** across all 386 trades (`0/6` on Dec 7–9, `−6.60R`).
+   - Fixed intraday `REL_STRENGTH` (`intradayChangePct` from 09:15 open) cleanly isolated losers on Dec 7–9: tagged trades (`n = 21`) lost **−7.96R (38.1% WR, PF 0.50, −₹31,863)**.
+   - `LATE_ENTRY (≥ 13:45 IST)` on Dec 7–9 lost **−4.41R (25.0% WR, PF 0.17, −₹17,651)**.
+
+### 9.2 Root Causes of Dec 7–9 Losses (`−16.56R` EQ, `−3.86R` F&O)
+
+1. **Equity `TRAIL_R (1.00 / 0.75)` weak profit capture vs F&O `(0.90 / 0.55)`**: On Dec 7–9, equity `TRAILING_STOP` exits (`n = 20`) reached `1.30R` avg MFE yet booked only **+0.273R (21% capture)** — two trades (`IDFCFIRSTB` `1.08R` MFE → `−0.32R`; `SAKSOFT` `1.09R` MFE → `−0.61R`) closed **negative** because `1.00 − 0.75 = +0.25R` lock left no buffer over slippage + charges.
+2. **Midday chop (`11:30–13:45 IST`) bleed**: Morning `09:15–10:30` earned **+9.02R (64.3% WR, PF 1.75, +₹38,424)**, whereas `11:30–13:45` lost **−13.86R (40.9% WR, PF 0.21, −₹55,423)**. Keeping `offWindowQuality: true` allowed LIVE into midday chop.
+3. **Micro-stops (`< 0.80%`) vs optimal `0.85%` floor**: Stops `< 0.80%` (`n = 67`) lost **−18.78R (PF 0.57, −₹75,140)** — worsened by the 4–6s CPU freeze fixed in `0a43d70` (`−1.447R` avg `STOPLOSS`) — while `0.80–1.10%` liquid stops (`n = 6`) hit **83.3% WR, +1.157R, +6.94R, PF 23.63 (+₹27,725)**.
+4. **Strategy chop leaks**: `VWAP_PULLBACK` (`n = 18, −6.10R`) fired on flat VWAP-hugging sessions with rolling VWAP; `SUPERTREND_MOMENTUM` (`n = 14, −6.00R`) allowed flips below EMA21 or in dead ADX (`< 15`) chop.
+
+### 9.3 Adopted Improvements from `heysanjeevv/market-lab` & System Upgrade (10 Dec 2026)
+
+1. **Performance-First Top-10 LIVE Strategy Ranking (No 5-Trade Barrier)**:
+   - `liveTopStrategies: 10` (up from `8`), `liveTopUnconditional: true`, `liveTopMinTrades: 1` (down from `5`), `rankPriorTrades: 5` (down from `15`).
+   - Any net-profitable strategy (`expectancyR > 0`, `profitFactor >= 1.0`, `trades >= 1` on LIVE-eligible trades) ranks directly into the **Top 10** for LIVE by composite performance & profitability score (with recent-form weight raised `10 → 15` pts).
+   - **Walk-forward recent-form protection** (from `market-lab/lab/adaptive.py`): strategies with `trades >= 10` whose last 10 trades collapsed below `−0.25R` are held out of LIVE until PAPER proves recovery.
+   - Immediately promotes **7/7 profitable EQ strategies** and **5/5 profitable F&O strategies** to LIVE (up from `4` EQ / `0` F&O), while keeping every losing strategy blocked.
+2. **Stock-Specific Daily Trend Filter (`dailyTrendSide`, from `market-lab/lab/features.py` & `lab/engine.py`)**:
+   - Computed from strictly completed prior daily bars (`close > EMA20 > EMA50` → `'BUY'`, `close < EMA20 < EMA50` → `'SELL'`, zero lookahead, cached once per day inside `LiveAnalyzer`'s closed-bar cache).
+   - Independent of NIFTY (`marketFilter` remains `false`): blocks LIVE intraday trend entries directly fighting the stock's own daily trend (counter-trend strategies exempt); tagged `'DAILY_TREND'` in aggressive PAPER so PAPER stays full-speed and `filterStudy` tracks its edge.
+3. **Leader Relative-Strength Margin (`minRelStrengthPct: 0.25`, from `market-lab/lab/analyze.py`)**:
+   - LIVE `REL_STRENGTH` now requires the stock to lead NIFTY by `≥ +0.25%` intraday for longs (lag by `≤ −0.25%` for shorts) instead of passing `+0.01%` ties. Tag-only in aggressive PAPER.
+4. **Calibrated Equity `TRAIL_R`, Stop Floor & Session Discipline**:
+   - `trailStartR: 0.95`, `trailGapR: 0.55` (locks `+0.40R` at `+0.95R`, matching F&O's `50%` MFE capture).
+   - `minStopPct: 0.85` (blocks `< 0.80%` micro-stops while allowing `0.85–1.09%` liquid winners; tag-only `STOP_FLOOR` in aggressive PAPER).
+   - `offWindowQuality: false` (keeps LIVE strictly inside `09:30–11:30` and `13:30–13:45` windows, out of `11:30–13:30` chop, while PAPER trades all day).
+5. **Strategy Refinements**:
+   - `VWAP_PULLBACK`: requires `≥ 0.5 ATR` pre-pullback extension away from VWAP, non-adverse VWAP slope, and `closeLocation ≥ 0.55`.
+   - `SUPERTREND_MOMENTUM`: hard-gates price on trend side of EMA21, `ADX ≥ minAdx (15)`, and `closeLocation ≥ 0.50`.

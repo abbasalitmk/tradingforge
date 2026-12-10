@@ -124,10 +124,12 @@ export class SupertrendMomentumProfile implements StrategyProfile {
     const stLine = st.value[n - 1] ?? null;
     const rsiNow = latest(rsi(c, 14));
 
-    // Hard quality gates: never chase exhausted RSI, wrong VWAP side, or counter-color candle.
+    // Hard quality gates: never chase exhausted RSI, wrong VWAP/EMA side, dead ADX chop, or weak-close candle.
     if (rsiNow === null || (long ? rsiNow >= 72 : rsiNow <= 28)) return null;
     if ((price - vwNow) * dir <= 0) return null;
-    if ((last.close - last.open) * dir <= 0) return null;
+    if ((price - eNow) * dir <= 0) return null;
+    if (adxNow === null || adxNow < p.minAdx) return null;
+    if ((last.close - last.open) * dir <= 0 || closeLocation(last, side) < 0.5) return null;
 
     const triggerPrice = stLine ?? price;
     const checks: Confluence[] = [

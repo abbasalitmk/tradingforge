@@ -1,4 +1,4 @@
-import { type Candle, type Side, istMinutes } from '@tradeforger/core';
+import { type Candle, type Side, istDateKey, istMinutes } from '@tradeforger/core';
 import { adx, ema, latest, vwap } from '@tradeforger/indicators';
 import { resample15 } from './strategies/gmma.ts';
 import { sessionStartIndex, priorSession } from './strategies/common.ts';
@@ -128,4 +128,24 @@ export function intradayChangePct(closed5m: readonly Candle[]): number | null {
   const open = closed5m[start]?.open;
   const last = closed5m[closed5m.length - 1];
   return last && open && open > 0 ? ((last.close - open) / open) * 100 : null;
+}
+
+/**
+ * Stock-specific daily trend from strictly completed prior daily bars (zero lookahead):
+ *   BUY  when prior daily close > EMA20 > EMA50
+ *   SELL when prior daily close < EMA20 < EMA50
+ *   null when mixed or fewer than 50 prior daily bars are available.
+ * Independent of the NIFTY index so strong individual stocks still trade on weak index days.
+ */
+export function dailyTrendSide(daily: readonly Candle[], todayKey: string): Side | null {
+  const prior = daily.filter((c) => istDateKey(new Date(c.ts)) < todayKey);
+  if (prior.length < 50) return null;
+  const closes = prior.map((c) => c.close);
+  const lastClose = closes[closes.length - 1] ?? null;
+  const e20 = latest(ema(closes, 20));
+  const e50 = latest(ema(closes, 50));
+  if (lastClose === null || e20 === null || e50 === null) return null;
+  if (lastClose > e20 && e20 > e50) return 'BUY';
+  if (lastClose < e20 && e20 < e50) return 'SELL';
+  return null;
 }
