@@ -381,6 +381,12 @@ export class EngineUnit {
     return Math.max(0, Math.ceil((last.at + minCooldown * 60_000 - this.clock.ms()) / 1000));
   }
 
+  /** An entry on `symbol` closed today on this broker. */
+  tradedToday(symbol: string, broker: BrokerId = this.trader.activeBroker): boolean {
+    const last = this.lastExitAt.get(this.exitKey(broker, symbol));
+    return last !== undefined && istDateKey(new Date(last.at)) === istDateKey(this.clock.now());
+  }
+
   liveCapitalPaise(accountCapitalPaise: Paise | null): Paise {
     const cap = rupeesToPaise(this.limits.maxDeployed);
     if (accountCapitalPaise === null || accountCapitalPaise <= 0) return cap;

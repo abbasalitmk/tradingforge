@@ -289,7 +289,7 @@ export const AutoConfigSchema = z.object({
    * `filterStudy` keeps measuring them while `rankLiveEligibleOnly` excludes
    * enforced-filter failures from LIVE strategy promotion.
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'LATE_ENTRY', 'AI_REJECT'])).default([]),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'])).default([]),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(40),
   /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (aggressive enough to build fast records without locking out strategies). */
   paperMaxPerStrategy: z.number().int().min(1).max(50).default(8),
@@ -352,6 +352,20 @@ export const AutoConfigSchema = z.object({
    * trade over 81 eligible trades, while 09:15–10:00 made +0.29R.
    */
   slotFilter: z.boolean().default(true),
+  /**
+   * One LIVE cash intraday entry per stock per day (market-lab trades each
+   * symbol at most once a day). 10 Dec study: a second entry on a stock already
+   * traded that day lost −0.36R a trade (13) against −0.06R for first entries.
+   * Aggressive PAPER keeps re-entering, tagged `REENTRY`.
+   */
+  onePerSymbolDay: z.boolean().default(true),
+  /**
+   * Size LIVE cash entries by how much evidence the strategy has (see
+   * `evidenceSizeMultiplier`): any profitable strategy may trade LIVE from its
+   * first trade, but a thin record trades small. market-lab found that picking
+   * strategies by recent results did not persist month to month over 3 years.
+   */
+  liveEvidenceSizing: z.boolean().default(true),
   offWindowMinQuality: z.number().int().min(0).max(100).default(90),
   offWindowMinAgreeing: z.number().int().min(0).max(10).default(1),
   /** Snap intraday targets just inside overhead structural resistance (PDH/ORH/EQH/stale day-high) when >= 0.6R away. */
@@ -507,6 +521,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   offWindowQuality: true,
   blockMiddayChop: true,
   slotFilter: true,
+  onePerSymbolDay: true,
+  liveEvidenceSizing: true,
   offWindowMinQuality: 90,
   offWindowMinAgreeing: 1,
   structureTargetCap: true,
@@ -577,6 +593,17 @@ export function tradePriorityScore(
   const profitAdj = Math.max(-15, Math.min(25, rank.rankR * 30));
   const rankBonus = (rank.score / 100) * 15;
   return Math.round((setup.quality + profitAdj + rankBonus + rrBonus) * 100) / 100;
+}
+
+/**
+ * LIVE size for a strategy with `trades` closed LIVE-eligible trades in its
+ * ranking: ¼ under 10 trades, ½ under 30, full from 30. With ₹1,000 normal risk
+ * a 3-trade newcomer risks ₹250, so a lucky start cannot cost much real money.
+ */
+export function evidenceSizeMultiplier(trades: number): number {
+  if (trades >= 30) return 1;
+  if (trades >= 10) return 0.5;
+  return 0.25;
 }
 
 const clamp01 = (x: number): number => Math.max(0, Math.min(1, x));
@@ -804,7 +831,7 @@ export interface FilterStudyRow {
 
 /** The PAPER-skip tags whose filter LIVE enforces under `cfg`: a trade carrying one LIVE would have refused. */
 export function liveEnforcedSkips(
-  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'dailyTrendFilter' | 'blockMiddayChop' | 'slotFilter' | 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin'>>,
+  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'dailyTrendFilter' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin'>>,
 ): Set<PaperSkip> {
   const on = new Set<PaperSkip>();
   if (cfg.marketFilter) on.add('MARKET');
@@ -818,6 +845,7 @@ export function liveEnforcedSkips(
   if ((cfg.minRewardRisk ?? 0) > 1.25) on.add('LOW_RR');
   if (cfg.blockMiddayChop) on.add('MIDDAY_CHOP');
   if (cfg.slotFilter) on.add('WEAK_SLOT');
+  if (cfg.onePerSymbolDay) on.add('REENTRY');
   if ((cfg.lastIntradayEntryMin ?? 0) > 0) on.add('LATE_ENTRY');
   if (cfg.aiReview ?? true) on.add('AI_REJECT');
   // The option planner always enforces these in LIVE.
@@ -846,7 +874,7 @@ export function filterStudy(
 ): FilterStudyRow[] {
   const avg = (rs: number[]): number | null =>
     rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
-  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'LATE_ENTRY', 'AI_REJECT'];
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'];
   return filters.map((filter) => {
     const blocked: number[] = [];
     const passed: number[] = [];
@@ -1008,7 +1036,7 @@ export interface LiveSetup extends HybridSetup {
  * STOP_FLOOR is the intraday minimum stop (`minStopPct`, `minStopDailyAtr`);
  * the real charges-vs-risk check (`maxCostPctOfRisk`) still blocks in PAPER.
  */
-export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'DAILY_TREND' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'STOP_FLOOR' | 'LOW_RR' | 'MIDDAY_CHOP' | 'WEAK_SLOT' | 'LATE_ENTRY' | 'AI_REJECT'
+export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'DAILY_TREND' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'STOP_FLOOR' | 'LOW_RR' | 'MIDDAY_CHOP' | 'WEAK_SLOT' | 'REENTRY' | 'LATE_ENTRY' | 'AI_REJECT'
   /** F&O option-planner vetoes aggressive PAPER records instead of obeying: chain bias against, IV/theta ceilings. */
   | 'OPTION_BIAS' | 'OPTION_COST';
 
@@ -1065,6 +1093,8 @@ export interface DecisionContext {
   readonly minutesIst?: number;
   /** The `slotStudy` row for this IST minute when that slot is weak; null otherwise. */
   readonly weakSlot?: (minutesIst: number) => SlotStudyRow | null;
+  /** This symbol already had an entry closed today (`onePerSymbolDay`). */
+  readonly tradedToday?: (symbol: string) => boolean;
 }
 
 /** Where a setup of this style on this target would be entered, or why it cannot be. */
@@ -1407,7 +1437,7 @@ export function decide(
   // filter study measures each one even while it is switched off for LIVE.
   const study = paper && cfg.paperAggressive;
   const filterCfg: AutoConfig = study
-    ? { ...cfg, htfBias: true, dailyTrendFilter: true, blockMiddayChop: true, slotFilter: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true }
+    ? { ...cfg, htfBias: true, dailyTrendFilter: true, blockMiddayChop: true, slotFilter: true, onePerSymbolDay: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true }
     : cfg;
   const liveEnforced = study ? liveEnforcedSkips(cfg) : null;
   /**
@@ -1517,6 +1547,9 @@ export function decide(
   }
   const wait = ctx.reentryWaitSec?.(target.symbol) ?? 0;
   if (wait > 0) blockers.push(`re-entry cooldown: ${target.symbol} closed recently, ${wait}s left`);
+  if (setup.style === 'INTRADAY' && route !== 'FNO' && filterCfg.onePerSymbolDay && ctx.tradedToday?.(target.symbol)) {
+    context('REENTRY', [`${target.symbol} already traded today — one LIVE entry per stock per day`]);
+  }
 
   // Portfolio: several entries from one strategy, or all on one side, are one
   // correlated bet sized as several. Cap the concentration, not just the count.

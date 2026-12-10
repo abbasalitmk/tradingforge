@@ -82,6 +82,8 @@ interface AutoConfig {
   offWindowQuality: boolean;
   blockMiddayChop: boolean;
   slotFilter: boolean;
+  onePerSymbolDay: boolean;
+  liveEvidenceSizing: boolean;
   offWindowMinQuality: number;
   offWindowMinAgreeing: number;
   paperShadowWhenLive: boolean;
@@ -135,13 +137,13 @@ interface SlotStudyRow {
 }
 
 /** Every filter aggressive PAPER can obey; it obeys one only while LIVE has it switched on. */
-const PAPER_LIVE_RULES = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'LATE_ENTRY', 'AI_REJECT'] as const;
+const PAPER_LIVE_RULES = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'] as const;
 
 const FILTER_LABEL: Record<string, string> = {
   MARKET: 'NIFTY direction', REL_STRENGTH: 'Relative strength', HTF_BIAS: '15-min trend',
   DAILY_TREND: 'Daily trend (EMA20/50)',
   VWAP_STRETCH: 'VWAP stretch', PRICE_RANGE: 'Price range', ENTRY_LOCATION: 'Entry vs VWAP / day range',
-  STOP_FLOOR: 'Min stop (% / daily ATR)', LOW_RR: 'Min R:R floor', MIDDAY_CHOP: 'Midday chop (11:30–13:30)', WEAK_SLOT: 'Losing time of day (learned)', LATE_ENTRY: 'Late afternoon cutoff',
+  STOP_FLOOR: 'Min stop (% / daily ATR)', LOW_RR: 'Min R:R floor', MIDDAY_CHOP: 'Midday chop (11:30–13:30)', WEAK_SLOT: 'Losing time of day (learned)', REENTRY: 'Second entry on a stock today', LATE_ENTRY: 'Late afternoon cutoff',
   AI_REJECT: 'AI consensus reject',
 };
 
@@ -272,7 +274,7 @@ type Draft = Pick<AutoConfig,
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
-  | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
@@ -317,6 +319,8 @@ const draftOf = (a: AutoConfig): Draft => ({
   offWindowQuality: a.offWindowQuality ?? true,
   blockMiddayChop: a.blockMiddayChop ?? true,
   slotFilter: a.slotFilter ?? true,
+  onePerSymbolDay: a.onePerSymbolDay ?? true,
+  liveEvidenceSizing: a.liveEvidenceSizing ?? true,
   offWindowMinQuality: a.offWindowMinQuality ?? 90,
   offWindowMinAgreeing: a.offWindowMinAgreeing ?? 1,
   paperShadowWhenLive: a.paperShadowWhenLive ?? true,
@@ -720,6 +724,14 @@ export default function AutoPilot({
               <Chip on={draft.slotFilter} onClick={() => setDraft({ ...draft, slotFilter: !draft.slotFilter })}
                 title="Learned from closed trades: a half-hour whose LIVE-eligible trades lost (20+ trades, ≤ −0.15R each, PF < 0.8) pauses LIVE entries there. PAPER keeps trading it, so the half-hour reopens once it recovers">
                 LIVE losing half-hours: {draft.slotFilter ? 'paused' : 'traded'}
+              </Chip>
+              <Chip on={draft.onePerSymbolDay} onClick={() => setDraft({ ...draft, onePerSymbolDay: !draft.onePerSymbolDay })}
+                title="LIVE takes at most one cash intraday entry per stock per day (a second entry on the same stock lost −0.36R a trade). PAPER keeps re-entering, tagged, so the filter study measures it">
+                LIVE one entry per stock a day: {draft.onePerSymbolDay ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.liveEvidenceSizing} onClick={() => setDraft({ ...draft, liveEvidenceSizing: !draft.liveEvidenceSizing })}
+                title="LIVE cash size grows with the strategy's evidence: ¼ size under 10 ranked trades, ½ under 30, full from 30. Any profitable strategy still trades LIVE from its first trade">
+                LIVE size by evidence: {draft.liveEvidenceSizing ? '¼ → ½ → full' : 'always full'}
               </Chip>
               <Chip on={draft.pauseLosingStrategies} onClick={() => setDraft({ ...draft, pauseLosingStrategies: !draft.pauseLosingStrategies })}
                 title="A strategy whose own last 20+ recorded trades in this mode have negative expectancy after costs stops leading new entries">

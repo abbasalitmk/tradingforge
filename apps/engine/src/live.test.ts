@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, slotStudy, slotOf, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, slotStudy, slotOf, evidenceSizeMultiplier, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 
@@ -799,7 +799,7 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
 
   it('ranks strategies for LIVE only on trades LIVE\'s own filters would have taken', () => {
     const cfg = { ...DEFAULT_AUTO, marketFilter: false, relativeStrength: true, htfBias: true, entryLocationFilter: true };
-    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY', 'LOW_RR', 'MIDDAY_CHOP', 'OPTION_BIAS', 'OPTION_COST', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH', 'WEAK_SLOT']);
+    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY', 'LOW_RR', 'MIDDAY_CHOP', 'OPTION_BIAS', 'OPTION_COST', 'REENTRY', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH', 'WEAK_SLOT']);
     expect(rankEligible(['MIDDAY_CHOP'], cfg)).toBe(false);
     expect(rankEligible(['MIDDAY_CHOP'], { ...cfg, blockMiddayChop: false })).toBe(true);
     // Aggressive PAPER tags LOW_RR (1.25 <= R:R < 1.7) and LATE_ENTRY (>= 13:45 IST) instead of blocking, while LIVE blocks both and excludes them from LIVE ranking.
@@ -923,7 +923,7 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
   });
 
   it('defaults intraday exits to the calibrated R trail (0.95R / 0.55R) and the 0.85% LIVE stop floor', () => {
-    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 0.95, trailGapR: 0.55, runnerTargetR: 0, minStopDailyAtr: 0.2, minStopPct: 0.85, slotFilter: true, entryLocationFilter: true, dailyTrendFilter: true, minRelStrengthPct: 0.25, offWindowQuality: true, blockMiddayChop: true });
+    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 0.95, trailGapR: 0.55, runnerTargetR: 0, minStopDailyAtr: 0.2, minStopPct: 0.85, slotFilter: true, onePerSymbolDay: true, liveEvidenceSizing: true, entryLocationFilter: true, dailyTrendFilter: true, minRelStrengthPct: 0.25, offWindowQuality: true, blockMiddayChop: true });
     expect(AutoConfigSchema.parse({ ...DEFAULT_AUTO, exitMode: undefined }).exitMode).toBe('TRAIL_R');
   });
 
@@ -945,6 +945,21 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
     expect(tagged.blockers).toEqual([]);
     expect(tagged.paperSkipped).toContain('WEAK_SLOT');
     expect(rankEligible(['WEAK_SLOT'], DEFAULT_AUTO)).toBe(false);
+  });
+
+  it('takes one LIVE entry per stock a day; aggressive PAPER re-enters tagged REENTRY', () => {
+    const tradedToday = (symbol: string) => symbol === 'X';
+    const live = { ...liveOk, session: 'MORNING' as const, entriesBySession: { MORNING: 0, AFTERNOON: 0 }, tradedToday };
+    expect(decide(setup({ quality: 85 }), equity, on, live).blockers.join()).toMatch(/X already traded today/);
+    expect(decide(setup({ quality: 85 }), { ...equity, symbol: 'Y' }, on, live).blockers).toEqual([]);
+    expect(decide(setup({ quality: 85 }), equity, { ...on, onePerSymbolDay: false }, live).blockers).toEqual([]);
+    const tagged = decide(setup({ quality: 85 }), equity, { ...on, paperAggressive: true, paperRespectFilters: [] }, { ...paper, tradedToday });
+    expect(tagged.blockers).toEqual([]);
+    expect(tagged.paperSkipped).toContain('REENTRY');
+  });
+
+  it('sizes LIVE by evidence: a quarter under 10 ranked trades, half under 30, full from 30', () => {
+    expect([1, 9, 10, 29, 30, 120].map(evidenceSizeMultiplier)).toEqual([0.25, 0.25, 0.5, 0.5, 1, 1]);
   });
 
   it('a 2-trade perfect record does not outrank deep profitable ones on win rate and drawdown it has not been tested on', () => {

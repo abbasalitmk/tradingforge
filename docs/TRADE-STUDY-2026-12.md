@@ -393,3 +393,22 @@ enforces (`rankEligible`) and its stop is at least 0.55% from entry.
 - Lead choice (`selectHybridBest` `preferLead`): in aggressive PAPER, a vote LIVE would also accept
   leads over a stronger relaxed one, so PAPER builds evidence LIVE can use.
 - Learned time-of-day filter (`slotFilter`, see 10.3) with a dashboard table.
+
+### 10.5 From `heysanjeevv/market-lab` (second pass)
+
+market-lab backtested 39 intraday strategies (~17,000 strategy × filter × exit combinations, 3 years of
+NSE bars) and concluded in `lab/report.py`: no strategy was reliably profitable after Indian costs, and
+**picking strategies each month by their recent results lost money in every setting**. That bears directly
+on ranking strategies over 2–19 trades, so:
+
+- **Evidence-based LIVE sizing** (`liveEvidenceSizing`, `evidenceSizeMultiplier`): any profitable strategy
+  still trades LIVE from its first trade, at ¼ size under 10 ranked trades, ½ under 30, full from 30.
+  Cash equity only — F&O trades whole lots, where a quarter would round to nothing.
+- **One LIVE entry per stock per day** (`onePerSymbolDay`, PAPER tag `REENTRY`): market-lab takes a symbol
+  at most once a day; here a second same-day entry on a stock lost −0.36R a trade (13) vs −0.06R (223).
+- **Slippage in the cost check**: `maxCostPctOfRisk` now counts 0.04% round-trip slippage with charges
+  (market-lab's "cost < 0.2R" rule).
+
+Checked and not adopted: index-level regime filters (market-lab found they do not help, and the operator
+excludes NIFTY direction), its index-futures ORB candidate (about 0R over 3 years), gap-down reversals
+(lumpy, regime-driven), and a shorts-over-longs bias (true over the whole sample here, reversed since 7 Dec).

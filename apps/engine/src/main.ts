@@ -35,7 +35,7 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, slotStudy, slotOf, tradePriorityScore, chaseBlocker, repriceToMarket,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, slotStudy, slotOf, evidenceSizeMultiplier, tradePriorityScore, chaseBlocker, repriceToMarket,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
@@ -691,6 +691,9 @@ interface EntryMeta {
 }
 type EntryResult = { ok: true; detail?: string } | { ok: false; reason: string };
 
+/** Round-trip slippage the cost-vs-risk check adds to charges, % of entry (market-lab: 0.02% a side). */
+const COST_CHECK_SLIPPAGE_PCT = 0.04;
+
 /**
  * Cash-segment entry for a confirmed setup: sizing, the AI size multiplier,
  * a last breaker check, then the Equity EngineUnit's Trader. Intraday uses product I, swing D.
@@ -757,7 +760,7 @@ async function enterEquity(
 
   // CAUTION shrinks the size; it must never round a rejection up to one share.
   let qty = Math.floor(sized.result.quantity * sizeMultiplier);
-  if (qty < 1) return { ok: false, reason: 'AI caution reduced size below one share' };
+  if (qty < 1) return { ok: false, reason: `size ×${sizeMultiplier} (AI caution / evidence sizing) reduced size below one share` };
   const funded = await fitToFunds(broker, {
     instrumentKey: key, quantity: qty, lotSize: 1, side: signal.side, product, price: paiseToRupees(signal.entry),
   });
@@ -780,11 +783,13 @@ async function enterEquity(
   const costAtStop = roundTrip(stopRs);
   const riskRupees = Math.abs(entryRs - stopRs) * qty;
   if (auto.maxCostPctOfRisk > 0 && riskRupees > 0) {
-    const costPct = (costAtStop / riskRupees) * 100;
+    // market-lab's "cost < 0.2R" rule counts slippage with the charges: both come out of every stop-out.
+    const slippageRs = entryRs * qty * (COST_CHECK_SLIPPAGE_PCT / 100);
+    const costPct = ((costAtStop + slippageRs) / riskRupees) * 100;
     if (costPct > auto.maxCostPctOfRisk) {
       return {
         ok: false,
-        reason: `charges ₹${costAtStop.toFixed(2)} are ${costPct.toFixed(1)}% of 1R risk ₹${riskRupees.toFixed(2)} (max ${auto.maxCostPctOfRisk}%) — stop too tight`,
+        reason: `charges ₹${costAtStop.toFixed(2)} + slippage ₹${slippageRs.toFixed(2)} are ${costPct.toFixed(1)}% of 1R risk ₹${riskRupees.toFixed(2)} (max ${auto.maxCostPctOfRisk}%) — stop too tight`,
       };
     }
   }
@@ -1899,6 +1904,7 @@ function decisionContext(engine: EngineUnit, broker: BrokerId = engine.trader.ac
     session: entrySession(clock.now()),
     entriesBySession: tally.bySession,
     reentryWaitSec: (symbol) => engine.reentryWaitSec(symbol, broker),
+    tradedToday: (symbol) => engine.tradedToday(symbol, broker),
     open: {
       total: open.length,
       byStrategy,
@@ -2018,6 +2024,14 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
 
   // A strong setup trading against the NIFTY direction goes at reduced size.
   if (s.marketExempt) effectiveMultiplier *= engine.auto.marketExemptSize;
+  // A thin LIVE record trades small (F&O already trades whole lots, so cash only).
+  let evidenceTag = '';
+  if (isLiveOrder && engine.id !== 'fno' && engine.auto.liveEvidenceSizing) {
+    const trades = rankingFor(engine, s.style).find((r) => r.strategyId === s.primaryStrategyId)?.trades ?? 0;
+    const m = evidenceSizeMultiplier(trades);
+    effectiveMultiplier *= m;
+    if (m < 1) evidenceTag = ` · ×${m} for ${trades} trade${trades === 1 ? '' : 's'} of evidence`;
+  }
 
   const extraSkips: string[] = [];
   if (aiSkippedReject) extraSkips.push('AI_REJECT');
@@ -2042,7 +2056,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     if (session) tally.bySession[session]++;
     const shadowTag = isLiveOrder ? '' : engine.isLive() ? ' [SHADOW PAPER]' : '';
     const exemptTag = s.marketExempt ? ' · strong entry against NIFTY' : '';
-    log('PLACED', `${ai.verdict} · size ×${effectiveMultiplier}${exemptTag}${shadowTag}${r.detail ? ` · ${r.detail}` : ''}`);
+    log('PLACED', `${ai.verdict} · size ×${effectiveMultiplier}${exemptTag}${evidenceTag}${shadowTag}${r.detail ? ` · ${r.detail}` : ''}`);
   } else {
     log('REJECTED', r.reason);
   }
