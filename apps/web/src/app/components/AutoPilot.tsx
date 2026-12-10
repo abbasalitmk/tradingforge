@@ -50,8 +50,8 @@ interface AutoConfig {
   marketFlatRsPct: number;
   marketAgainstRsPct: number;
   relativeStrength: boolean;
-  minRelStrengthPct?: number;
-  dailyTrendFilter?: boolean;
+  minRelStrengthPct: number;
+  dailyTrendFilter: boolean;
   targetR: number;
   maxTargetDailyAtr: number;
   minRoomDailyAtr: number;
@@ -258,7 +258,7 @@ type Draft = Pick<AutoConfig,
   | 'minQuality' | 'minRewardRisk' | 'minNetRewardRisk' | 'confirmSeconds' | 'maxEntriesPerDay' | 'strategies'
   | 'maxOpenPositions' | 'maxPerStrategy' | 'maxSameSide' | 'trailStop' | 'pauseLosingStrategies' | 'skipFailedStrategies'
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
-  | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
+  | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
   | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
@@ -275,7 +275,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   closedBarEntries: a.closedBarEntries, htfBias: a.htfBias, htfBiasStrict: a.htfBiasStrict,
   maxLeverage: a.maxLeverage, maxVwapStretchAtr: a.maxVwapStretchAtr, maxSetupAgeMin: a.maxSetupAgeMin,
   minStopPct: a.minStopPct, stopClusterGuard: a.stopClusterGuard,
-  marketFilter: a.marketFilter, marketStrongExempt: a.marketStrongExempt ?? true, marketExemptSize: a.marketExemptSize ?? 0.5, marketExemptMinQuality: a.marketExemptMinQuality ?? 90, marketExemptMinAgreeing: a.marketExemptMinAgreeing ?? 0, marketAboveOpen: a.marketAboveOpen ?? true, marketFlatRsPct: a.marketFlatRsPct ?? 0, marketAgainstRsPct: a.marketAgainstRsPct ?? 0, relativeStrength: a.relativeStrength, targetR: a.targetR,
+  marketFilter: a.marketFilter, marketStrongExempt: a.marketStrongExempt ?? true, marketExemptSize: a.marketExemptSize ?? 0.5, marketExemptMinQuality: a.marketExemptMinQuality ?? 90, marketExemptMinAgreeing: a.marketExemptMinAgreeing ?? 0, marketAboveOpen: a.marketAboveOpen ?? true, marketFlatRsPct: a.marketFlatRsPct ?? 0, marketAgainstRsPct: a.marketAgainstRsPct ?? 0, relativeStrength: a.relativeStrength, minRelStrengthPct: a.minRelStrengthPct ?? 0.25, dailyTrendFilter: a.dailyTrendFilter ?? true, targetR: a.targetR,
   maxTargetDailyAtr: a.maxTargetDailyAtr ?? 1.25,
   minRoomDailyAtr: a.minRoomDailyAtr ?? 0.5,
   maxEntryChaseAtr: a.maxEntryChaseAtr ?? 0.5,
@@ -291,18 +291,18 @@ const draftOf = (a: AutoConfig): Draft => ({
   liveFromPaper: a.liveFromPaper ?? true,
   paperAggressive: a.paperAggressive ?? true,
   paperMaxEntriesPerDay: a.paperMaxEntriesPerDay ?? 100,
-  paperMaxOpenPositions: a.paperMaxOpenPositions ?? 20,
+  paperMaxOpenPositions: a.paperMaxOpenPositions ?? 40,
   paperCapital: a.paperCapital ?? 200_000,
-  liveTopStrategies: a.liveTopStrategies ?? 8,
+  liveTopStrategies: a.liveTopStrategies ?? 10,
   liveMinPaperTrades: a.liveMinPaperTrades ?? 30,
   liveMinPaperExpectancyR: a.liveMinPaperExpectancyR ?? 0.1,
-  liveTopUnconditional: a.liveTopUnconditional ?? false,
-  liveTopMinTrades: a.liveTopMinTrades ?? 5,
-  rankPriorTrades: a.rankPriorTrades ?? 15,
+  liveTopUnconditional: a.liveTopUnconditional ?? true,
+  liveTopMinTrades: a.liveTopMinTrades ?? 1,
+  rankPriorTrades: a.rankPriorTrades ?? 5,
   liveStrongOverride: a.liveStrongOverride ?? true,
   liveStrongMinQuality: a.liveStrongMinQuality ?? 95,
   liveStrongMinAgreeing: a.liveStrongMinAgreeing ?? 1,
-  offWindowQuality: a.offWindowQuality ?? true,
+  offWindowQuality: a.offWindowQuality ?? false,
   offWindowMinQuality: a.offWindowMinQuality ?? 90,
   offWindowMinAgreeing: a.offWindowMinAgreeing ?? 1,
   paperShadowWhenLive: a.paperShadowWhenLive ?? true,
@@ -336,7 +336,7 @@ function RankingTable({ rows, study, styleLabel, live }: { rows: PaperRank[]; st
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                 <thead>
                   <tr>
-                    <th style={th}>#</th><th style={th}>Strategy</th><th style={th} title="Professional composite 0–100: edge 35, recent form 10, profit factor 15, consistency (SQN) 15, win rate 5, drawdown 10, tail risk 5, execution 5 — damped for short records. This orders the ranking.">Score</th><th style={th}>Rank R</th><th style={th} title="System Quality Number: average R ÷ spread × √trades">SQN</th><th style={th}>Last 10</th><th style={th}>Trades (Win%)</th>
+                    <th style={th}>#</th><th style={th}>Strategy</th><th style={th} title="Professional composite 0–100: edge 35, recent form 15, profit factor 15, consistency (SQN) 10, win rate 5, drawdown 10, tail risk 5, execution 5 — damped for short records. This orders the ranking.">Score</th><th style={th}>Rank R</th><th style={th} title="System Quality Number: average R ÷ spread × √trades">SQN</th><th style={th}>Last 10</th><th style={th}>Trades (Win%)</th>
                     <th style={th}>Avg R</th>{study && <th style={th}>12-mo study</th>}<th style={th}>PF</th><th style={th}>Avg MFE / Hit%</th><th style={th}>Max DD</th><th style={th}>LIVE Target</th><th style={th}>Primary Finding</th><th style={th}>LIVE</th>
                   </tr>
                 </thead>
