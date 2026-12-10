@@ -1,0 +1,123 @@
+# TradeForger Professional Trade Study, Audit & Non-`MARKET` Optimization Report
+
+**Study Period:** 20 Nov 2026 – 4 Dec 2026 (10 trading sessions, 275 closed trades)  
+**Data Sources:** Live VPS PostgreSQL `trade_log` (275 rows), `positions` snapshots (283 rows), `engine_state` (`settings:equity`, `settings:fno`), `audit_log` (1,719 recent events, Dec 3–4).  
+**Constraint:** **Strictly excludes `MARKET` (trading against NIFTY, `marketFilter: false`)** — strong individual stocks routinely rally when NIFTY falls, so index-direction blocking is disabled in both code defaults and live VPS config.
+
+---
+
+## 1. Executive Scorecard
+
+| Segment & Period | Trades | Win % | Avg R | Total R | PF (R) | SQN | Net P&L (₹) | Charges (₹) | Avg MFE | Avg MAE | Median Hold |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **LIVE Equity Intraday** | 15 | 46.7% | **+0.129** | **+1.94** | **1.23** | +0.37 | +138 | 154 | 1.04R | −0.61R | 84m |
+| **PAPER Equity Intraday (All)** | 192 | 45.3% | −0.119 | −22.78 | 0.75 | −1.68 | −69,696 | 30,279 | 0.77R | −0.65R | 81m |
+| ↳ Pre-Upgrade (< Dec 3 12:50 IST) | 164 | 46.3% | −0.069 | −11.31 | 0.85 | −0.87 | −35,018 | 23,040 | 0.81R | −0.62R | 89m |
+| ↳ Post-Upgrade (≥ Dec 3 12:50 IST) | 43 | 41.9% | −0.222 | −9.53 | 0.61 | −1.44 | −34,540 | 7,393 | 0.70R | −0.76R | 68m |
+| ↳ Dec 4 Session Only | 40 | 45.0% | −0.195 | −7.80 | 0.65 | −1.19 | −31,090 | 6,902 | 0.75R | −0.77R | 69m |
+| **PAPER F&O Intraday (All)** | 23 | 30.4% | −0.104 | −2.39 | 0.71 | −0.60 | −10,096 | 2,326 | 0.70R | −0.51R | 30m |
+| ↳ Dec 2 F&O | 7 | 0.0% | −0.231 | −1.62 | 0.00 | −2.72 | −4,286 | 739 | 0.39R | −0.39R | 30m |
+| ↳ Dec 4 F&O | 16 | 43.8% | −0.048 | −0.77 | 0.89 | −0.19 | −5,810 | 1,587 | 0.84R | −0.56R | 30m |
+| **PAPER Equity Swing** | 45 | 17.8% | −0.048 | −2.17 | 0.37 | −2.19 | −2,820 | 5,801 | 0.08R | −0.06R | 32m |
+
+---
+
+## 2. Audit of Previous Trade Study ("Does It Agree on Everything?")
+
+**Verdict: NO — 5 core findings agree, but 4 major claims in the prior study disagreed with full 275-trade reality.**
+
+### 2.1 What Agreed (Verified True)
+1. **F&O-only strategy leak into Cash Equity:** `OI_WALL_REVERSAL` and `ORB_STRADDLE_OPT_FNO` leaked onto cash equity on Dec 4 (`n = 4, −3.44R, −₹13,719`).
+2. **`repriceToMarket` failed-breakout & VWAP-reversal entries:** Entering after live LTP fell back inside ORH/ORL (`INSIDE_RANGE_ENTRY`: 1/6 wins, `−3.80R`) or crossed session VWAP (`COUNTER_VWAP_BIAS`: 0/4 wins, `−3.76R`) lost `−7.30R (−₹26,909)`.
+3. **Local 3-Model AI Consensus Discrimination:** `AI=REJECT` (`16.7% WR, −0.683R, PF 0.09, −₹30,792`) and `AI=CAUTION` (`33.3% WR, −0.372R, PF 0.32, −₹21,082`) reliably caught bad setups, while `ENTRY_LOCATION` (above VWAP & upper half of day's range) and `HTF_BIAS` improved trade quality.
+4. **Wide Structural Stops (1.5%–2.5%) & Intraday RS Bug:** Stops ≥ 1.5% were positive on **4/4 days (`+0.286R, PF 2.12, +₹30,163`)**, while `REL_STRENGTH` from `prevClose` falsely blocked `+4.50R (PF 1.61)` of intraday leaders due to overnight gaps.
+5. **F&O Structural Flaws:** Missing `TRAIL_R` gave back `+2.51R` across 5 option winners; the 30m `TIME_STOP` killed 25-DTE monthly options (`12/23` exits, `0% WR, −4.10R`); and 1-lot PAPER sizing caused a `4.1×` risk outlier on `PAYTM 1720 PE (−₹6,807)`.
+
+### 2.2 What Disagreed (4 Critical Corrections)
+
+| # | Prior Study Claim | Actual 275-Trade Reality (`marketFilter: false`) |
+|---|---|---|
+| 1 | **Credited `marketFilter: true` (`MARKET` tag) for `+0.299R` to `+0.509R` expectancy** | Once F&O leaks and `AI=REJECT` are removed (`n = 191`), adding `MARKET` actually **worsened** expectancy from **−0.048R (PF 0.90)** to **−0.065R (PF 0.86)**. Relying on `MARKET` masked the real target-squashing and portfolio-burst bugs below. |
+| 2 | **Claimed `restateTarget` produced *"realistic targets (median 1.75R)"*** | On Dec 4, **30 of 40 trades (75%)** were squashed into `Planned R:R < 1.70`! Why: `remainingMoveAtr(..., 30)` crushed wide-stop targets down using unconditional 30%-quantile moves with a fake `1.25R` floor, and `structureTarget` treated a pullback's 1-bar-ago impulse high as an `EQH` ceiling while ignoring `< 1.1R` `PDH/PDL` walls. Across all 207 trades, **`R:R 1.50–1.69` (`n = 86`) lost −17.77R (PF 0.60, −₹74,625)**, while **`R:R 1.70–2.25` (`n = 88`) made +16.56R (+0.188R, PF 1.51, +₹54,839) — positive on 7/7 leave-one-day-out splits**. |
+| 3 | **Missed PAPER's `paperMaxOpenPositions: 50` burst bug & `autoUniverseSize: 200` lag** | `decide()` set `[perStrategy, perSide, perSector] = [50, 50, 50]` in PAPER while VPS scanned 212 stocks (`> ANALYZE_PER_CYCLE = 60`). Why LIVE (`+0.129R, PF 1.23`) beat PAPER (`−0.119R, PF 0.75`): the first `< 8` concurrent ranked trades made **+12.14R (+₹50,751, 52.6% WR)**, while excess positions opened when `≥ 8` were already held (`n = 129`) lost **−32.98R (−₹120,309)**! Plus 23 trades with `> 0.06%` stale-rotation slippage lost **−0.334R (PF 0.41, −₹21,608)**. |
+| 4 | **Undercounted Dec 3 (`23` vs `44` trades) & dismissed afternoon time decay** | Dec 3 actually had **44 equity intraday trades (−6.71R)** + **34 manual swing closes (−2.26R)**. Entries at/after **13:45 IST** (`< 80m` before `15:05` square-off vs `81m` median winner hold) saw MFE collapse to `0.43R` and lost **−5.11R (PF 0.42, −₹15,899)**. |
+
+---
+
+## 3. True Non-`MARKET` Root Causes of Failures
+
+### 3.1 Equity Intraday — Seven Verified Non-`MARKET` Loss Drivers
+
+| # | Real Root Cause (Zero `MARKET` Reliance) | Sample | Win % | Avg R | Total R | Net ₹ | Mechanism |
+|---|---|---:|---:|---:|---:|---:|---|
+| 1 | **Unbounded PAPER Burst Concentration (`≥ 8` open / `≥ 2` per strategy)** | 129 (`≥ 8` open) | 41.1% | −0.256 | **−32.98R** | **−₹120,309** | Setting PAPER `[perStrategy, perSide, perSector] = [50, 50, 50]` forced `maybeActOnRanked` to keep entering 9th–35th tier mid/small-cap leftovers and 5–10 correlated positions from one 5m strategy after the top 8 setups (`+12.14R, +₹50,751`) were already held. |
+| 2 | **Target Squashing into `R:R < 1.70` Death Zone** | 91 (`< 1.70R`) | 42.9% | −0.241 | **−21.89R** | **−₹91,084** | `restateTarget` + `structureTarget` compressed `1.80R` targets into `1.50–1.69R` (`75%` of Dec 4 trades!). With `−1.196R` average stop-outs (`0.204R` charges+slippage drag) and front-running sellers `0.15R` ahead of resistance (`KALYANKJIL`, `SWIGGY`, `ZETWERK`, `SKYGOLD` all stalled at `1.37–1.49R` MFE → `+0.50R` trail exit), payoff asymmetry broke. |
+| 3 | **Unenforced `AI=REJECT` & `AI=CAUTION` in PAPER** | 27 | 25.9% | −0.510 | **−13.78R** | **−₹51,874** | `aiEnforcePaper: false` let local-AI `REJECT` (`16.7% WR, PF 0.09, −₹30,792`) and full-sized `CAUTION` (`33.3% WR, PF 0.32, −₹21,082`) execute freely in PAPER. |
+| 4 | **Tight Stops (`< 1.15–1.25%`) Inside Intraday Noise + Drag** | 98 (`< 1.25%`) | 43.9% | −0.228 | **−22.34R** | **−₹82,199** | VPS `minStopPct: 0.85` admitted tight stops where fixed `0.204R` slippage+charges drag consumed edge; stops `≥ 1.25%` (`n = 109`) were positive on **8/8 leave-one-day-out splits (`+0.091R, PF 1.25, +₹12,641`)**. |
+| 5 | **Live-LTP Failed Breakouts & Wrong-Side VWAP (`repriceToMarket`)** | 9 (Dec 3–4) | 11.1% | −0.811 | **−7.30R** | **−₹26,909** | Live LTP fell back inside ORH/ORL (`1/6` wins) or crossed VWAP (`0/4` wins) before order placement without invalidating the signal. |
+| 6 | **`autoUniverseSize: 200` Stale-Cycle Rotation Slippage (`> 0.06%`)** | 23 | 39.1% | −0.334 | **−7.68R** | **−₹21,608** | 212 watched stocks vs `ANALYZE_PER_CYCLE = 60` meant 4-cycle (~8–10s) lag and illiquid small-cap spreads (`0.08%–0.25%` slippage). |
+| 7 | **Late-Afternoon Runway Collapse (`≥ 13:45 IST`) & F&O-on-EQ Leak** | 17 late / 4 leak | 35.3% / 25% | −0.300 / −0.859 | **−5.11R / −3.44R** | **−₹15,899 / −₹13,719** | `< 80m` left before `15:05` flatten crushed MFE to `0.43R`; shared `candleSource.options` leaked F&O-only strategies into cash equity. |
+
+---
+
+## 4. Leave-One-Day-Out Proof (100% `marketFilter: false`)
+
+### 4.1 All Equity Intraday (`n = 207`, 10 Sessions)
+| Non-`MARKET` Rule Stack (`marketFilter: false` on every row) | Trades | Win % | Avg R | Total R | PF (R) | Net ₹ | LOO Splits > 0 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0. Baseline All Equity Intraday | 207 | 45.4% | −0.101 | −20.84R | 0.79 | −69,558 | 0 / 10 |
+| 1. − F&O-on-EQ leaks & `AI=REJECT` | 191 | 47.6% | −0.048 | −9.20R | 0.90 | −25,046 | 0 / 10 |
+| 2. + PAPER Burst Caps (`10` open / `3` strat / `6` side) | 105 | **54.3%** | **+0.149** | **+15.69R** | **1.42** | **+65,985** | **10 / 10** |
+| 3. + `HTF_BIAS` + `ENTRY_LOCATION` + `R:R ∈ [1.70, 2.25]` + `< 13:45 IST` | 64 | **59.4%** | **+0.309** | **+19.76R** | **1.93** | **+69,809** | **7 / 7** |
+| 4. **Combined (Step 2 + Step 3, zero `MARKET` filter)** | **52** | **61.5%** | **+0.406** | **+21.13R** | **2.41** | **+74,787** | **7 / 7** |
+
+### 4.2 Dec 4 Falling-NIFTY Session (`n = 40`, `marketFilter: false`) & F&O (`n = 23`)
+| Segment & Non-`MARKET` Stack | Trades | Win % | Avg R | Total R | PF (R) | Net ₹ |
+|---|---:|---:|---:|---:|---:|---:|
+| Dec 4 Equity Baseline | 40 | 45.0% | −0.195 | −7.80R | 0.65 | −31,090 |
+| Dec 4 Equity: − F&O leaks − AI `REJECT/CAUTION` + Concentration Cap (`8/2/5`) | 13 | **69.2%** | **+0.226** | **+2.94R** | **1.89** | **+11,779** |
+| Dec 4 Equity: + Clean Un-squashed `R:R ∈ [1.70, 2.25]` | 5 | **60.0%** | **+0.414** | **+2.07R** | **3.17** | **+8,266** |
+| All F&O Baseline (Dec 2 + Dec 4) | 23 | 30.4% | −0.104 | −2.39R | 0.71 | −10,096 |
+| **All F&O + Option `TRAIL_R` (`0.90/0.55`) + Risk-Parity Cap (`≤2%` risk)** | **21** | **42.9%** | **+0.094** | **+1.98R** | **1.36** | **+7,666** |
+| **Dec 4 F&O + Option `TRAIL_R` + Risk-Parity Cap** | **14** | **57.1%** | **+0.223** | **+3.13R** | **1.98** | **+10,667** |
+
+---
+
+## 5. System, Strategy & VPS Configuration Upgrades Applied
+
+1. **Stop Target Squashing & Enforce Clean Asymmetry (`minRewardRisk: 1.7`, `targetR: 1.9`)**
+   - [liquidity.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/packages/strategy/src/liquidity.ts) (`structureTarget`): Fresh `< 30m` (`< 6` bars) pullback impulse highs/lows are no longer treated as fake `EQH/EQL` ceilings; only established `≥ 30m` session ceilings, `PDH/PDL`, `ORH/ORL`, and multi-swing `EQH/EQL` cap targets.
+   - [live.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/apps/engine/src/live.ts) (`restateTarget`): Snaps from `0.6R` onward (eliminating the `< 1.1R` `PDH` blind spot) and scales `remainingMoveAtr` by `1.5×` for active movers *without* the fake `1.25R` floor — setups lacking `≥ 1.70R` of real structural/ADR room now cleanly fail `minRewardRisk` and skip.
+2. **Eliminate Correlated PAPER Bursts & Stale Universe Lag**
+   - [live.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/apps/engine/src/live.ts) (`decide`, `DEFAULT_AUTO`): Added `paperMaxOpenPositions: 10`, `paperMaxPerStrategy: 3`, `paperMaxSameSide: 6`, `paperMaxPerSector: 3`.
+   - [main.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/apps/engine/src/main.ts) (`targetsThisCycle`): Prioritizes active setups and open positions on every 2s cycle; live VPS `autoUniverseSize` tuned from `200` → `35` (`minTurnoverCr: 35`) so 100% of watched stocks run every cycle with zero lag.
+3. **Late-Afternoon Runway Cutoff (`lastIntradayEntryMin: 825` / `13:45 IST`) & Noise Floor (`minStopPct: 1.15%`)**
+   - [live.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/apps/engine/src/live.ts): Blocks new cash equity intraday entries at/after `13:45 IST` so every trade has `≥ 80m` before `15:05` flatten, and raises `minStopPct` default + live VPS setting from `0.85%` → `1.15%` (`minRoomDailyAtr: 0.5`).
+4. **Enforce Local AI Consensus in PAPER (`aiEnforcePaper: true`) + Failed-Breakout Invalidation**
+   - [live.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/apps/engine/src/live.ts), [ensemble.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/packages/strategy/src/ensemble.ts), [breakout-pattern-analyzer.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/packages/ai/src/breakout-pattern-analyzer.ts), [free-analyzer.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/packages/ai/src/free-analyzer.ts), [main.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/apps/engine/src/main.ts): Zero-cost local 3-model ensemble now blocks `REJECT` and half-sizes `CAUTION` in PAPER too; `repriceToMarket` invalidates ORB fallbacks and wrong-side VWAP crosses pre- and post-AI.
+5. **`marketFilter: false` + Pure Intraday Relative Strength (`intradayChangePct`)**
+   - [bias.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/packages/strategy/src/bias.ts), [live.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/apps/engine/src/live.ts): `marketFilter` stays `false` in code defaults and live VPS config; relative strength is measured from today's 09:15 open.
+6. **F&O Isolation (`fnoOnly`), Option `TRAIL_R` (`0.90/0.55`), DTE Time-Stop (`60–75m`), Risk-Parity Sizing, 30m Loss Cooldown & Strategy Tightening**
+   - [definition.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/packages/strategy/src/definition.ts), [intraday.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/packages/strategy/src/intraday.ts), [oiWall.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/packages/strategy/src/strategies/oiWall.ts), [fnoStrategies.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/packages/strategy/src/strategies/fnoStrategies.ts), [plan.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/packages/fno/src/plan.ts), [engine-unit.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/apps/engine/src/engine-unit.ts), [main.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/apps/engine/src/main.ts).
+
+---
+
+## 5. Dec 7–9 Follow-Up Study (386 Total Trades), `market-lab` Upgrades & Top-10 LIVE Ranking (10 Dec 2026)
+
+### What Worked on Dec 7–9 (`111` new PAPER trades: `90` EQ, `21` F&O)
+- **`ORB_SUPERTREND`** flipped from worst strategy (`−7.98R`) to **#1 EQ strategy (`n=14, 57.1% WR, +0.211R, +2.95R, PF 1.48, +₹14,186`)**.
+- **F&O `TRAIL_R (0.90 / 0.55)`** went **8/8 wins (100% WR, +0.629R avg, +5.03R, +₹10,948)** with `50%` MFE capture.
+- Non-`MARKET` filters held up strongly: `ENTRY_LOCATION` is **0/9 wins (`−9.17R`)**, intraday `REL_STRENGTH` blocked **−7.96R (PF 0.50)** on Dec 7–9, and `LATE_ENTRY (≥13:45)` blocked **−4.41R (PF 0.17)**.
+
+### Why Dec 7–9 Still Bled in PAPER (`−16.56R` EQ, `−3.86R` F&O)
+1. **Equity `TRAIL_R (1.00 / 0.75)` left profits on the table**: `20` trailing exits averaged `1.30R` MFE but booked only `+0.273R` (`21%` capture), with two `1.08–1.09R` runners closing negative after fees.
+2. **Midday `11:30–13:45` chop (`−13.86R`, PF `0.21`)** wiped out morning `09:15–10:30` profits (`+9.02R`, PF `1.75`).
+3. **Micro-stops `< 0.80%` (`−18.78R`, PF `0.57`)** vs `0.80–1.10%` liquid stops (`83.3% WR, +6.94R, PF 23.63`).
+4. **Chop entries in `VWAP_PULLBACK` (`−6.10R`) & `SUPERTREND_MOMENTUM` (`−6.00R`)**.
+
+### Implemented on 10 Dec 2026 (Incl. `heysanjeevv/market-lab` Insights)
+- **Top-10 LIVE Ranking without 5-trade wait** ([live.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/apps/engine/src/live.ts)): `liveTopStrategies: 10`, `liveTopUnconditional: true`, `liveTopMinTrades: 1`, `rankPriorTrades: 5`, recent-form weight raised `10 → 15`, plus walk-forward collapse guard (`trades >= 10 && recentExpectancyR < -0.25` held out of LIVE). Promotes all 7 profitable EQ and all 5 profitable F&O strategies immediately while keeping losers out.
+- **Stock-Specific Daily Trend Filter (`DAILY_TREND`)** ([bias.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/packages/strategy/src/bias.ts), [live.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/apps/engine/src/live.ts), [AutoPilot.tsx](file:///Users/abba/Documents/Workspace/Projects/tradeforger/apps/web/src/app/components/AutoPilot.tsx)): Adopted from `market-lab`'s `dup`/`ddn` (`close > EMA20 > EMA50` on completed prior daily bars, zero lookahead, independent of NIFTY). Blocks counter-daily-trend setups in LIVE; tag-only in aggressive PAPER.
+- **Leader Relative-Strength Margin (`minRelStrengthPct: 0.25`)**: Adopted from `market-lab` leader RS threshold; requires `≥ +0.25%` vs NIFTY for LIVE longs (`≤ −0.25%` for shorts).
+- **Calibrated LIVE Exits, Stop Floor & Session Discipline**: `trailStartR: 0.95 / trailGapR: 0.55` (`+0.40R` lock), `minStopPct: 0.85`, `offWindowQuality: false` (blocks LIVE midday chop), `marketFilter: false` preserved, PAPER kept 100% aggressive across all 36 strategies (`paperAggressive: true`, `paperRespectFilters: []`, `aiEnforcePaper: false`).
+- **Strategy Tightening**: [vwapPullback.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/packages/strategy/src/strategies/vwapPullback.ts) (`≥ 0.5 ATR` extension, non-adverse VWAP slope, `closeLocation ≥ 0.55`) & [supertrendMomentum.ts](file:///Users/abba/Documents/Workspace/Projects/tradeforger/packages/strategy/src/strategies/supertrendMomentum.ts) (price on EMA21 side, `ADX ≥ 15`, `closeLocation ≥ 0.50`).
