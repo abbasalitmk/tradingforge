@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { FixedClock, istDateKey, istMinutes, paiseToRupees, SESSION, type Candle, type Clock, type EntrySession, type Mode, type Side } from '@tradeforger/core';
 import { atr, latest, vwap } from '@tradeforger/indicators';
 import {
-  analyzeHybrid, completeBars15, dayChangePct, intradayChangePct, getStrategy, guardSignalStop, marketAllows, marketDirection,
-  remainingMoveAtr, repriceToMarket, setupQuality, structureTarget, trendBias15,
+  completeBars15, dayChangePct, evaluateHybridVotes, intradayChangePct, getStrategy, guardSignalStop, marketAllows, marketDirection,
+  remainingMoveAtr, repriceToMarket, selectHybridBest, setupQuality, structureTarget, trendBias15,
   type HybridSetup, type StrategyVote, type Params, type TrendBias, type OptionWalls,
 } from '@tradeforger/strategy';
 
@@ -1613,72 +1613,196 @@ export interface CandleSource {
   market?(): readonly Candle[];
 }
 
+/** Cached closed-bar strategy votes + derived bar stats for one instrument. */
+export interface ClosedBarCacheEntry {
+  readonly key: string;
+  readonly votes: StrategyVote[];
+  readonly hasFiring: boolean;
+  readonly bias: TrendBias | null;
+  readonly atr14: number | null;
+  readonly vwapVal: number | null;
+  readonly lastClose: number | null;
+  readonly todayOpen: number | null;
+  readonly todayHi: number | null;
+  readonly todayLo: number | null;
+  readonly dailyAtr: number | null;
+  readonly ownChangePct: number | null;
+}
+
+const optionsFingerprint = (o: OptionWalls | null): string => (o ? JSON.stringify(o) : '');
+
 /**
  * Re-analyses a set of instruments every cycle and tracks how long each setup
  * has held. It decides nothing about orders — `decide()` does, and the engine
  * acts — so the analyser can run on the dashboard's focus symbol with
  * autonomous mode off and behave identically.
+ *
+ * When `closedBarEntries` is on, closed-bar strategy votes and indicator stats
+ * are memoised per `(instrumentKey, closedBarTs, dailyBarTs, options, 5mBucket,
+ * params, strategies, mode)` so all 39 strategies run ONCE per 5-minute bar close
+ * instead of 150×, while live-LTP repricing, breakout invalidation, stability
+ * timers, and `decide()` still execute on every single 2-second cycle.
  */
 export class LiveAnalyzer {
   private readonly clock: Clock;
   private readonly src: CandleSource;
   private readonly stability = new Map<string, { sig: string; since: number }>();
+  private readonly closedCache: Map<string, ClosedBarCacheEntry>;
+  private marketCache: { key: string; marketSide: Side | null | undefined; marketChange: number | null } | null = null;
   readonly results = new Map<string, LiveAnalysis>();
 
-  constructor(clock: Clock, src: CandleSource) {
+  constructor(clock: Clock, src: CandleSource, sharedClosedCache?: Map<string, ClosedBarCacheEntry>) {
     this.clock = clock;
     this.src = src;
+    this.closedCache = sharedClosedCache ?? new Map();
   }
 
-  analyze(
-    targets: readonly Target[],
+  private marketContext(now: number, requireAboveOpen: boolean): { marketSide: Side | null | undefined; marketChange: number | null } {
+    if (!this.src.market) return { marketSide: undefined, marketChange: null };
+    const raw = this.src.market();
+    const closed = raw.length > 0 && raw[raw.length - 1]!.ts + BAR_MS <= now
+      ? raw
+      : raw.filter((c) => c.ts + BAR_MS <= now);
+    if (closed.length === 0) return { marketSide: undefined, marketChange: null };
+    const key = `${closed.length}|${closed[closed.length - 1]!.ts}|${requireAboveOpen ? 1 : 0}`;
+    if (this.marketCache && this.marketCache.key === key) {
+      return { marketSide: this.marketCache.marketSide, marketChange: this.marketCache.marketChange };
+    }
+    const marketSide = marketDirection(closed, { requireAboveOpen });
+    const marketChange = intradayChangePct(closed) ?? dayChangePct(closed);
+    this.marketCache = { key, marketSide, marketChange };
+    return { marketSide, marketChange };
+  }
+
+  private analyzeOne(
+    t: Target,
+    now: number,
+    todayKey: string,
+    nowMins: number,
+    sessionMinutesLeft: number,
+    timeBucket5m: number,
+    marketSide: Side | null | undefined,
+    marketChange: number | null,
     params: Readonly<Record<string, Params>>,
+    paramsKey: string,
     strategies: readonly string[] | undefined,
+    stratKey: string,
     cfg: AutoConfig,
     ctx: DecisionContext,
-  ): LiveAnalysis[] {
-    const now = this.clock.ms();
-    const out: LiveAnalysis[] = [];
-    const seen = new Set<string>();
-    const market = this.src.market ? this.src.market().filter((c) => c.ts + BAR_MS <= now) : null;
-    // One definition in both modes: PAPER's MARKET tag must be the filter LIVE would apply,
-    // or the filter study measures a different (laxer) rule than the one that trades money.
-    const marketSide = market && market.length > 0
-      ? marketDirection(market, { requireAboveOpen: cfg.marketAboveOpen })
-      : undefined;
-    const marketChange = market && market.length > 0 ? (intradayChangePct(market) ?? dayChangePct(market)) : null;
+    seen: Set<string>,
+  ): { analysis: LiveAnalysis; cacheMiss: boolean } {
+    // A REST fetch can hand back the bar still forming; only bars whose five
+    // minutes are over count as closed. Fast-path avoids allocating a filtered copy when all bars are closed.
+    const rawIntraday = this.src.intraday(t.instrumentKey);
+    const closed = rawIntraday.length > 0 && rawIntraday[rawIntraday.length - 1]!.ts + BAR_MS <= now
+      ? rawIntraday
+      : rawIntraday.filter((c) => c.ts + BAR_MS <= now);
+    const daily = this.src.daily(t.instrumentKey);
+    const ltp = this.src.ltp(t.instrumentKey);
+    const options = this.src.options?.(t.instrumentKey) ?? null;
+    const marketHoursEntry = ctx.mode !== 'LIVE';
 
-    for (const t of targets) {
-      // A REST fetch can hand back the bar still forming; only bars whose five
-      // minutes are over count as closed.
-      const closed = this.src.intraday(t.instrumentKey).filter((c) => c.ts + BAR_MS <= now);
-      const partial = cfg.closedBarEntries ? null : this.src.partial(t.instrumentKey);
+    let votes: StrategyVote[];
+    let hasFiring: boolean;
+    let bias: TrendBias | null;
+    let atr14: number | null;
+    let vwapVal: number | null;
+    let lastClose: number | null;
+    let todayOpen: number | null;
+    let todayHi: number | null;
+    let todayLo: number | null;
+    let dAtr: number | null;
+    let ownChangePct: number | null;
+    let partial: Candle | null = null;
+    let cacheMiss = false;
+
+    if (cfg.closedBarEntries) {
+      const closedLastTs = closed.length > 0 ? closed[closed.length - 1]!.ts : 0;
+      const dailyLastTs = daily.length > 0 ? daily[daily.length - 1]!.ts : 0;
+      const cacheKey = `${closed.length}|${closedLastTs}|${daily.length}|${dailyLastTs}|${todayKey}|${timeBucket5m}|${marketHoursEntry ? 1 : 0}|${stratKey}|${optionsFingerprint(options)}|${paramsKey}`;
+      const cacheSlot = `${t.instrumentKey}|${marketHoursEntry ? 'P' : 'L'}`;
+      const hit = this.closedCache.get(cacheSlot);
+      if (hit && hit.key === cacheKey) {
+        ({ votes, hasFiring, bias, atr14, vwapVal, lastClose, todayOpen, todayHi, todayLo, dailyAtr: dAtr, ownChangePct } = hit);
+      } else {
+        cacheMiss = true;
+        bias = closed.length > 0 ? trendBias15(closed) : null;
+        atr14 = closed.length > 0 ? latest(atr(closed, 14)) : null;
+        vwapVal = closed.length > 0 ? latest(vwap(closed)) : null;
+        lastClose = closed.length > 0 ? closed[closed.length - 1]!.close : null;
+        todayOpen = null;
+        todayHi = null;
+        todayLo = null;
+        for (const c of closed) {
+          if (istDateKey(new Date(c.ts)) !== todayKey) continue;
+          if (todayOpen === null) todayOpen = c.open;
+          todayHi = todayHi === null ? c.high : Math.max(todayHi, c.high);
+          todayLo = todayLo === null ? c.low : Math.min(todayLo, c.low);
+        }
+        dAtr = priorDailyAtr(daily, todayKey);
+        ownChangePct = intradayChangePct(closed) ?? dayChangePct(closed);
+        votes = evaluateHybridVotes(
+          { instrumentKey: t.instrumentKey, symbol: t.symbol, intraday: closed, daily, clock: this.clock, options },
+          { params, ...(strategies && strategies.length ? { strategies } : {}), marketHoursEntry },
+        );
+        hasFiring = votes.some((v) => v.signal !== null);
+        this.closedCache.set(cacheSlot, {
+          key: cacheKey, votes, hasFiring, bias, atr14, vwapVal, lastClose,
+          todayOpen, todayHi, todayLo, dailyAtr: dAtr, ownChangePct,
+        });
+      }
+    } else {
+      cacheMiss = true;
+      partial = this.src.partial(t.instrumentKey);
       const intraday = partial ? mergeCandles(closed, [partial]) : closed;
-      const bias = closed.length > 0 ? trendBias15(closed) : null;
-      const ltp = this.src.ltp(t.instrumentKey);
-      const stretch = vwapStretchAtr(closed, ltp);
-      // Evaluate on closed bars first (B13 fix): guard stop and compute target BEFORE
-      // repricing entry to live LTP, so chasing live price degrades R:R instead of pushing targets higher.
-      const r = analyzeHybrid(
+      bias = closed.length > 0 ? trendBias15(closed) : null;
+      atr14 = closed.length > 0 ? latest(atr(closed, 14)) : null;
+      vwapVal = closed.length > 0 ? latest(vwap(closed)) : null;
+      lastClose = closed.length > 0 ? closed[closed.length - 1]!.close : null;
+      todayOpen = null;
+      todayHi = null;
+      todayLo = null;
+      for (const c of closed) {
+        if (istDateKey(new Date(c.ts)) !== todayKey) continue;
+        if (todayOpen === null) todayOpen = c.open;
+        todayHi = todayHi === null ? c.high : Math.max(todayHi, c.high);
+        todayLo = todayLo === null ? c.low : Math.min(todayLo, c.low);
+      }
+      dAtr = priorDailyAtr(daily, todayKey);
+      ownChangePct = intradayChangePct(closed) ?? dayChangePct(closed);
+      votes = evaluateHybridVotes(
+        { instrumentKey: t.instrumentKey, symbol: t.symbol, intraday, daily, clock: this.clock, options },
+        { params, ...(strategies && strategies.length ? { strategies } : {}), marketHoursEntry },
+      );
+      hasFiring = votes.some((v) => v.signal !== null);
+    }
+
+    const setups: LiveSetup[] = [];
+    if (hasFiring) {
+      const priceForStretch = ltp ?? lastClose;
+      const stretch = atr14 !== null && atr14 > 0 && vwapVal !== null && priceForStretch !== null
+        ? (priceForStretch - vwapVal) / atr14
+        : null;
+      const r = selectHybridBest(
+        { instrumentKey: t.instrumentKey, symbol: t.symbol, clock: this.clock, ltp: null, options },
+        votes,
         {
-          instrumentKey: t.instrumentKey, symbol: t.symbol, intraday, daily: this.src.daily(t.instrumentKey), clock: this.clock, ltp: null,
-          options: this.src.options?.(t.instrumentKey) ?? null,
-        },
-        {
-          params, ...(strategies && strategies.length ? { strategies } : {}),
-          marketHoursEntry: ctx.mode !== 'LIVE',
           canLead: (v, peers) => canLead(v, t, cfg, ctx, bias, stretch, closed, peers),
           canVote: (v) => ctx.mode !== 'LIVE' || !(cfg.skipFailedStrategies && ctx.verdict?.(v.strategyId)?.status === 'REJECTED'),
         },
       );
+      const priceForRange = ltp ?? lastClose;
+      const dayPos = todayHi !== null && todayLo !== null && priceForRange !== null
+        ? (() => {
+            const hi = Math.max(priceForRange, todayHi);
+            const lo = Math.min(priceForRange, todayLo);
+            return hi > lo ? (priceForRange - lo) / (hi - lo) : null;
+          })()
+        : null;
+      const relStrengthPct = ownChangePct !== null && marketChange !== null
+        ? Math.round((ownChangePct - marketChange) * 100) / 100
+        : null;
 
-      const setups: LiveSetup[] = [];
-      const daily = this.src.daily(t.instrumentKey);
-      const todayKey = istDateKey(this.clock.now());
-      const todayOpen = closed.find((c) => istDateKey(new Date(c.ts)) === todayKey)?.open ?? null;
-      const dAtr = priorDailyAtr(daily, todayKey);
-      const nowMins = istMinutes(this.clock.now());
-      const sessionMinutesLeft = Math.max(0, SESSION.SQUARE_OFF - nowMins);
       for (const found of [r.best.INTRADAY, r.best.SWING]) {
         if (!found) continue;
         // 1. Guard stop cluster on the closed-bar setup.
@@ -1727,12 +1851,9 @@ export class LiveAnalyzer {
           bias: s.style === 'INTRADAY' ? bias : null,
           vwapStretchAtr: s.style === 'INTRADAY' ? stretch : null,
           ...(marketSide !== undefined ? { marketSide } : {}),
-          dayRangePos: s.style === 'INTRADAY' ? dayRangePosition(closed, todayKey, ltp) : null,
+          dayRangePos: s.style === 'INTRADAY' ? dayPos : null,
           dailyAtr: dAtr,
-          relStrengthPct: (() => {
-            const own = intradayChangePct(closed) ?? dayChangePct(closed);
-            return own !== null && marketChange !== null ? Math.round((own - marketChange) * 100) / 100 : null;
-          })(),
+          relStrengthPct,
           invalidReason: s.invalidReason ?? null,
         };
         const d = decide(base, t, cfg, { ...ctx, minutesIst: nowMins });
@@ -1742,17 +1863,104 @@ export class LiveAnalyzer {
           ...(d.marketExempt ? { marketExempt: true } : {}),
         });
       }
-      const a: LiveAnalysis = {
-        instrumentKey: t.instrumentKey, symbol: t.symbol, ltp,
-        votes: r.votes, setups, analyzedAt: now,
-      };
-      this.results.set(t.instrumentKey, a);
-      out.push(a);
     }
-    // A setup that vanished must start its stability clock from zero if it returns.
+
+    const analysis: LiveAnalysis = {
+      instrumentKey: t.instrumentKey, symbol: t.symbol, ltp,
+      votes, setups, analyzedAt: now,
+    };
+    this.results.set(t.instrumentKey, analysis);
+    return { analysis, cacheMiss };
+  }
+
+  private pruneStability(targets: readonly Target[], seen: ReadonlySet<string>): void {
+    const targetKeys = new Set(targets.map((t) => t.instrumentKey));
     for (const k of this.stability.keys()) {
-      if (!seen.has(k) && targets.some((t) => k.startsWith(`${t.instrumentKey}|`))) this.stability.delete(k);
+      const sep = k.lastIndexOf('|');
+      const inst = sep >= 0 ? k.slice(0, sep) : k;
+      if (!seen.has(k) && targetKeys.has(inst)) this.stability.delete(k);
     }
+  }
+
+  /** Drop cached closed-bar votes for an instrument removed from the watchlist. */
+  evict(instrumentKey: string): void {
+    this.results.delete(instrumentKey);
+    this.closedCache.delete(`${instrumentKey}|P`);
+    this.closedCache.delete(`${instrumentKey}|L`);
+  }
+
+  analyze(
+    targets: readonly Target[],
+    params: Readonly<Record<string, Params>>,
+    strategies: readonly string[] | undefined,
+    cfg: AutoConfig,
+    ctx: DecisionContext,
+  ): LiveAnalysis[] {
+    const now = this.clock.ms();
+    const nowDate = this.clock.now();
+    const todayKey = istDateKey(nowDate);
+    const nowMins = istMinutes(nowDate);
+    const sessionMinutesLeft = Math.max(0, SESSION.SQUARE_OFF - nowMins);
+    const timeBucket5m = Math.floor(nowMins / 5);
+    const paramsKey = JSON.stringify(params);
+    const stratKey = strategies && strategies.length > 0 ? strategies.join(',') : '*';
+    const { marketSide, marketChange } = this.marketContext(now, cfg.marketAboveOpen);
+    const out: LiveAnalysis[] = [];
+    const seen = new Set<string>();
+
+    for (const t of targets) {
+      const { analysis } = this.analyzeOne(
+        t, now, todayKey, nowMins, sessionMinutesLeft, timeBucket5m,
+        marketSide, marketChange, params, paramsKey, strategies, stratKey, cfg, ctx, seen,
+      );
+      out.push(analysis);
+    }
+    this.pruneStability(targets, seen);
+    return out;
+  }
+
+  /**
+   * Event-loop-friendly variant of `analyze()` for the live server loop: yields
+   * via `setImmediate` after every `yieldEveryMisses` cache misses (e.g. once
+   * every 5 minutes when new bars close) so WebSocket heartbeats and `/health`
+   * never stall on a 1-vCPU host. On cache hits it completes in a single turn.
+   */
+  async analyzeAsync(
+    targets: readonly Target[],
+    params: Readonly<Record<string, Params>>,
+    strategies: readonly string[] | undefined,
+    cfg: AutoConfig,
+    ctx: DecisionContext,
+    yieldEveryMisses = 10,
+  ): Promise<LiveAnalysis[]> {
+    const now = this.clock.ms();
+    const nowDate = this.clock.now();
+    const todayKey = istDateKey(nowDate);
+    const nowMins = istMinutes(nowDate);
+    const sessionMinutesLeft = Math.max(0, SESSION.SQUARE_OFF - nowMins);
+    const timeBucket5m = Math.floor(nowMins / 5);
+    const paramsKey = JSON.stringify(params);
+    const stratKey = strategies && strategies.length > 0 ? strategies.join(',') : '*';
+    const { marketSide, marketChange } = this.marketContext(now, cfg.marketAboveOpen);
+    const out: LiveAnalysis[] = [];
+    const seen = new Set<string>();
+    let missesSinceYield = 0;
+
+    for (const t of targets) {
+      const { analysis, cacheMiss } = this.analyzeOne(
+        t, now, todayKey, nowMins, sessionMinutesLeft, timeBucket5m,
+        marketSide, marketChange, params, paramsKey, strategies, stratKey, cfg, ctx, seen,
+      );
+      out.push(analysis);
+      if (cacheMiss && yieldEveryMisses > 0) {
+        missesSinceYield++;
+        if (missesSinceYield >= yieldEveryMisses) {
+          missesSinceYield = 0;
+          await new Promise<void>((r) => setImmediate(r));
+        }
+      }
+    }
+    this.pruneStability(targets, seen);
     return out;
   }
 }

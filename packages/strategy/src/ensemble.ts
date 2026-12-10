@@ -134,27 +134,28 @@ export function setupQuality(lead: Signal, agreeing: readonly Signal[], opposing
 }
 
 /**
- * Run several independent strategies on one instrument and combine them.
- *
- * Every strategy votes on its own timeframe (5-min or daily). Per style, the
- * highest-confidence signal leads; the others either corroborate it or argue
- * against it. Pure and deterministic: same candles, same clock, same answer —
- * which is what lets the 2-second live loop, the scanner and the tests all
- * share it.
+ * Evaluate all selected strategies on one instrument's candles without yet picking
+ * a leader. Pure and deterministic for a given candle snapshot — callers on closed
+ * 5-minute bars can cache these votes between bar closes and re-run only the cheap
+ * leader selection + live-LTP repricing (`selectHybridBest`) every tick/cycle.
  */
-export function analyzeHybrid(
-  input: HybridInput,
-  opts: HybridOptions = {},
-): { votes: StrategyVote[]; best: { INTRADAY: HybridSetup | null; SWING: HybridSetup | null } } {
+export function evaluateHybridVotes(
+  input: Omit<HybridInput, 'ltp'>,
+  opts: Pick<HybridOptions, 'strategies' | 'params' | 'marketHoursEntry'> = {},
+): StrategyVote[] {
   const defs: StrategyDefinition[] = opts.strategies && opts.strategies.length > 0
     ? STRATEGY_CATALOG.filter((d) => opts.strategies!.includes(d.id))
     : STRATEGY_CATALOG;
 
-  const votes: StrategyVote[] = defs.map((def) => {
+  // Resample 5m → 15m once per instrument instead of repeating for every 15m strategy.
+  let bars15: readonly Candle[] | null = null;
+  const get15m = (): readonly Candle[] => (bars15 ??= completeBars15(input.intraday));
+
+  return defs.map((def) => {
     const candles = def.timeframe === '1d'
       ? input.daily
       : def.timeframe === '15m'
-        ? completeBars15(input.intraday)
+        ? get15m()
         : input.intraday;
     let signal: Signal | null = null;
     if (candles.length > 0) {
@@ -178,7 +179,17 @@ export function analyzeHybrid(
       reasons: signal?.reasons ?? [],
     };
   });
+}
 
+/**
+ * Pick the lead INTRADAY and SWING setups from pre-computed `votes`, applying live
+ * `canLead` / `canVote` gates and optional `ltp` repricing.
+ */
+export function selectHybridBest(
+  input: Pick<HybridInput, 'instrumentKey' | 'symbol' | 'clock' | 'ltp' | 'options'>,
+  votes: StrategyVote[],
+  opts: Pick<HybridOptions, 'canLead' | 'canVote'> = {},
+): { votes: StrategyVote[]; best: { INTRADAY: HybridSetup | null; SWING: HybridSetup | null } } {
   const bestFor = (style: 'INTRADAY' | 'SWING'): HybridSetup | null => {
     const firing = votes.filter((v) => v.style === style && v.signal !== null);
     if (firing.length === 0) return null;
@@ -256,6 +267,23 @@ export function analyzeHybrid(
     return { ...setup, invalidReason: invalid };
   };
   return { votes, best: { INTRADAY: live(bestFor('INTRADAY')), SWING: live(bestFor('SWING')) } };
+}
+
+/**
+ * Run several independent strategies on one instrument and combine them.
+ *
+ * Every strategy votes on its own timeframe (5-min or daily). Per style, the
+ * highest-confidence signal leads; the others either corroborate it or argue
+ * against it. Pure and deterministic: same candles, same clock, same answer —
+ * which is what lets the 2-second live loop, the scanner and the tests all
+ * share it.
+ */
+export function analyzeHybrid(
+  input: HybridInput,
+  opts: HybridOptions = {},
+): { votes: StrategyVote[]; best: { INTRADAY: HybridSetup | null; SWING: HybridSetup | null } } {
+  const votes = evaluateHybridVotes(input, opts);
+  return selectHybridBest(input, votes, opts);
 }
 
 /**

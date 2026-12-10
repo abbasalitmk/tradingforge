@@ -36,7 +36,7 @@ import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
   staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, tradePriorityScore, chaseBlocker, repriceToMarket,
-  type AutoConfig, type ExcursionSample, type FilterStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
+  type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
 import { ResearchLab } from './research.ts';
@@ -1149,22 +1149,48 @@ function optionWallsFor(key: string): OptionWalls | null {
   return null;
 }
 
+/** Memoised merged intraday series per key so 2s live cycles do not re-sort 600 candles every tick. */
+const mergedIntradayCache = new Map<string, {
+  histRef: readonly Candle[] | undefined;
+  histLen: number;
+  intraRef: readonly Candle[] | undefined;
+  intraLen: number;
+  intraLastTs: number;
+  merged: Candle[];
+}>();
+
+function mergedIntradayFor(key: string): Candle[] {
+  const h = historyCache.get(key);
+  const i = intradayCandlesCache.get(key);
+  const hLen = h?.length ?? 0;
+  const iLen = i?.length ?? 0;
+  const iLastTs = iLen > 0 ? i![iLen - 1]!.ts : 0;
+  const hit = mergedIntradayCache.get(key);
+  if (hit && hit.histRef === h && hit.histLen === hLen && hit.intraRef === i && hit.intraLen === iLen && hit.intraLastTs === iLastTs) {
+    return hit.merged;
+  }
+  const merged = mergeCandles(h ?? [], i ?? []).slice(-600);
+  mergedIntradayCache.set(key, { histRef: h, histLen: hLen, intraRef: i, intraLen: iLen, intraLastTs: iLastTs, merged });
+  return merged;
+}
+
 const candleSource = {
-  intraday: (key: string): Candle[] =>
-    mergeCandles(historyCache.get(key) ?? [], intradayCandlesCache.get(key) ?? []).slice(-600),
+  intraday: mergedIntradayFor,
   partial: (key: string): Candle | null => aggregator5m.peek(key),
   daily: (key: string): Candle[] => dailyCandlesCache.get(key) ?? [],
   ltp: ltpOf,
   options: optionWallsFor,
-  market: (): Candle[] => candleSource.intraday(MARKET_KEY),
+  market: (): Candle[] => mergedIntradayFor(MARKET_KEY),
 };
 // Equity cash analysis must never receive F&O option chains (prevents F&O-native strategies from leaking into cash).
 const equityCandleSource = { ...candleSource, options: () => null };
-const equityAnalyzer = new LiveAnalyzer(clock, equityCandleSource);
-const fnoAnalyzer = new LiveAnalyzer(clock, candleSource);
+const equityClosedVoteCache = new Map<string, ClosedBarCacheEntry>();
+const fnoClosedVoteCache = new Map<string, ClosedBarCacheEntry>();
+const equityAnalyzer = new LiveAnalyzer(clock, equityCandleSource, equityClosedVoteCache);
+const fnoAnalyzer = new LiveAnalyzer(clock, candleSource, fnoClosedVoteCache);
 const shadowAnalyzers: Record<EngineId, LiveAnalyzer> = {
-  equity: new LiveAnalyzer(clock, equityCandleSource),
-  fno: new LiveAnalyzer(clock, candleSource),
+  equity: new LiveAnalyzer(clock, equityCandleSource, equityClosedVoteCache),
+  fno: new LiveAnalyzer(clock, candleSource, fnoClosedVoteCache),
 };
 const analyzerFor = (id: EngineId): LiveAnalyzer => (id === 'fno' ? fnoAnalyzer : equityAnalyzer);
 
@@ -1179,6 +1205,24 @@ function liveBars(keys: Iterable<string>): Map<string, Candle[]> {
     out.set(k, partial ? mergeCandles(candleSource.intraday(k), [partial]) : candleSource.intraday(k));
   }
   return out;
+}
+
+const RANKED_STOCKS_TTL_MS = 10_000;
+let rankedStocksCache: { at: number; key: string; value: ReturnType<typeof stockScanner.rankUniverse> } | null = null;
+
+/** Cached `/state` stock ranking (10s TTL) so dashboard polls do not re-rank 100+ stocks on every request. */
+function cachedRankedStocks(): ReturnType<typeof stockScanner.rankUniverse> {
+  const now = clock.ms();
+  const key = `${watchlist.size}|${equity.auto.minPrice}|${equity.auto.maxPrice}`;
+  if (rankedStocksCache && rankedStocksCache.key === key && now - rankedStocksCache.at < RANKED_STOCKS_TTL_MS) {
+    return rankedStocksCache.value;
+  }
+  const value = stockScanner.rankUniverse([...watchlist.values()], liveBars(watchlist.keys()), {
+    minPrice: equity.auto.minPrice,
+    maxPrice: equity.auto.maxPrice,
+  });
+  rankedStocksCache = { at: now, key, value };
+  return value;
 }
 
 const scanner = new MarketScanner({
@@ -1466,10 +1510,10 @@ async function syncFnoDeskFromConfig(): Promise<string | null> {
   // Prune stale setups from removed F&O underlyings so they disappear immediately from live analysis.
   const activeFnoKeys = new Set([...fnoDesk.states.values()].map((d) => d.signalKey).filter(Boolean));
   for (const key of [...fnoAnalyzer.results.keys()]) {
-    if (!activeFnoKeys.has(key)) fnoAnalyzer.results.delete(key);
+    if (!activeFnoKeys.has(key)) fnoAnalyzer.evict(key);
   }
   for (const key of [...shadowAnalyzers.fno.results.keys()]) {
-    if (!activeFnoKeys.has(key)) shadowAnalyzers.fno.results.delete(key);
+    if (!activeFnoKeys.has(key)) shadowAnalyzers.fno.evict(key);
   }
   return null;
 }
@@ -1506,8 +1550,9 @@ function removeFromWatchlist(symbol: string): string | null {
   if (!item) return DEFAULT_UNIVERSE.some((u) => u.symbol === symbol) ? `${symbol} is in the default universe` : `${symbol} is not on the watchlist`;
   watchlistExtra.delete(item.instrumentKey);
   watchlist.delete(item.instrumentKey);
-  equityAnalyzer.results.delete(item.instrumentKey);
-  shadowAnalyzers.equity.results.delete(item.instrumentKey);
+  equityAnalyzer.evict(item.instrumentKey);
+  shadowAnalyzers.equity.evict(item.instrumentKey);
+  mergedIntradayCache.delete(item.instrumentKey);
   // Keep streaming what something else still needs a price for (any broker or active F&O underlying).
   const needed = equity.trader.holdsAny(item.instrumentKey) || fno.trader.holdsAny(item.instrumentKey)
     || fnoDesk.feedKeys().includes(item.instrumentKey)
@@ -1529,8 +1574,9 @@ function dropAutoPick(key: string): void {
   autoPicks.delete(key);
   if (watchlistExtra.has(key) || DEFAULT_UNIVERSE.some((u) => u.instrumentKey === key)) return;
   watchlist.delete(key);
-  equityAnalyzer.results.delete(key);
-  shadowAnalyzers.equity.results.delete(key);
+  equityAnalyzer.evict(key);
+  shadowAnalyzers.equity.evict(key);
+  mergedIntradayCache.delete(key);
   const needed = equity.trader.holdsAny(key) || fno.trader.holdsAny(key)
     || fnoDesk.feedKeys().includes(key)
     || shared.focus?.instrumentKey === key || shared.singleTarget?.instrumentKey === key;
@@ -2054,7 +2100,7 @@ async function runEngineCycle(engine: EngineUnit): Promise<void> {
   const batch = targetsThisCycle(engine.id);
   const activeBroker = engine.trader.activeBroker;
   const ctx = decisionContext(engine, activeBroker);
-  const results = analyzerFor(engine.id).analyze(
+  const results = await analyzerFor(engine.id).analyzeAsync(
     batch,
     registry.activeParams(),
     activeBroker === 'PAPER' ? undefined : engine.auto.strategies,
@@ -2070,7 +2116,7 @@ async function runEngineCycle(engine: EngineUnit): Promise<void> {
   // without risking capital or interfering with LIVE Upstox brackets.
   if (activeBroker === 'UPSTOX' && engine.isLive() && engine.auto.paperShadowWhenLive && engine.auto.enabled && !engine.acting) {
     const paperCtx = decisionContext(engine, 'PAPER');
-    const paperResults = shadowAnalyzers[engine.id].analyze(
+    const paperResults = await shadowAnalyzers[engine.id].analyzeAsync(
       batch,
       registry.activeParams(),
       undefined,
@@ -2081,13 +2127,37 @@ async function runEngineCycle(engine: EngineUnit): Promise<void> {
   }
 }
 
-/** Run Equity (Intraday & Swing) and F&O engines simultaneously in parallel. */
+let liveCycleRunning = false;
+let lastOffHoursCycleMs = 0;
+
+/** True during NSE weekday session window (Mon–Fri 09:10–15:35 IST). */
+function isMarketAnalysisWindow(): boolean {
+  const ist = new Date(clock.ms() + 330 * 60_000);
+  const dow = ist.getUTCDay(); // 0 = Sun, 6 = Sat
+  if (dow === 0 || dow === 6) return false;
+  const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  return mins >= SESSION.OPEN - 5 && mins <= SESSION.CLOSE + 5;
+}
+
+/** Run Equity (Intraday & Swing) and F&O engines concurrently, with overlap guard and off-hours throttle. */
 async function liveCycle(): Promise<void> {
-  const outcomes = await Promise.allSettled([runEngineCycle(equity), runEngineCycle(fno)]);
-  for (const [idx, o] of outcomes.entries()) {
-    if (o.status === 'rejected') {
-      console.error(`[live:${idx === 0 ? 'equity' : 'fno'}]`, o.reason);
+  if (liveCycleRunning) return;
+  const now = clock.ms();
+  if (!isMarketAnalysisWindow()) {
+    // Off-hours (nights & weekends): keep arm-expiry & day-rollover checked every 60s instead of spinning every 2s.
+    if (now - lastOffHoursCycleMs < 60_000) return;
+    lastOffHoursCycleMs = now;
+  }
+  liveCycleRunning = true;
+  try {
+    const outcomes = await Promise.allSettled([runEngineCycle(equity), runEngineCycle(fno)]);
+    for (const [idx, o] of outcomes.entries()) {
+      if (o.status === 'rejected') {
+        console.error(`[live:${idx === 0 ? 'equity' : 'fno'}]`, o.reason);
+      }
     }
+  } finally {
+    liveCycleRunning = false;
   }
 }
 
@@ -3074,10 +3144,7 @@ const server = createServer(async (req, res) => {
     const eqSnap = equity.snapshot(eqInputs);
     const eqV = equity.verdict(eqInputs);
     const eqCapPaise = equity.capitalPaise(account.capitalPaise);
-    const ranked = stockScanner.rankUniverse([...watchlist.values()], liveBars(watchlist.keys()), {
-      minPrice: equity.auto.minPrice,
-      maxPrice: equity.auto.maxPrice,
-    });
+    const ranked = cachedRankedStocks();
     const combinedPositions = [
       ...[...equity.trader.positions.values()].map((p) => positionView(equity, p)),
       ...[...fno.trader.positions.values()].map((p) => positionView(fno, p)),

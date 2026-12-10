@@ -3,7 +3,7 @@ import { FixedClock, type Paise, type SignalId } from '@tradeforger/core';
 import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
-  decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
+  LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
   staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
@@ -916,5 +916,46 @@ describe('market-aware counter-trend fades', () => {
     expect(fade('FAILED_BREAKOUT_TRAP', 'SELL')).not.toMatch(/NIFTY/);
     // A plain band fade keeps its counter-trend exemption.
     expect(fade('BB_RSI_REVERSION', 'BUY')).not.toMatch(/NIFTY/);
+  });
+});
+
+describe('LiveAnalyzer closed-bar caching equivalence', () => {
+  it('reuses closed-bar votes between 5-min bar closes while still repricing live LTP and matching uncached output', async () => {
+    const bars = intraday('2026-01-05', 4, { seed: 3, start: 1000, drift: 0.001, vol: 0.003, volume: 25_000 });
+    const closedSlice = bars.slice(0, 180);
+    const barEnd = closeOf(closedSlice.at(-1)!, '5m');
+    let currentLtp = closedSlice.at(-1)!.close;
+    const clk = new FixedClock(new Date(barEnd + 2_000));
+    const src = {
+      intraday: () => closedSlice,
+      partial: () => null,
+      daily: () => [],
+      ltp: () => currentLtp,
+      market: () => closedSlice,
+    };
+    const cached = new LiveAnalyzer(clk, src);
+    const cfg = { ...on, closedBarEntries: true, tradeSide: 'BOTH' as const };
+    const first = cached.analyze([equity], {}, undefined, cfg, paper)[0]!;
+
+    // Advance 4 seconds inside the same 5-minute bar and move live LTP:
+    // cached analyzer must still reprice LTP & match a brand-new cold analyzer byte-for-byte on votes/setups.
+    clk.advance(4_000);
+    currentLtp = Number((currentLtp * 1.003).toFixed(2));
+    const second = cached.analyze([equity], {}, undefined, cfg, paper)[0]!;
+    const cold = new LiveAnalyzer(clk, src).analyze([equity], {}, undefined, cfg, paper)[0]!;
+    const asyncOut = (await cached.analyzeAsync([equity], {}, undefined, cfg, paper, 1))[0]!;
+
+    expect(second.votes).toBe(first.votes); // exact same cached vote array reused!
+    expect(second.ltp).toBe(currentLtp);
+    expect(second.setups.map((s) => ({ id: s.primaryStrategyId, entry: s.entry, rr: s.rewardRisk, stretch: s.vwapStretchAtr, blockers: s.blockers })))
+      .toEqual(cold.setups.map((s) => ({ id: s.primaryStrategyId, entry: s.entry, rr: s.rewardRisk, stretch: s.vwapStretchAtr, blockers: s.blockers })));
+    expect(asyncOut.votes).toBe(first.votes);
+    expect(asyncOut.ltp).toBe(currentLtp);
+
+    // Evicting drops the cached entry cleanly.
+    cached.evict(equity.instrumentKey);
+    expect(cached.results.has(equity.instrumentKey)).toBe(false);
+    const afterEvict = cached.analyze([equity], {}, undefined, cfg, paper)[0]!;
+    expect(afterEvict.votes).not.toBe(first.votes);
   });
 });
