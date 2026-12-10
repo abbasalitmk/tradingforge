@@ -83,6 +83,8 @@ export interface TradeIntent {
     readonly grade?: string | null;
     readonly confidence: number;
     readonly enforced: boolean;
+    /** Each model's verdict by model id. */
+    readonly models?: Readonly<Record<string, string>>;
   };
 }
 
@@ -115,6 +117,8 @@ export interface ManagedPosition extends PositionRecord {
     readonly grade?: string | null;
     readonly confidence: number;
     readonly enforced: boolean;
+    /** Each model's verdict by model id. */
+    readonly models?: Readonly<Record<string, string>>;
   };
   /** Best and worst per-unit excursion from the fill while open, paise (MFE ≥ 0, MAE ≤ 0). */
   mfePaise: number;

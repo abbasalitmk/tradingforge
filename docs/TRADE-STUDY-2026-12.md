@@ -339,3 +339,57 @@ Between **Dec 7 and Dec 9, 2026**, the engine recorded **111 new closed PAPER tr
 5. **Strategy Refinements**:
    - `VWAP_PULLBACK`: requires `≥ 0.5 ATR` pre-pullback extension away from VWAP, non-adverse VWAP slope, and `closeLocation ≥ 0.55`.
    - `SUPERTREND_MOMENTUM`: hard-gates price on trend side of EMA21, `ADX ≥ minAdx (15)`, and `closeLocation ≥ 0.50`.
+
+---
+
+## 10. Audit of the 10 Dec findings (390 trades, 20 Nov – 10 Dec 2026)
+
+Re-checked every claim in §9 and in the 10 Dec Gemini findings against the VPS `trade_log`
+(300 EQ intraday, 45 F&O, 45 swing). "Clean" below means the trade passes every filter LIVE
+enforces (`rankEligible`) and its stop is at least 0.55% from entry.
+
+### 10.1 Claims that held
+
+| Claim | Check |
+|---|---|
+| Stops under 0.55% are the largest single leak | 55 trades, −0.40R a trade, −21.9R, positive on 1 of 5 days; stop exits slip 0.24R past the stop |
+| Aggressive PAPER mostly produced trades LIVE cannot learn from | Since 7 Dec only 10 of 93 EQ PAPER trades were LIVE-eligible (75 tagged `STOP_FLOOR`) |
+| A 0-loss record gets PF 3 and tops the ranking | Reproduced: `EMA_CROSS_9_21` (2 trades) ranked #1 above 12–19 trade profitable strategies |
+| Filling below 1.7 R:R loses | Clean fills at R:R < 1.7: −0.18R a trade (109); 1.7–1.9: +0.44R, PF 2.46 (25) |
+| `ENTRY_LOCATION`, `LATE_ENTRY`, local-AI `REJECT` predict losers | −1.02R (9), −0.55R (8), −0.68R (12) a trade |
+
+### 10.2 Claims that did not hold
+
+| Claim | Data |
+|---|---|
+| Raise LIVE `minStopPct` to 1.10% | 1.10–1.50% stops lost −0.31R a trade (70) — worse than 0.85–1.10% (−0.02R, 106). Kept at 0.85% |
+| 09:15–09:30 is the best window (+0.457R) | 8 trades, −0.01R. 09:15–10:00 as a whole is good on clean trades (+0.29R, 29, 5/6 days) |
+| Midday 11:30–13:30 is the chop zone | On clean trades midday made +0.11R (22). The midday loss came from micro-stops and filter-failing trades |
+| `marketFilter: false` "confirmed right" | Trades against the NIFTY direction (`MARKET` tag) with real stops: −0.26R (46) vs −0.03R (190); since 7 Dec −0.54R (14) vs +0.28R (32). Left off by operator choice; the filter study shows it |
+| `minRelStrengthPct: 0.25` now guards LIVE | `relativeStrength` is off on the VPS, so the margin is inert. Correctly so: `REL_STRENGTH`-tagged trades with real stops did better (+0.14R, 31) |
+
+### 10.3 Found in this audit
+
+- **10:00–11:00 is the losing hour.** Clean trades: 10:00–10:30 −0.16R (41), 10:30–11:00 −0.32R
+  (40, positive on 2 of 8 days), across nearly every strategy. Rather than hard-code it, LIVE now
+  learns weak half-hours (`slotFilter`, `slotStudy`): 20+ eligible trades, ≤ −0.15R a trade and
+  PF < 0.8 pause LIVE in that half-hour; aggressive PAPER keeps trading it tagged `WEAK_SLOT` so it
+  reopens once it recovers. On the 10 Dec data this pauses 10:30–11:00 only.
+- **Gemini's remote review works but never ran.** From the VPS, `gemini-3.5-flash-lite` and Groq
+  `qwen/qwen3.8-27b` answer in ~1–1.5 s and both REJECT an inverted-stop trade; xAI Grok returns
+  403 (no credits on the team). Remote models run only for LIVE orders (`aiLlmInPaper: false`), and
+  all 15 LIVE trades predate them, so their accuracy is unmeasured. Each trade's `metadata.ai.models`
+  now records every model's own verdict.
+
+### 10.4 Changes (10 Dec 2026)
+
+- Kept from the Gemini working-tree edits: 0.50% hard stop floor in PAPER and LIVE (`MIN_VIABLE_STOP_PCT`),
+  PAPER notional cap `paperCapital × maxLeverage`, post-AI live R:R re-check, `MIDDAY_CHOP` tag with
+  `blockMiddayChop`, Laplace profit factor `(wins + 1) / (losses + 1)`.
+- Reverted: `minStopPct` default back to 0.85%.
+- Ranking (`strategyRankScore`): every term except edge is pulled toward a break-even strategy by
+  n / (n + 10), replacing the flat maturity multiplier. A 2-trade record no longer wins on its
+  untested 100% win rate and zero drawdown; any profitable strategy still trades LIVE from 1 trade.
+- Lead choice (`selectHybridBest` `preferLead`): in aggressive PAPER, a vote LIVE would also accept
+  leads over a stronger relaxed one, so PAPER builds evidence LIVE can use.
+- Learned time-of-day filter (`slotFilter`, see 10.3) with a dashboard table.

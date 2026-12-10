@@ -436,7 +436,8 @@ export class EngineUnit {
     }
     return {
       ...base,
-      maxSpendPerTradePaise: UNBOUNDED_PAISE,
+      // Cap single-trade PAPER notional at maxLeverage × paperCapital (e.g. ₹6L on ₹2L × 3×) so tight stops never buy ₹11–14L notional.
+      maxSpendPerTradePaise: rupeesToPaise(Math.round(this.auto.paperCapital * this.auto.maxLeverage)),
       maxDeployedCapitalPaise: UNBOUNDED_PAISE,
       maxConcurrentPositions: this.auto.paperMaxOpenPositions,
       maxConsecutiveLosses: 1_000,

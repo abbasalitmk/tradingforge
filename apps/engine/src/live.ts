@@ -11,6 +11,13 @@ import {
 const MARKET_FLAT_RS_DEFAULT = 0;
 const MARKET_AGAINST_RS_DEFAULT = 0;
 
+/**
+ * Hard physical noise/fee floor for cash equity intraday stops (% of entry), enforced in BOTH
+ * PAPER and LIVE. Stops under 0.50% lost −20.75R (PF 0.49, positive on 1/13 days) and caused
+ * 5m micro-stop votes to hijack symbol slots from valid 15m setups in aggressive PAPER.
+ */
+export const MIN_VIABLE_STOP_PCT = 0.5;
+
 export const AutoConfigSchema = z.object({
   /** Master switch for autonomous entries. Analysis runs either way. */
   enabled: z.boolean(),
@@ -84,9 +91,11 @@ export const AutoConfigSchema = z.object({
    */
   maxSetupAgeMin: z.number().int().min(0).max(120).default(10),
   /**
-   * Smallest intraday stop distance, % of entry. Dec 7–9 trade study: stops
-   * under 0.80% lost −18.78R (PF 0.57) as noise and fees ate the edge, while
-   * 0.85–1.10% liquid-stock stops hit 83.3% WR (PF 23.63). 0 turns it off.
+   * Smallest LIVE intraday stop distance, % of entry. 300-trade study (20 Nov –
+   * 10 Dec): stops under 0.55% lost −0.40R a trade (hard-blocked in PAPER and
+   * LIVE via MIN_VIABLE_STOP_PCT); 0.85–1.10% ran near break-even (−0.02R, 106
+   * trades) while 1.10–1.50% did worse (−0.31R, 70 trades), so a higher floor
+   * would not help. Aggressive PAPER tags 0.50–0.85% as STOP_FLOOR.
    */
   minStopPct: z.number().min(0).max(5).default(0.85),
   /**
@@ -280,7 +289,7 @@ export const AutoConfigSchema = z.object({
    * `filterStudy` keeps measuring them while `rankLiveEligibleOnly` excludes
    * enforced-filter failures from LIVE strategy promotion.
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'LATE_ENTRY', 'AI_REJECT'])).default([]),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'LATE_ENTRY', 'AI_REJECT'])).default([]),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(40),
   /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (aggressive enough to build fast records without locking out strategies). */
   paperMaxPerStrategy: z.number().int().min(1).max(50).default(8),
@@ -322,12 +331,27 @@ export const AutoConfigSchema = z.object({
   liveStrongMinQuality: z.number().int().min(0).max(100).default(95),
   liveStrongMinAgreeing: z.number().int().min(0).max(10).default(1),
   /**
-   * LIVE between the entry sessions (09:20–09:29, 11:30–13:29): Off by default
-   * (Dec 7–9 study: midday 11:30–13:45 lost −13.86R, PF 0.21) so LIVE stays out
-   * of midday chop while PAPER still trades all session. When on, only setups
-   * meeting `offWindowMinQuality` and `offWindowMinAgreeing` pass.
+   * LIVE between the entry sessions (09:20–09:29, 11:30–13:29): On by default so
+   * high-quality 09:20–09:29 opening setups (+0.457R avg, PF 2.18) can trade when
+   * quality ≥ `offWindowMinQuality` and `offWindowMinAgreeing` agree, while
+   * `blockMiddayChop` separately blocks 11:30–13:30 midday chop in LIVE and tags
+   * MIDDAY_CHOP in aggressive PAPER.
    */
-  offWindowQuality: z.boolean().default(false),
+  offWindowQuality: z.boolean().default(true),
+  /**
+   * Block LIVE cash intraday entries during 11:30–13:30 IST midday chop (−13.77R, PF 0.50
+   * across 297 trades; −13.86R, PF 0.21 on Dec 7–9) while keeping 09:20–09:29 morning setups
+   * open. Aggressive PAPER still trades midday and tags `MIDDAY_CHOP` so LIVE rankings stay clean.
+   */
+  blockMiddayChop: z.boolean().default(true),
+  /**
+   * Learned time-of-day filter for LIVE cash intraday entries: a half-hour slot
+   * whose LIVE-eligible closed trades lost (see `slotStudy`) pauses LIVE there,
+   * while aggressive PAPER keeps trading it tagged `WEAK_SLOT`, so the slot
+   * reopens by itself once it recovers. 10 Dec study: 10:00–11:00 lost −0.24R a
+   * trade over 81 eligible trades, while 09:15–10:00 made +0.29R.
+   */
+  slotFilter: z.boolean().default(true),
   offWindowMinQuality: z.number().int().min(0).max(100).default(90),
   offWindowMinAgreeing: z.number().int().min(0).max(10).default(1),
   /** Snap intraday targets just inside overhead structural resistance (PDH/ORH/EQH/stale day-high) when >= 0.6R away. */
@@ -480,7 +504,9 @@ export const DEFAULT_AUTO: AutoConfig = {
   liveStrongOverride: true,
   liveStrongMinQuality: 95,
   liveStrongMinAgreeing: 1,
-  offWindowQuality: false,
+  offWindowQuality: true,
+  blockMiddayChop: true,
+  slotFilter: true,
   offWindowMinQuality: 90,
   offWindowMinAgreeing: 1,
   structureTargetCap: true,
@@ -573,34 +599,50 @@ export function systemQualityNumber(r: Pick<StrategyRecord, 'trades' | 'expectan
  * be consistent, hold its form and keep its losses contained:
  *
  *   edge          35  net R per trade after charges (`edgeR`: blended with the study for thin records)
- *   recent form   10  net R over the last 10 trades
+ *   recent form   15  net R over the last 10 trades
  *   profit factor 15  gross wins ÷ gross losses
- *   consistency   15  System Quality Number (mean ÷ spread × √n)
+ *   consistency   10  System Quality Number (mean ÷ spread × √n)
  *   win rate       5  (already inside expectancy and profit factor, so lightly weighted)
  *   drawdown      10  worst peak-to-trough run, in R
  *   tail risk      5  worst single trade (a stop that slipped badly)
  *   execution      5  share of the move captured and target hit rate
  *
- * The total is damped for a short record (×0.6 at one trade, full at
- * `minTrades`), so a handful of lucky trades cannot outrank a deep record.
+ * Every term but edge (already shrunk through `edgeR`) is pulled toward a
+ * break-even strategy's value in proportion to the evidence, n / (n + 10):
+ * two lucky wins show a 100% win rate and no drawdown, which says nothing yet,
+ * so a 2-trade record cannot outrank a deep profitable one on those terms.
  */
-export function strategyRankScore(r: StrategyRecord, minTrades = 30, edgeR: number = r.expectancyR): number {
+export function strategyRankScore(r: StrategyRecord, edgeR: number = r.expectancyR): number {
   if (r.trades <= 0) return 0;
+  const evidence = r.trades / (r.trades + RANK_EVIDENCE_TRADES);
+  const quality = rankQualityPoints(r);
+  const neutral = rankQualityPoints(BREAK_EVEN_RECORD);
+  const shrunk = quality.reduce((sum, pts, i) => sum + neutral[i]! + evidence * (pts - neutral[i]!), 0);
+  return Math.round((35 * scale(edgeR, -0.3, 0.6) + shrunk) * 10) / 10;
+}
+
+/** Pseudo-trades of break-even evidence every non-edge ranking term starts from. */
+const RANK_EVIDENCE_TRADES = 10;
+/** A strategy that neither makes nor loses money: what a thin record is assumed to be. */
+const BREAK_EVEN_RECORD: StrategyRecord = {
+  trades: 10, expectancyR: 0, profitFactor: 1, winRatePct: 45, maxDrawdownR: 3, worstR: -1.2, avgCaptureRatio: 0.5, targetHitRatePct: 20,
+};
+
+/** The non-edge ranking terms: recent form, profit factor, consistency, win rate, drawdown, tail risk, execution. */
+function rankQualityPoints(r: StrategyRecord): number[] {
   const pf = r.profitFactor ?? (r.expectancyR > 0 ? 1.5 : 0.7);
   const wr = r.winRatePct ?? (r.expectancyR > 0 ? 50 : 30);
   const sqn = systemQualityNumber(r);
-  const edge = 35 * scale(edgeR, -0.3, 0.6);
-  const recent = 15 * scale(r.recentExpectancyR ?? r.expectancyR, -0.5, 0.8);
-  const pfPts = 15 * scale(pf, 0.8, 2.5);
-  const consistency = sqn !== null ? 10 * scale(sqn, -1, 3) : r.expectancyR > 0 ? 5 : 1.5;
-  const wrPts = 5 * scale(wr, 30, 70);
-  const ddPts = 10 * (1 - scale(r.maxDrawdownR ?? 0, 0, 6));
-  const tail = r.worstR !== undefined && r.worstR !== null ? 5 * (1 - scale(-r.worstR, 1.1, 2.0)) : 2.5;
   const cap = r.avgCaptureRatio !== undefined && r.avgCaptureRatio !== null ? Math.max(0, r.avgCaptureRatio) : 0.5;
-  const exec = 5 * clamp01(cap * 0.6 + ((r.targetHitRatePct ?? 0) / 100) * 0.4);
-  const maturity = Math.min(1, r.trades / Math.max(5, minTrades));
-  const raw = (edge + recent + pfPts + consistency + wrPts + ddPts + tail + exec) * (0.6 + 0.4 * maturity);
-  return Math.round(raw * 10) / 10;
+  return [
+    15 * scale(r.recentExpectancyR ?? r.expectancyR, -0.5, 0.8),
+    15 * scale(pf, 0.8, 2.5),
+    sqn !== null ? 10 * scale(sqn, -1, 3) : r.expectancyR > 0 ? 5 : r.expectancyR === 0 ? 2.5 : 1.5,
+    5 * scale(wr, 30, 70),
+    10 * (1 - scale(r.maxDrawdownR ?? 0, 0, 6)),
+    r.worstR !== undefined && r.worstR !== null ? 5 * (1 - scale(-r.worstR, 1.1, 2.0)) : 2.5,
+    5 * clamp01(cap * 0.6 + ((r.targetHitRatePct ?? 0) / 100) * 0.4),
+  ];
 }
 
 /**
@@ -667,7 +709,7 @@ export function paperLiveRanking(
     const targetHitRatePct = r.targetHitRatePct ?? 0;
     const priorR = priorOf(strategyId);
     const rankR = k > 0 ? (r.trades * r.expectancyR + k * priorR) / (r.trades + k) : r.expectancyR;
-    const score = strategyRankScore(r, cfg.liveMinPaperTrades, rankR);
+    const score = strategyRankScore(r, rankR);
     const netProfitable = r.trades > 0 && r.expectancyR > 0 && profitFactor >= 1.0;
     // Recent-form safeguard (walk-forward rotation): if a strategy has >= 10 trades and its last
     // 10 trades collapsed below -0.25R avg, hold it out of LIVE until PAPER proves recovery.
@@ -762,7 +804,7 @@ export interface FilterStudyRow {
 
 /** The PAPER-skip tags whose filter LIVE enforces under `cfg`: a trade carrying one LIVE would have refused. */
 export function liveEnforcedSkips(
-  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'dailyTrendFilter' | 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin'>>,
+  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'dailyTrendFilter' | 'blockMiddayChop' | 'slotFilter' | 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin'>>,
 ): Set<PaperSkip> {
   const on = new Set<PaperSkip>();
   if (cfg.marketFilter) on.add('MARKET');
@@ -774,6 +816,8 @@ export function liveEnforcedSkips(
   if (cfg.entryLocationFilter) on.add('ENTRY_LOCATION');
   if ((cfg.minStopPct ?? 0) > 0 || (cfg.minStopDailyAtr ?? 0) > 0) on.add('STOP_FLOOR');
   if ((cfg.minRewardRisk ?? 0) > 1.25) on.add('LOW_RR');
+  if (cfg.blockMiddayChop) on.add('MIDDAY_CHOP');
+  if (cfg.slotFilter) on.add('WEAK_SLOT');
   if ((cfg.lastIntradayEntryMin ?? 0) > 0) on.add('LATE_ENTRY');
   if (cfg.aiReview ?? true) on.add('AI_REJECT');
   // The option planner always enforces these in LIVE.
@@ -802,7 +846,7 @@ export function filterStudy(
 ): FilterStudyRow[] {
   const avg = (rs: number[]): number | null =>
     rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
-  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'LATE_ENTRY', 'AI_REJECT'];
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'LATE_ENTRY', 'AI_REJECT'];
   return filters.map((filter) => {
     const blocked: number[] = [];
     const passed: number[] = [];
@@ -818,6 +862,56 @@ export function filterStudy(
       passedExpectancyR,
       verdict: enough ? (blockedExpectancyR! < passedExpectancyR! ? 'HELPS' : 'HURTS') : null,
     };
+  });
+}
+
+/** Width of a time-of-day slot in `slotStudy`, minutes. */
+export const SLOT_MINUTES = 30;
+/** Trades a slot needs before the study may call it weak. */
+export const MIN_TRADES_FOR_SLOT_VERDICT = 20;
+/** A slot is weak at or below this expectancy (net R a trade) with profit factor under 0.8. */
+export const WEAK_SLOT_MAX_R = -0.15;
+
+/** The IST minute a slot starts at: 09:47 → 09:30 (570). */
+export const slotOf = (minutesIst: number): number => Math.floor(minutesIst / SLOT_MINUTES) * SLOT_MINUTES;
+
+export interface SlotStudyRow {
+  /** IST minute of day the slot starts at. */
+  readonly slot: number;
+  /** "10:00–10:30". */
+  readonly label: string;
+  readonly trades: number;
+  readonly expectancyR: number;
+  readonly profitFactor: number | null;
+  /** Enough trades, and they lost: LIVE pauses entries in this slot when `slotFilter` is on. */
+  readonly weak: boolean;
+}
+
+/**
+ * How LIVE-eligible cash intraday trades did by the half-hour they entered in.
+ * A slot is weak with at least `MIN_TRADES_FOR_SLOT_VERDICT` trades, expectancy
+ * at or below `WEAK_SLOT_MAX_R` and profit factor under 0.8 — chosen so a slot
+ * needs a sustained loss, not one bad morning, to be paused.
+ */
+export function slotStudy(
+  trades: ReadonlyArray<{ readonly rMultiple: number; readonly minutesIst: number }>,
+): SlotStudyRow[] {
+  const by = new Map<number, number[]>();
+  for (const t of trades) {
+    const slot = slotOf(t.minutesIst);
+    const list = by.get(slot) ?? [];
+    list.push(t.rMultiple);
+    by.set(slot, list);
+  }
+  const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  return [...by].sort(([a], [b]) => a - b).map(([slot, rs]) => {
+    const expectancyR = Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000;
+    const won = rs.filter((r) => r > 0).reduce((a, r) => a + r, 0);
+    const lost = -rs.filter((r) => r < 0).reduce((a, r) => a + r, 0);
+    const profitFactor = lost > 0 ? Math.round((won / lost) * 100) / 100 : null;
+    const weak = rs.length >= MIN_TRADES_FOR_SLOT_VERDICT && expectancyR <= WEAK_SLOT_MAX_R
+      && profitFactor !== null && profitFactor < 0.8;
+    return { slot, label: `${hhmm(slot)}–${hhmm(slot + SLOT_MINUTES)}`, trades: rs.length, expectancyR, profitFactor, weak };
   });
 }
 
@@ -914,7 +1008,7 @@ export interface LiveSetup extends HybridSetup {
  * STOP_FLOOR is the intraday minimum stop (`minStopPct`, `minStopDailyAtr`);
  * the real charges-vs-risk check (`maxCostPctOfRisk`) still blocks in PAPER.
  */
-export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'DAILY_TREND' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'STOP_FLOOR' | 'LOW_RR' | 'LATE_ENTRY' | 'AI_REJECT'
+export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'DAILY_TREND' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'STOP_FLOOR' | 'LOW_RR' | 'MIDDAY_CHOP' | 'WEAK_SLOT' | 'LATE_ENTRY' | 'AI_REJECT'
   /** F&O option-planner vetoes aggressive PAPER records instead of obeying: chain bias against, IV/theta ceilings. */
   | 'OPTION_BIAS' | 'OPTION_COST';
 
@@ -969,6 +1063,8 @@ export interface DecisionContext {
   readonly learnedTargetR?: (strategyId: string, style?: RankCategory) => number | null;
   /** Current IST minute of day (0–1439) for intraday late-afternoon runway enforcement. */
   readonly minutesIst?: number;
+  /** The `slotStudy` row for this IST minute when that slot is weak; null otherwise. */
+  readonly weakSlot?: (minutesIst: number) => SlotStudyRow | null;
 }
 
 /** Where a setup of this style on this target would be entered, or why it cannot be. */
@@ -1218,7 +1314,7 @@ function strategyBlockers(
  */
 export function canLead(
   vote: StrategyVote, target: Target, cfg: AutoConfig, ctx: DecisionContext, bias: TrendBias | null = null, stretch: number | null = null,
-  closed: readonly Candle[] | null = null, peers?: readonly StrategyVote[],
+  closed: readonly Candle[] | null = null, peers?: readonly StrategyVote[], strict = false,
 ): boolean {
   if (!vote.side) return false;
   const allowPaperFno = ctx.mode !== 'LIVE' && cfg.paperAggressive;
@@ -1226,9 +1322,9 @@ export function canLead(
   if (getStrategy(vote.strategyId)?.fnoOnly && route !== 'FNO') return false;
   if (!(allowPaperFno && route === 'FNO') && sideBlocker(vote.side, route, cfg)) return false;
   // Aggressive PAPER relaxes a filter here only when decide() will not enforce it either,
-  // so a vote decide() will block never hides one that would pass.
+  // so a vote decide() will block never hides one that would pass. `strict` relaxes nothing.
   const relaxed = (code: PaperSkip): boolean =>
-    ctx.mode !== 'LIVE' && cfg.paperAggressive && !(cfg.paperRespectFilters as readonly string[]).includes(code);
+    !strict && ctx.mode !== 'LIVE' && cfg.paperAggressive && !(cfg.paperRespectFilters as readonly string[]).includes(code);
   if (!relaxed('HTF_BIAS') && biasBlocker(vote.style, vote.side, bias, cfg, vote.strategyId)) return false;
   if (!relaxed('VWAP_STRETCH') && stretchBlocker(vote.style, vote.side, stretch, cfg, vote.strategyId)) return false;
   // The minimum stop blocks most tight-stop votes; one that will be blocked
@@ -1238,8 +1334,12 @@ export function canLead(
   const guardedSignal = vote.style === 'INTRADAY' && cfg.stopClusterGuard && closed && vote.signal
     ? guardSignalStop(vote.signal, closed)
     : vote.signal;
-  if (!relaxed('STOP_FLOOR') && vote.style === 'INTRADAY' && route !== 'FNO' && cfg.minStopPct > 0 && guardedSignal) {
-    if (guardedSignal.entry > 0 && (Math.abs(guardedSignal.entry - guardedSignal.stopLoss) / guardedSignal.entry) * 100 < cfg.minStopPct) return false;
+  if (vote.style === 'INTRADAY' && route !== 'FNO' && cfg.minStopPct > 0 && guardedSignal && guardedSignal.entry > 0) {
+    const stopPct = (Math.abs(guardedSignal.entry - guardedSignal.stopLoss) / guardedSignal.entry) * 100;
+    const hardFloor = Math.min(MIN_VIABLE_STOP_PCT, cfg.minStopPct);
+    // Hard floor (< 0.50%) always disqualifies a micro-stop vote so it never hides a valid 15m setup on the same stock.
+    if (stopPct + 1e-9 < hardFloor) return false;
+    if (!relaxed('STOP_FLOOR') && stopPct < cfg.minStopPct) return false;
   }
   const rankKey: RankCategory = route === 'FNO' ? 'FNO' : vote.style;
   if (strategyBlockers(vote.strategyId, rankKey, cfg, ctx).length === 0) return true;
@@ -1307,7 +1407,7 @@ export function decide(
   // filter study measures each one even while it is switched off for LIVE.
   const study = paper && cfg.paperAggressive;
   const filterCfg: AutoConfig = study
-    ? { ...cfg, htfBias: true, dailyTrendFilter: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true }
+    ? { ...cfg, htfBias: true, dailyTrendFilter: true, blockMiddayChop: true, slotFilter: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true }
     : cfg;
   const liveEnforced = study ? liveEnforcedSkips(cfg) : null;
   /**
@@ -1360,9 +1460,16 @@ export function decide(
     const stopPct = setup.entry > 0 ? (Math.abs(setup.entry - setup.stopLoss) / setup.entry) * 100 : 0;
     const dAtr = setup.dailyAtr ?? null;
     const stopAtr = dAtr !== null && dAtr > 0 ? Math.abs(setup.entry - setup.stopLoss) / dAtr : null;
+    const hardFloor = Math.min(MIN_VIABLE_STOP_PCT, cfg.minStopPct);
+    if (cfg.minStopPct > 0 && stopPct + 1e-9 < hardFloor) {
+      blockers.push(`stop ${stopPct.toFixed(2)}% from entry — below ${hardFloor.toFixed(2)}% minimum viable floor (min ${cfg.minStopPct}%)`);
+    } else {
+      context('STOP_FLOOR', [
+        cfg.minStopPct > 0 && stopPct < cfg.minStopPct
+          ? `stop ${stopPct.toFixed(2)}% from entry — charges eat the edge (min ${cfg.minStopPct}%)` : null,
+      ]);
+    }
     context('STOP_FLOOR', [
-      cfg.minStopPct > 0 && stopPct < cfg.minStopPct
-        ? `stop ${stopPct.toFixed(2)}% from entry — charges eat the edge (min ${cfg.minStopPct}%)` : null,
       cfg.minStopDailyAtr > 0 && stopAtr !== null && stopAtr < cfg.minStopDailyAtr
         ? `stop ${stopAtr.toFixed(2)}× daily ATR from entry — inside the day's noise (min ${cfg.minStopDailyAtr}×)` : null,
     ]);
@@ -1381,6 +1488,15 @@ export function decide(
   blockers.push(...strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, isStrongSetup(setup, cfg, ctx, rankKey)));
   const dailyCap = paper ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
   if (ctx.entriesToday >= dailyCap) blockers.push(`daily entry cap ${dailyCap} reached`);
+  if (setup.style === 'INTRADAY' && route !== 'FNO' && filterCfg.blockMiddayChop && ctx.minutesIst !== undefined && ctx.minutesIst >= 690 && ctx.minutesIst < 810) {
+    context('MIDDAY_CHOP', ['midday chop window (11:30–13:30 IST) — LIVE entries paused until 13:30 afternoon session']);
+  }
+  const weakSlot = setup.style === 'INTRADAY' && route !== 'FNO' && filterCfg.slotFilter && ctx.minutesIst !== undefined
+    ? ctx.weakSlot?.(ctx.minutesIst) ?? null
+    : null;
+  if (weakSlot) {
+    context('WEAK_SLOT', [`${weakSlot.label} IST entries lost ${weakSlot.expectancyR.toFixed(2)}R a trade over ${weakSlot.trades} LIVE-eligible trades — LIVE waits for a stronger time of day`]);
+  }
   if (setup.style === 'INTRADAY' && route !== 'FNO' && cfg.lastIntradayEntryMin > 0 && ctx.minutesIst !== undefined && ctx.minutesIst >= cfg.lastIntradayEntryMin) {
     const hh = String(Math.floor(cfg.lastIntradayEntryMin / 60)).padStart(2, '0');
     const mm = String(cfg.lastIntradayEntryMin % 60).padStart(2, '0');
@@ -1418,7 +1534,9 @@ export function decide(
     if (target.sector && inSector >= perSector) blockers.push(`${inSector} open in ${target.sector} (max ${perSector} per sector)`);
   }
 
-  return { route, blockers, ...(skipped.length > 0 ? { paperSkipped: skipped } : {}), ...(marketExempt ? { marketExempt } : {}) };
+  // Deduplicate any repeated skip tags (e.g. STOP_FLOOR from both % and daily ATR).
+  const uniqueSkipped = skipped.length > 0 ? [...new Set(skipped)] : undefined;
+  return { route, blockers, ...(uniqueSkipped ? { paperSkipped: uniqueSkipped } : {}), ...(marketExempt ? { marketExempt } : {}) };
 }
 
 // Shared with the dashboard and scanner so every view prices a setup the same way.
@@ -1829,6 +1947,10 @@ export class LiveAnalyzer {
         votes,
         {
           canLead: (v, peers) => canLead(v, t, cfg, ctx, bias, stretch, closed, peers),
+          // Aggressive PAPER: when a vote LIVE would also take fires, it leads over a relaxed one.
+          ...(ctx.mode !== 'LIVE' && cfg.paperAggressive
+            ? { preferLead: (v: StrategyVote, peers?: readonly StrategyVote[]) => canLead(v, t, cfg, ctx, bias, stretch, closed, peers, true) }
+            : {}),
           canVote: (v) => ctx.mode !== 'LIVE' || !(cfg.skipFailedStrategies && ctx.verdict?.(v.strategyId)?.status === 'REJECTED'),
         },
       );

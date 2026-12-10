@@ -35,8 +35,8 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, tradePriorityScore, chaseBlocker, repriceToMarket,
-  type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, slotStudy, slotOf, tradePriorityScore, chaseBlocker, repriceToMarket,
+  type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
 import { ResearchLab } from './research.ts';
@@ -1714,6 +1714,10 @@ let recentTradeAnalyses: TradeLogEntry[] = [];
 let pooledTargetR: number | null = null;
 /** Whether each LIVE filter's blocked PAPER trades did worse than the rest. */
 let filterStudyRows: FilterStudyRow[] = [];
+/** How LIVE-eligible cash intraday entries did by half-hour of entry; weak slots pause LIVE (`slotFilter`). */
+let slotStudyRows: SlotStudyRow[] = [];
+/** Recent LIVE-eligible trades the slot study weighs, so a slot that recovers reopens. */
+const SLOT_STUDY_WINDOW = 300;
 /** Rolling window per strategy: recent behaviour matters more than last quarter's. */
 const RECORD_WINDOW = 50;
 /** Trades the pooled target needs, across all strategies. */
@@ -1774,7 +1778,10 @@ function summarizeStrategyTrades(entries: readonly TradeLogEntry[]): StrategyRec
     maxDrawdownR = Math.max(maxDrawdownR, peakR - equityR);
   }
 
-  const profitFactor = grossLossR > 0 ? Math.round((grossWinR / grossLossR) * 100) / 100 : grossWinR > 0 ? 3 : 1;
+  // Bayesian / Laplace shrinkage (+1R pseudo-win / +1R pseudo-loss) prevents 1-trade zero-loss
+  // strategies from getting a synthetic PF=3.00 that outranks 15-trade proven compounders, while
+  // preserving PF > 1.0 whenever grossWinR > grossLossR (expectancyR > 0) and converging cleanly as n grows.
+  const profitFactor = Math.min(5, Math.round(((grossWinR + 1) / (grossLossR + 1)) * 100) / 100);
   const topFinding = [...findingCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
   const liveTrades = entries.filter((t) => t.mode === 'LIVE').length;
 
@@ -1829,6 +1836,13 @@ async function refreshStrategyRecords(): Promise<void> {
   pooledTargetR = learnTarget(eligibleIntraday.slice(0, RECORD_WINDOW * 4), POOLED_TARGET_MIN_TRADES);
   const paperIntraday = intradayTrades.filter((t) => t.mode !== 'LIVE');
   filterStudyRows = filterStudy(paperIntraday.map((t) => ({ rMultiple: t.rMultiple!, paperSkipped: t.paperSkipped ?? [] })));
+  // The slot study judges each half-hour on trades LIVE's other filters would have taken; its own
+  // WEAK_SLOT tag is ignored, or a paused slot could never collect the evidence to reopen.
+  const slotCfg = equity ? { ...equity.auto, slotFilter: false } : null;
+  slotStudyRows = slotStudy(intradayTrades
+    .filter((t) => t.entryTime !== null && (slotCfg === null || rankEligible(t.paperSkipped, slotCfg)))
+    .slice(0, SLOT_STUDY_WINDOW)
+    .map((t) => ({ rMultiple: t.rMultiple!, minutesIst: istMinutes(new Date(t.entryTime!)) })));
 }
 
 /**
@@ -1896,6 +1910,7 @@ function decisionContext(engine: EngineUnit, broker: BrokerId = engine.trader.ac
     },
     record: (id) => records.get(id) ?? null,
     verdict: (id) => registry.activeVerdict(id),
+    weakSlot: (minutesIst) => slotStudyRows.find((r) => r.weak && r.slot === slotOf(minutesIst)) ?? null,
     learnedTargetR: (id, style = 'INTRADAY') =>
       rankingRecords[style === 'FNO' ? 'FNO' : 'INTRADAY'].get(id)?.learnedTargetR
       ?? (style === 'FNO' ? null : pooledTargetR),
@@ -1950,6 +1965,8 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       grade: consensus.consensusGrade ?? null,
       confidence: consensus.confidence,
       enforced,
+      // Each model's own vote (local + Gemini/Groq/Grok when remote ran), so the AI study can tell which one predicts losers.
+      models: Object.fromEntries(consensus.votes.map((v) => [v.model, v.verdict])),
     };
     if (enforced) {
       if (consensus.blocked) return log('AI_BLOCKED', consensus.rationale);
@@ -1974,7 +1991,8 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   }
 
   // Post-AI live-LTP re-check: LLM review can take several seconds, during which
-  // LTP may have bolted past chase limits, fallen back inside ORB / across VWAP, or crossed the stop.
+  // LTP may have bolted past chase limits, fallen back inside ORB / across VWAP, crossed the stop, or compressed R:R below minRewardRisk.
+  let postAiLowRr = false;
   const liveRupees = lastLtp.get(lead.instrumentKey);
   if (liveRupees !== undefined && liveRupees > 0) {
     const postAiReprice = repriceToMarket(s, liveRupees);
@@ -1983,13 +2001,29 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     }
     const postAiChase = chaseBlocker({ ...s, entry: liveRupees }, engine.auto);
     if (postAiChase) return log('REJECTED', `post-AI ${postAiChase}`);
+    if (s.route !== 'FNO') {
+      const postRr = postAiReprice.setup.rewardRisk;
+      if (postRr < Math.min(1.25, engine.auto.minRewardRisk)) {
+        return log('REJECTED', `post-AI R:R ${postRr.toFixed(2)} < ${engine.auto.minRewardRisk}`);
+      }
+      if (postRr < engine.auto.minRewardRisk) {
+        const enforceLowRr = isLiveOrder || !engine.auto.paperAggressive || (engine.auto.paperRespectFilters as readonly string[]).includes('LOW_RR');
+        if (enforceLowRr) {
+          return log('REJECTED', `post-AI R:R ${postRr.toFixed(2)} < ${engine.auto.minRewardRisk}`);
+        }
+        postAiLowRr = true;
+      }
+    }
   }
 
   // A strong setup trading against the NIFTY direction goes at reduced size.
   if (s.marketExempt) effectiveMultiplier *= engine.auto.marketExemptSize;
 
-  const combinedPaperSkipped = aiSkippedReject
-    ? [...new Set([...(s.paperSkipped ?? []), 'AI_REJECT'])]
+  const extraSkips: string[] = [];
+  if (aiSkippedReject) extraSkips.push('AI_REJECT');
+  if (postAiLowRr) extraSkips.push('LOW_RR');
+  const combinedPaperSkipped = extraSkips.length > 0
+    ? [...new Set([...(s.paperSkipped ?? []), ...extraSkips])]
     : s.paperSkipped;
   const meta: EntryMeta = {
     strategyId: s.primaryStrategyId,
@@ -3048,6 +3082,7 @@ function engineAnalysisView(eng: EngineUnit): Record<string, unknown> {
     paperRankingFno: rankingFor(fno, 'FNO'),
     pooledTargetR,
     filterStudy: filterStudyRows,
+    slotStudy: slotStudyRows,
     recentTradeAnalyses: recentTradeAnalyses.filter((t) => (eng.id === 'fno' ? t.segment === 'FO' : t.segment !== 'FO')),
   };
 }

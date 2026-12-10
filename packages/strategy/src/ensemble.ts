@@ -78,6 +78,12 @@ export interface HybridOptions {
    * confirmation of anything. Default: every vote counts.
    */
   readonly canVote?: (vote: StrategyVote) => boolean;
+  /**
+   * Among the votes that may lead, prefer these when any fire — e.g. in
+   * aggressive PAPER, a vote every LIVE rule accepts over a stronger one LIVE
+   * would refuse (a 0.3% stop), so the paper record is evidence LIVE can use.
+   */
+  readonly preferLead?: (vote: StrategyVote, peers?: readonly StrategyVote[]) => boolean;
   /** Allow intraday strategies across 09:15–15:05 IST (used in PAPER mode). */
   readonly marketHoursEntry?: boolean;
 }
@@ -188,7 +194,7 @@ export function evaluateHybridVotes(
 export function selectHybridBest(
   input: Pick<HybridInput, 'instrumentKey' | 'symbol' | 'clock' | 'ltp' | 'options'>,
   votes: StrategyVote[],
-  opts: Pick<HybridOptions, 'canLead' | 'canVote'> = {},
+  opts: Pick<HybridOptions, 'canLead' | 'canVote' | 'preferLead'> = {},
 ): { votes: StrategyVote[]; best: { INTRADAY: HybridSetup | null; SWING: HybridSetup | null } } {
   const bestFor = (style: 'INTRADAY' | 'SWING'): HybridSetup | null => {
     const firing = votes.filter((v) => v.style === style && v.signal !== null);
@@ -200,7 +206,9 @@ export function selectHybridBest(
     const leadable = firing.filter((v) => !getStrategy(v.strategyId)?.voteOnly);
     if (leadable.length === 0) return null;
     const leaders = opts.canLead ? leadable.filter((v) => opts.canLead!(v, peerPool)) : leadable;
-    const lead = (leaders.length > 0 ? leaders : leadable).reduce((a, b) => (b.confidence > a.confidence ? b : a));
+    const pool = leaders.length > 0 ? leaders : leadable;
+    const preferred = opts.preferLead ? pool.filter((v) => opts.preferLead!(v, peerPool)) : [];
+    const lead = (preferred.length > 0 ? preferred : pool).reduce((a, b) => (b.confidence > a.confidence ? b : a));
     const ls = lead.signal!;
     const leadDef = getStrategy(lead.strategyId);
     const leadFamily = strategyFamily(lead.strategyId);

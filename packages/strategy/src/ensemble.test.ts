@@ -88,6 +88,10 @@ describe('hybrid analysis', () => {
     expect(setup.primaryStrategyId).toBe(next.strategyId);
     // The stronger vote still counts, as agreement or as conflict.
     expect([...setup.agreeing, ...setup.conflicting]).toContain(top);
+
+    // A preferred vote (one LIVE would also take) leads over a stronger relaxed one; with none preferred, the strongest leads.
+    expect(analyzeHybrid(input, { preferLead: (v) => v.strategyId !== top }).best.INTRADAY!.primaryStrategyId).toBe(next.strategyId);
+    expect(analyzeHybrid(input, { preferLead: () => false }).best.INTRADAY!.primaryStrategyId).toBe(top);
   });
 
   it('ignores votes from strategies that may not vote (failed validation)', () => {

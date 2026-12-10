@@ -80,6 +80,8 @@ interface AutoConfig {
   liveStrongMinQuality: number;
   liveStrongMinAgreeing: number;
   offWindowQuality: boolean;
+  blockMiddayChop: boolean;
+  slotFilter: boolean;
   offWindowMinQuality: number;
   offWindowMinAgreeing: number;
   paperShadowWhenLive: boolean;
@@ -123,14 +125,23 @@ interface FilterStudyRow {
   verdict: 'HELPS' | 'HURTS' | null;
 }
 
+interface SlotStudyRow {
+  slot: number;
+  label: string;
+  trades: number;
+  expectancyR: number;
+  profitFactor: number | null;
+  weak: boolean;
+}
+
 /** Every filter aggressive PAPER can obey; it obeys one only while LIVE has it switched on. */
-const PAPER_LIVE_RULES = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'LATE_ENTRY', 'AI_REJECT'] as const;
+const PAPER_LIVE_RULES = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'LATE_ENTRY', 'AI_REJECT'] as const;
 
 const FILTER_LABEL: Record<string, string> = {
   MARKET: 'NIFTY direction', REL_STRENGTH: 'Relative strength', HTF_BIAS: '15-min trend',
   DAILY_TREND: 'Daily trend (EMA20/50)',
   VWAP_STRETCH: 'VWAP stretch', PRICE_RANGE: 'Price range', ENTRY_LOCATION: 'Entry vs VWAP / day range',
-  STOP_FLOOR: 'Min stop (% / daily ATR)', LOW_RR: 'Min R:R floor', LATE_ENTRY: 'Late afternoon cutoff',
+  STOP_FLOOR: 'Min stop (% / daily ATR)', LOW_RR: 'Min R:R floor', MIDDAY_CHOP: 'Midday chop (11:30–13:30)', WEAK_SLOT: 'Losing time of day (learned)', LATE_ENTRY: 'Late afternoon cutoff',
   AI_REJECT: 'AI consensus reject',
 };
 
@@ -233,6 +244,7 @@ interface LiveAnalysisResponse {
   paperRankingFno?: PaperRank[];
   pooledTargetR?: number | null;
   filterStudy?: FilterStudyRow[];
+  slotStudy?: SlotStudyRow[];
   recentTradeAnalyses?: RecentTradeAnalysis[];
   fno?: {
     deskEnabled: boolean;
@@ -260,7 +272,7 @@ type Draft = Pick<AutoConfig,
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
-  | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
@@ -302,7 +314,9 @@ const draftOf = (a: AutoConfig): Draft => ({
   liveStrongOverride: a.liveStrongOverride ?? true,
   liveStrongMinQuality: a.liveStrongMinQuality ?? 95,
   liveStrongMinAgreeing: a.liveStrongMinAgreeing ?? 1,
-  offWindowQuality: a.offWindowQuality ?? false,
+  offWindowQuality: a.offWindowQuality ?? true,
+  blockMiddayChop: a.blockMiddayChop ?? true,
+  slotFilter: a.slotFilter ?? true,
   offWindowMinQuality: a.offWindowMinQuality ?? 90,
   offWindowMinAgreeing: a.offWindowMinAgreeing ?? 1,
   paperShadowWhenLive: a.paperShadowWhenLive ?? true,
@@ -696,8 +710,16 @@ export default function AutoPilot({
                 LIVE strong setups: {draft.liveStrongOverride ? 'trade outside the top' : 'top only'}
               </Chip>
               <Chip on={draft.offWindowQuality} onClick={() => setDraft({ ...draft, offWindowQuality: !draft.offWindowQuality })}
-                title="LIVE entry sessions are 09:30–11:30 and 13:30–14:45. On: between them (09:20–09:29, 11:30–13:29) only high-quality setups are taken (min quality, strategies agreeing, none disagreeing). Off: no entries between the sessions. After 14:45 never">
-                LIVE off-window: {draft.offWindowQuality ? 'quality setups only' : 'blocked'}
+                title="On (recommended): allows high-quality opening setups (09:20–09:29 IST) when quality ≥ min quality and peers agree. Off: blocks all entries outside 09:30–11:30 and 13:30–14:45">
+                LIVE 09:20–09:29 opening: {draft.offWindowQuality ? 'quality setups' : 'blocked'}
+              </Chip>
+              <Chip on={draft.blockMiddayChop} onClick={() => setDraft({ ...draft, blockMiddayChop: !draft.blockMiddayChop })}
+                title="Blocks LIVE cash intraday entries during 11:30–13:30 IST midday chop while aggressive PAPER tags MIDDAY_CHOP so midday chop does not distort LIVE strategy rankings">
+                Block LIVE midday (11:30–13:30): {draft.blockMiddayChop ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.slotFilter} onClick={() => setDraft({ ...draft, slotFilter: !draft.slotFilter })}
+                title="Learned from closed trades: a half-hour whose LIVE-eligible trades lost (20+ trades, ≤ −0.15R each, PF < 0.8) pauses LIVE entries there. PAPER keeps trading it, so the half-hour reopens once it recovers">
+                LIVE losing half-hours: {draft.slotFilter ? 'paused' : 'traded'}
               </Chip>
               <Chip on={draft.pauseLosingStrategies} onClick={() => setDraft({ ...draft, pauseLosingStrategies: !draft.pauseLosingStrategies })}
                 title="A strategy whose own last 20+ recorded trades in this mode have negative expectancy after costs stops leading new entries">
@@ -1096,6 +1118,44 @@ export default function AutoPilot({
                       </tr>
                     );
                   })}
+                </tbody>
+              </table>
+            </div>
+          )}
+      </Panel>
+      )}
+
+      {!isFno && (
+      <Panel
+        title="LIVE Time-of-Day Study"
+        subtitle="Closed cash intraday trades LIVE's other filters would have taken, grouped by the half-hour they entered. A half-hour with 20+ trades that lost (≤ −0.15R a trade, PF < 0.8) pauses LIVE there while PAPER keeps testing it."
+      >
+        {(live.slotStudy ?? []).length === 0
+          ? <Note>No closed trades yet.</Note>
+          : (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    <th style={th}>Entry time (IST)</th><th style={th}>Trades</th><th style={th}>Avg R</th><th style={th}>PF</th><th style={th}>LIVE</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(live.slotStudy ?? []).map((r) => (
+                    <tr key={r.slot} style={{ borderTop: '1px solid var(--border)' }}>
+                      <td style={{ padding: '6px 10px', fontWeight: 600 }}>{r.label}</td>
+                      <td style={{ padding: '6px 10px' }}>{r.trades}</td>
+                      <td style={{ padding: '6px 10px', color: r.expectancyR >= 0 ? 'var(--ok)' : 'var(--danger)' }}>
+                        {r.expectancyR >= 0 ? '+' : ''}{r.expectancyR.toFixed(2)}R
+                      </td>
+                      <td style={{ padding: '6px 10px' }}>{r.profitFactor !== null ? r.profitFactor.toFixed(2) : '—'}</td>
+                      <td style={{ padding: '6px 10px' }}>
+                        {r.weak ? <Pill color="var(--warn)">paused — losing half-hour</Pill>
+                          : r.trades < 20 ? <span style={{ color: 'var(--muted)' }}>collecting</span>
+                            : <span style={{ color: 'var(--ok)' }}>open</span>}
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
