@@ -15,6 +15,18 @@ export interface EngineUnitSnapshot {
   limits: { maxSpendPerTrade: number; maxDeployed: number; dailyLossLimitPct: number; riskCapital?: number };
   account?: { riskCapital: number; fromBroker: boolean; available: number | null; marginUtilisationPct: number; maxExposure: number; deployed: number };
   pnl: { realised: number; unrealised: number; total: number };
+  liveLedger?: {
+    openCount: number;
+    entriesToday: number;
+    deployed: number;
+    pnl: { realised: number; unrealised: number; total: number };
+  };
+  paperLedger?: {
+    openCount: number;
+    entriesToday: number;
+    deployed: number;
+    pnl: { realised: number; unrealised: number; total: number };
+  };
   shadowPaper?: {
     enabled: boolean;
     active: boolean;
@@ -67,8 +79,6 @@ export default function EngineHero({
   const isLive = snapshot?.mode === 'LIVE';
   const accent = isLive ? 'var(--danger)' : isFno ? 'var(--fno)' : 'var(--accent)';
   const label = isFno ? 'F&O Engine — Futures & Options (NSE_FO)' : 'Equity Engine — Intraday & Swing (NSE_EQ)';
-
-  const pnlTotal = snapshot?.pnl.total ?? 0;
 
   return (
     <section
@@ -164,52 +174,110 @@ export default function EngineHero({
         </div>
       </div>
 
-      {/* KPI Strip */}
-      {snapshot && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
-          <div style={{ background: 'var(--panel-subtle)', border: '1px solid var(--line)', borderRadius: 8, padding: '8px 11px' }}>
-            <div style={{ fontSize: 10, color: 'var(--muted)', fontWeight: 700, textTransform: 'uppercase' }}>
-              {isFno ? 'F&O' : 'Equity'} P&amp;L ({isLive ? 'LIVE' : 'PAPER'})
+      {/* KPI Strip — Clearly Separated LIVE (Real Money) vs PAPER (Simulated) */}
+      {snapshot && (() => {
+        const livePnl = snapshot.liveLedger?.pnl ?? (isLive ? snapshot.pnl : { realised: 0, unrealised: 0, total: 0 });
+        const liveOpen = snapshot.liveLedger?.openCount ?? 0;
+        const liveEntries = snapshot.liveLedger?.entriesToday ?? (isLive ? snapshot.entriesToday : 0);
+        const liveDeployed = snapshot.liveLedger?.deployed ?? (isLive ? (snapshot.account?.deployed ?? 0) : 0);
+        const paperPnl = snapshot.paperLedger?.pnl ?? snapshot.shadowPaper?.pnl ?? (!isLive ? snapshot.pnl : { realised: 0, unrealised: 0, total: 0 });
+        const paperOpen = snapshot.paperLedger?.openCount ?? snapshot.shadowPaper?.openCount ?? 0;
+        const paperEntries = snapshot.paperLedger?.entriesToday ?? snapshot.shadowPaper?.entriesToday ?? (!isLive ? snapshot.entriesToday : 0);
+        const paperDeployed = snapshot.paperLedger?.deployed ?? (!isLive ? (snapshot.account?.deployed ?? 0) : 0);
+        const badgeStyle = (live: boolean): React.CSSProperties => ({
+          fontSize: 9.5,
+          fontWeight: 800,
+          padding: '1px 6px',
+          borderRadius: 999,
+          letterSpacing: '0.04em',
+          background: live ? 'var(--danger)' : 'var(--accent)',
+          color: '#ffffff',
+        });
+        return (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: 8 }}>
+            {/* Dedicated LIVE (Real Money) Ledger Card */}
+            <div
+              style={{
+                background: isLive ? 'var(--danger-subtle)' : 'var(--panel-subtle)',
+                border: `1.5px solid ${isLive ? 'var(--danger)' : 'var(--line)'}`,
+                borderLeft: '4px solid var(--danger)',
+                borderRadius: 8,
+                padding: '8px 11px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={badgeStyle(true)}>LIVE · REAL ₹</span>
+                <span style={{ fontSize: 10, fontWeight: 700, color: isLive ? 'var(--danger-fg)' : 'var(--muted)' }}>
+                  {isLive ? 'ACTIVE' : 'STANDBY'} · {liveOpen} open
+                </span>
+              </div>
+              <div className="mono" style={{ fontSize: 15.5, fontWeight: 800, marginTop: 4, color: livePnl.total > 0 ? 'var(--ok)' : livePnl.total < 0 ? 'var(--danger)' : 'var(--fg)' }}>
+                {signedInr(livePnl.total)}
+              </div>
+              <div className="mono" style={{ fontSize: 10.5, color: 'var(--muted)' }}>
+                Real {signedInr(livePnl.realised)} · Open {signedInr(livePnl.unrealised)}
+              </div>
+              <div className="mono" style={{ fontSize: 10, color: 'var(--muted)', marginTop: 2 }}>
+                Deployed ₹{Math.round(liveDeployed).toLocaleString('en-IN')} · {liveEntries} entries · Avail ₹{Math.round(snapshot.account?.available ?? 0).toLocaleString('en-IN')}
+              </div>
             </div>
-            <div className="mono" style={{ fontSize: 15, fontWeight: 800, marginTop: 2, color: pnlTotal > 0 ? 'var(--ok)' : pnlTotal < 0 ? 'var(--danger)' : 'var(--fg)' }}>
-              {signedInr(pnlTotal)}
-            </div>
-            <div className="mono" style={{ fontSize: 10.5, color: 'var(--muted)' }}>
-              Real {signedInr(snapshot.pnl.realised)} · Open {signedInr(snapshot.pnl.unrealised)}
-            </div>
-          </div>
 
-          <div style={{ background: 'var(--panel-subtle)', border: '1px solid var(--line)', borderRadius: 8, padding: '8px 11px' }}>
-            <div style={{ fontSize: 10, color: 'var(--muted)', fontWeight: 700, textTransform: 'uppercase' }}>Capital &amp; Deployed</div>
-            <div className="mono" style={{ fontSize: 14, fontWeight: 800, marginTop: 2 }}>
-              ₹{Math.round(snapshot.account?.deployed ?? 0).toLocaleString('en-IN')} / ₹{Math.round(snapshot.account?.riskCapital ?? snapshot.limits.maxDeployed).toLocaleString('en-IN')}
+            {/* Dedicated PAPER (Simulated) Ledger Card */}
+            <div
+              style={{
+                background: !isLive ? 'var(--accent-subtle)' : 'var(--panel-subtle)',
+                border: `1.5px solid ${!isLive ? 'var(--accent)' : 'var(--line)'}`,
+                borderLeft: '4px solid var(--accent)',
+                borderRadius: 8,
+                padding: '8px 11px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={badgeStyle(false)}>PAPER · SIMULATED</span>
+                <span style={{ fontSize: 10, fontWeight: 700, color: !isLive ? 'var(--accent-fg)' : 'var(--muted)' }}>
+                  {!isLive ? 'ACTIVE' : snapshot.shadowPaper?.active ? 'SHADOW' : 'IDLE'} · {paperOpen} open
+                </span>
+              </div>
+              <div className="mono" style={{ fontSize: 15.5, fontWeight: 800, marginTop: 4, color: paperPnl.total > 0 ? 'var(--ok)' : paperPnl.total < 0 ? 'var(--danger)' : 'var(--fg)' }}>
+                {signedInr(paperPnl.total)}
+              </div>
+              <div className="mono" style={{ fontSize: 10.5, color: 'var(--muted)' }}>
+                Real {signedInr(paperPnl.realised)} · Open {signedInr(paperPnl.unrealised)}
+              </div>
+              <div className="mono" style={{ fontSize: 10, color: 'var(--muted)', marginTop: 2 }}>
+                Virtual ₹{Math.round(paperDeployed).toLocaleString('en-IN')} · {paperEntries} entries · Learning pool
+              </div>
             </div>
-            <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>
-              {snapshot.account?.fromBroker ? `Upstox margin ${snapshot.account.marginUtilisationPct}%` : `Sizing ${snapshot.sizing.mode}`}
-            </div>
-          </div>
 
-          <div style={{ background: 'var(--panel-subtle)', border: '1px solid var(--line)', borderRadius: 8, padding: '8px 11px' }}>
-            <div style={{ fontSize: 10, color: 'var(--muted)', fontWeight: 700, textTransform: 'uppercase' }}>Entries &amp; Orders</div>
-            <div className="mono" style={{ fontSize: 14, fontWeight: 800, marginTop: 2 }}>
-              {snapshot.entriesToday} entries · {snapshot.ordersToday} orders
+            {/* Active Session Entries & Orders */}
+            <div style={{ background: 'var(--panel-subtle)', border: '1px solid var(--line)', borderRadius: 8, padding: '8px 11px' }}>
+              <div style={{ fontSize: 10, color: 'var(--muted)', fontWeight: 700, textTransform: 'uppercase' }}>
+                {isLive ? 'LIVE' : 'PAPER'} Activity Today
+              </div>
+              <div className="mono" style={{ fontSize: 14, fontWeight: 800, marginTop: 4 }}>
+                {snapshot.entriesToday} entries · {snapshot.ordersToday} orders
+              </div>
+              <div style={{ fontSize: 10.5, color: 'var(--muted)', marginTop: 2 }}>
+                AM {snapshot.entriesBySession?.MORNING ?? 0} · PM {snapshot.entriesBySession?.AFTERNOON ?? 0} · {snapshot.signalsCount} signals
+              </div>
+              <div style={{ fontSize: 10, color: 'var(--muted)', marginTop: 2 }}>
+                {snapshot.account?.fromBroker ? `Upstox margin ${snapshot.account.marginUtilisationPct}%` : `Sizing ${snapshot.sizing.mode}`}
+              </div>
             </div>
-            <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>
-              AM {snapshot.entriesBySession?.MORNING ?? 0} · PM {snapshot.entriesBySession?.AFTERNOON ?? 0} · {snapshot.signalsCount} signals
-            </div>
-          </div>
 
-          <div style={{ background: 'var(--panel-subtle)', border: '1px solid var(--line)', borderRadius: 8, padding: '8px 11px' }}>
-            <div style={{ fontSize: 10, color: 'var(--muted)', fontWeight: 700, textTransform: 'uppercase' }}>Breakers &amp; AI Gate</div>
-            <div style={{ fontSize: 13.5, fontWeight: 800, marginTop: 2, color: snapshot.breakers.allowEntries ? 'var(--ok)' : 'var(--warn)' }}>
-              {snapshot.breakers.allowEntries ? '✓ Entries Clear' : `${snapshot.breakers.trips.length} Trip(s)`}
-            </div>
-            <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>
-              3 Local Models{aiRemoteModels.length ? ` + ${aiRemoteModels.join(', ')}` : ''}
+            {/* Breakers & AI Gate */}
+            <div style={{ background: 'var(--panel-subtle)', border: '1px solid var(--line)', borderRadius: 8, padding: '8px 11px' }}>
+              <div style={{ fontSize: 10, color: 'var(--muted)', fontWeight: 700, textTransform: 'uppercase' }}>Breakers &amp; AI Gate</div>
+              <div style={{ fontSize: 13.5, fontWeight: 800, marginTop: 4, color: snapshot.breakers.allowEntries ? 'var(--ok)' : 'var(--warn)' }}>
+                {snapshot.breakers.allowEntries ? '✓ Entries Clear' : `${snapshot.breakers.trips.length} Trip(s)`}
+              </div>
+              <div style={{ fontSize: 10.5, color: 'var(--muted)', marginTop: 2 }}>
+                3 Local Models{aiRemoteModels.length ? ` + ${aiRemoteModels.join(', ')}` : ''}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Engine-scoped Breaker Trip Bar */}
       {snapshot && snapshot.breakers.trips.length > 0 && (

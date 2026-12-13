@@ -421,7 +421,9 @@ export default function AutoPilot({
   const [saving, setSaving] = useState(false);
   const [addSymbol, setAddSymbol] = useState('');
   const [showAll, setShowAll] = useState(false);
-  const [showShadowLog, setShowShadowLog] = useState(false);
+  const [logFilter, setLogFilter] = useState<'LIVE' | 'PAPER' | 'ALL'>('PAPER');
+  const [analysisFilter, setAnalysisFilter] = useState<'LIVE' | 'PAPER' | 'ALL'>('PAPER');
+  const lastModeRef = useRef<string | null>(null);
   const [rulesTab, setRulesTab] = useState<RulesTab>('LIVE');
   const [rankingTab, setRankingTab] = useState<RankingTab>(isFno ? 'FNO' : 'INTRADAY');
   const narrow = useNarrow();
@@ -430,6 +432,7 @@ export default function AutoPilot({
   useEffect(() => {
     setRankingTab(isFno ? 'FNO' : 'INTRADAY');
     serverDraft.current = null;
+    lastModeRef.current = null;
     setDraft(null);
   }, [isFno]);
 
@@ -438,6 +441,12 @@ export default function AutoPilot({
     if (!r.ok) { setLiveError(r.error); return; }
     setLiveError(null);
     setLive(r.data);
+    if (lastModeRef.current !== r.data.mode) {
+      lastModeRef.current = r.data.mode;
+      const def = r.data.mode === 'LIVE' ? 'LIVE' : 'PAPER';
+      setLogFilter(def);
+      setAnalysisFilter(def);
+    }
     const fresh = draftOf(r.data.auto);
     // Follow the engine until the user starts editing; never clobber an unsaved edit.
     setDraft((d) => (d === null || (serverDraft.current && sameDraft(d, serverDraft.current)) ? fresh : d));
@@ -1004,38 +1013,69 @@ export default function AutoPilot({
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
         {(() => {
-          const isLiveView = live.mode === 'LIVE';
-          const shadowCount = live.autoLog.filter((l) => l.broker === 'PAPER' || l.detail.includes('[SHADOW PAPER]')).length;
-          const visibleLog = isLiveView && !showShadowLog
-            ? live.autoLog.filter((l) => l.broker === 'UPSTOX' || (!l.broker && !l.detail.includes('[SHADOW PAPER]')))
-            : live.autoLog;
+          const isLiveLog = (l: LiveAnalysisResponse['autoLog'][number]) =>
+            l.broker === 'UPSTOX' || (!l.broker && !l.detail.includes('[SHADOW PAPER]') && live.mode === 'LIVE');
+          const liveLogs = live.autoLog.filter(isLiveLog);
+          const paperLogs = live.autoLog.filter((l) => !isLiveLog(l));
+          const visibleLog = logFilter === 'LIVE' ? liveLogs : logFilter === 'PAPER' ? paperLogs : live.autoLog;
+          const filterBtn = (active: boolean, kind: 'LIVE' | 'PAPER' | 'ALL'): React.CSSProperties => ({
+            fontSize: 10.5,
+            fontWeight: 700,
+            padding: '2px 8px',
+            borderRadius: 999,
+            cursor: 'pointer',
+            border: `1px solid ${active ? (kind === 'LIVE' ? 'var(--danger)' : kind === 'PAPER' ? 'var(--accent)' : 'var(--fg)') : 'var(--line)'}`,
+            background: !active ? 'transparent' : kind === 'LIVE' ? 'var(--danger)' : kind === 'PAPER' ? 'var(--accent)' : 'var(--panel-subtle)',
+            color: active && kind !== 'ALL' ? '#ffffff' : active ? 'var(--fg)' : 'var(--muted)',
+          });
           return (
             <Panel
               title={`${engineLabel} Decision Log`}
-              subtitle={isLiveView && !showShadowLog
-                ? `Showing LIVE (Upstox) decisions only — Shadow PAPER activity is hidden to avoid confusion.`
-                : `What ${engineLabel} autonomous mode did with each setup it acted on (latest first).`}
-              right={isLiveView && shadowCount > 0 ? (
-                <Chip on={showShadowLog} onClick={() => setShowShadowLog((v) => !v)}>
-                  {showShadowLog ? 'LIVE only' : `Show Shadow PAPER (${shadowCount})`}
-                </Chip>
-              ) : undefined}
+              subtitle={`Filter ${engineLabel} autonomous decisions cleanly by LIVE (Real ₹) vs PAPER (Simulated) — latest first.`}
+              right={
+                <div style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
+                  <button type="button" onClick={() => setLogFilter('LIVE')} style={filterBtn(logFilter === 'LIVE', 'LIVE')}>
+                    LIVE ({liveLogs.length})
+                  </button>
+                  <button type="button" onClick={() => setLogFilter('PAPER')} style={filterBtn(logFilter === 'PAPER', 'PAPER')}>
+                    PAPER ({paperLogs.length})
+                  </button>
+                  <button type="button" onClick={() => setLogFilter('ALL')} style={filterBtn(logFilter === 'ALL', 'ALL')}>
+                    All ({live.autoLog.length})
+                  </button>
+                </div>
+              }
             >
-              {visibleLog.length === 0 ? <Note>No {isLiveView && !showShadowLog ? 'LIVE ' : ''}autonomous decisions yet this session.</Note> : (
+              {visibleLog.length === 0 ? <Note>No {logFilter === 'ALL' ? '' : `${logFilter} `}autonomous decisions yet this session.</Note> : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 360, overflowY: 'auto' }}>
-                  {visibleLog.map((l, idx) => (
-                    <div key={`${l.at}-${l.symbol}-${l.style}-${idx}`} style={{ borderLeft: `3px solid ${OUTCOME_COLOR[l.outcome]}`, paddingLeft: 10 }}>
-                      <div style={{ fontSize: 12, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'baseline' }}>
-                        <strong>{l.symbol}</strong>
-                        <span style={{ color: sideColor(l.side), fontWeight: 700 }}>{l.side}</span>
-                        {l.broker && <Pill color={l.broker === 'UPSTOX' ? 'var(--ok)' : 'var(--muted)'}>{l.broker === 'UPSTOX' ? 'LIVE' : 'PAPER'}</Pill>}
-                        <span style={{ color: 'var(--muted)' }}>{l.style} · {ROUTE_LABEL[l.route] ?? l.route} · Q{l.quality} · {l.strategyId}</span>
-                        <span style={{ marginLeft: 'auto', color: 'var(--muted)', fontSize: 10.5 }}>{new Date(l.at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
+                  {visibleLog.map((l, idx) => {
+                    const liveEntry = isLiveLog(l);
+                    return (
+                      <div key={`${l.at}-${l.symbol}-${l.style}-${idx}`} style={{ borderLeft: `3px solid ${liveEntry ? 'var(--danger)' : 'var(--accent)'}`, paddingLeft: 10 }}>
+                        <div style={{ fontSize: 12, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <span
+                            style={{
+                              fontSize: 9.5,
+                              fontWeight: 800,
+                              padding: '1px 5px',
+                              borderRadius: 4,
+                              background: liveEntry ? 'var(--danger)' : 'var(--accent-subtle)',
+                              color: liveEntry ? '#ffffff' : 'var(--accent-fg)',
+                              border: liveEntry ? '1px solid var(--danger)' : '1px solid var(--accent)',
+                            }}
+                          >
+                            {liveEntry ? 'LIVE' : 'PAPER'}
+                          </span>
+                          <strong>{l.symbol}</strong>
+                          <span style={{ color: sideColor(l.side), fontWeight: 700 }}>{l.side}</span>
+                          <span style={{ color: 'var(--muted)' }}>{l.style} · {ROUTE_LABEL[l.route] ?? l.route} · Q{l.quality} · {l.strategyId}</span>
+                          <span style={{ marginLeft: 'auto', color: 'var(--muted)', fontSize: 10.5 }}>{new Date(l.at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
+                        </div>
+                        <div style={{ fontSize: 11.5, color: OUTCOME_COLOR[l.outcome], fontWeight: 600 }}>{l.outcome.replace('_', ' ')}</div>
+                        <div style={{ fontSize: 11, color: 'var(--muted)' }}>{l.detail}</div>
                       </div>
-                      <div style={{ fontSize: 11.5, color: OUTCOME_COLOR[l.outcome], fontWeight: 600 }}>{l.outcome.replace('_', ' ')}</div>
-                      <div style={{ fontSize: 11, color: 'var(--muted)' }}>{l.detail}</div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </Panel>
@@ -1085,12 +1125,12 @@ export default function AutoPilot({
             )}
           </Panel>
         ) : (
-          <AiReviewPanel engineLabel="F&O" entries={live.aiReviewLog ?? []} remoteModels={remoteModels} />
+          <AiReviewPanel engineLabel="F&O" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} />
         )}
       </div>
 
       {!isFno && (
-        <AiReviewPanel engineLabel="Equity" entries={live.aiReviewLog ?? []} remoteModels={remoteModels} />
+        <AiReviewPanel engineLabel="Equity" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} />
       )}
 
       <Panel
@@ -1197,50 +1237,97 @@ export default function AutoPilot({
       </Panel>
       )}
 
-      <Panel
-        title={`${engineLabel} Closed-Trade Deep Analysis`}
-        subtitle="Automatic post-close inspection of execution slippage, charges as % of 1R risk, MFE capture, and target distance."
-      >
-        {(live.recentTradeAnalyses ?? []).length === 0
-          ? <Note>No closed {engineLabel} trades analysed yet.</Note>
-          : (
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-                <thead>
-                  <tr>
-                    <th style={th}>Symbol</th><th style={th}>Strategy</th><th style={th}>Mode</th><th style={th}>Verdict</th>
-                    <th style={th}>Net P&L (R)</th><th style={th}>MFE / Tgt%</th><th style={th}>Fees %1R</th><th style={th}>Exit</th><th style={th}>Deep Finding</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(live.recentTradeAnalyses ?? []).map((t) => {
-                    const a = t.analysis;
-                    const color = a?.verdict === 'WIN' ? 'var(--ok)' : a?.verdict === 'SCRATCH' ? 'var(--warn)' : 'var(--danger)';
-                    return (
-                      <tr key={t.positionId} style={{ borderTop: '1px solid var(--border)' }}>
-                        <td style={{ padding: '6px 10px', fontWeight: 600 }}>{t.symbol} <span style={{ fontSize: 10, color: sideColor(t.side) }}>{t.side}</span></td>
-                        <td style={{ padding: '6px 10px' }}>{t.strategyId ?? '—'}</td>
-                        <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{t.mode}</td>
-                        <td style={{ padding: '6px 10px' }}><Pill color={color}>{a?.verdict ?? '—'}</Pill></td>
-                        <td style={{ padding: '6px 10px', color: t.netPnl >= 0 ? 'var(--ok)' : 'var(--danger)' }}>
-                          {t.netPnl >= 0 ? '+' : ''}₹{t.netPnl.toFixed(0)} ({t.rMultiple != null ? `${t.rMultiple >= 0 ? '+' : ''}${t.rMultiple.toFixed(2)}R` : '—'})
-                        </td>
-                        <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>
-                          {t.mfeR != null ? `${t.mfeR.toFixed(2)}R` : '—'}{a?.targetReachedPct != null ? ` (${a.targetReachedPct}%)` : ''}
-                        </td>
-                        <td style={{ padding: '6px 10px', color: (a?.costDragPct ?? 0) >= 25 ? 'var(--warn)' : 'var(--muted)' }}>
-                          {a ? `${a.costDragPct.toFixed(0)}%` : '—'}
-                        </td>
-                        <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{t.exitReason ?? '—'}</td>
-                        <td style={{ padding: '6px 10px', fontSize: 11, color: 'var(--muted)', maxWidth: 320 }}>{a?.diagnosis ?? '—'}</td>
+      {(() => {
+        const allAnalyses = live.recentTradeAnalyses ?? [];
+        const liveAnalyses = allAnalyses.filter((t) => t.mode === 'LIVE');
+        const paperAnalyses = allAnalyses.filter((t) => t.mode !== 'LIVE');
+        const shownAnalyses = analysisFilter === 'LIVE' ? liveAnalyses : analysisFilter === 'PAPER' ? paperAnalyses : allAnalyses;
+        const filterBtn = (active: boolean, kind: 'LIVE' | 'PAPER' | 'ALL'): React.CSSProperties => ({
+          fontSize: 10.5,
+          fontWeight: 700,
+          padding: '2px 8px',
+          borderRadius: 999,
+          cursor: 'pointer',
+          border: `1px solid ${active ? (kind === 'LIVE' ? 'var(--danger)' : kind === 'PAPER' ? 'var(--accent)' : 'var(--fg)') : 'var(--line)'}`,
+          background: !active ? 'transparent' : kind === 'LIVE' ? 'var(--danger)' : kind === 'PAPER' ? 'var(--accent)' : 'var(--panel-subtle)',
+          color: active && kind !== 'ALL' ? '#ffffff' : active ? 'var(--fg)' : 'var(--muted)',
+        });
+        return (
+          <Panel
+            title={`${engineLabel} Closed-Trade Deep Analysis`}
+            subtitle="Automatic post-close inspection of execution slippage, charges as % of 1R risk, MFE capture, and target distance — separated by LIVE vs PAPER."
+            right={
+              <div style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
+                <button type="button" onClick={() => setAnalysisFilter('LIVE')} style={filterBtn(analysisFilter === 'LIVE', 'LIVE')}>
+                  LIVE ({liveAnalyses.length})
+                </button>
+                <button type="button" onClick={() => setAnalysisFilter('PAPER')} style={filterBtn(analysisFilter === 'PAPER', 'PAPER')}>
+                  PAPER ({paperAnalyses.length})
+                </button>
+                <button type="button" onClick={() => setAnalysisFilter('ALL')} style={filterBtn(analysisFilter === 'ALL', 'ALL')}>
+                  All ({allAnalyses.length})
+                </button>
+              </div>
+            }
+          >
+            {shownAnalyses.length === 0
+              ? <Note>No closed {analysisFilter === 'ALL' ? '' : `${analysisFilter} `}{engineLabel} trades analysed yet.</Note>
+              : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                    <thead>
+                      <tr>
+                        <th style={th}>Symbol</th><th style={th}>Strategy</th><th style={th}>Ledger</th><th style={th}>Verdict</th>
+                        <th style={th}>Net P&L (R)</th><th style={th}>MFE / Tgt%</th><th style={th}>Fees %1R</th><th style={th}>Exit</th><th style={th}>Deep Finding</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-      </Panel>
+                    </thead>
+                    <tbody>
+                      {shownAnalyses.map((t) => {
+                        const a = t.analysis;
+                        const color = a?.verdict === 'WIN' ? 'var(--ok)' : a?.verdict === 'SCRATCH' ? 'var(--warn)' : 'var(--danger)';
+                        const isLiveTrade = t.mode === 'LIVE';
+                        return (
+                          <tr key={t.positionId} style={{ borderTop: '1px solid var(--border)', borderLeft: `3px solid ${isLiveTrade ? 'var(--danger)' : 'var(--accent)'}` }}>
+                            <td style={{ padding: '6px 10px', fontWeight: 600 }}>{t.symbol} <span style={{ fontSize: 10, color: sideColor(t.side) }}>{t.side}</span></td>
+                            <td style={{ padding: '6px 10px' }}>{t.strategyId ?? '—'}</td>
+                            <td style={{ padding: '6px 10px' }}>
+                              <span
+                                style={{
+                                  display: 'inline-block',
+                                  fontSize: 9.5,
+                                  fontWeight: 800,
+                                  padding: '1px 6px',
+                                  borderRadius: 4,
+                                  background: isLiveTrade ? 'var(--danger)' : 'var(--accent-subtle)',
+                                  color: isLiveTrade ? '#ffffff' : 'var(--accent-fg)',
+                                  border: isLiveTrade ? '1px solid var(--danger)' : '1px solid var(--accent)',
+                                }}
+                              >
+                                {isLiveTrade ? 'LIVE' : 'PAPER'}
+                              </span>
+                            </td>
+                            <td style={{ padding: '6px 10px' }}><Pill color={color}>{a?.verdict ?? '—'}</Pill></td>
+                            <td style={{ padding: '6px 10px', color: t.netPnl >= 0 ? 'var(--ok)' : 'var(--danger)' }}>
+                              {t.netPnl >= 0 ? '+' : ''}₹{t.netPnl.toFixed(0)} ({t.rMultiple != null ? `${t.rMultiple >= 0 ? '+' : ''}${t.rMultiple.toFixed(2)}R` : '—'})
+                            </td>
+                            <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>
+                              {t.mfeR != null ? `${t.mfeR.toFixed(2)}R` : '—'}{a?.targetReachedPct != null ? ` (${a.targetReachedPct}%)` : ''}
+                            </td>
+                            <td style={{ padding: '6px 10px', color: (a?.costDragPct ?? 0) >= 25 ? 'var(--warn)' : 'var(--muted)' }}>
+                              {a ? `${a.costDragPct.toFixed(0)}%` : '—'}
+                            </td>
+                            <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{t.exitReason ?? '—'}</td>
+                            <td style={{ padding: '6px 10px', fontSize: 11, color: 'var(--muted)', maxWidth: 320 }}>{a?.diagnosis ?? '—'}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+          </Panel>
+        );
+      })()}
 
       {!hideStrategyLab && (
         <StrategyLab

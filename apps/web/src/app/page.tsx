@@ -438,14 +438,27 @@ export default function Dashboard() {
   const currentUnit = activeEngine === 'fno' ? fnoEngine : equityEngine;
   const remoteModels = state?.ai?.remoteModels ?? [];
 
-  const equityOpenCount = useMemo(() => {
-    const ps = (equityEngine?.positions ?? []).filter((p) => OPEN_STATES.has(p.state));
-    return equityEngine?.mode === 'LIVE' ? ps.filter((p) => p.broker === 'UPSTOX').length : ps.length;
-  }, [equityEngine]);
-  const fnoOpenCount = useMemo(() => {
-    const ps = (fnoEngine?.positions ?? []).filter((p) => OPEN_STATES.has(p.state));
-    return fnoEngine?.mode === 'LIVE' ? ps.filter((p) => p.broker === 'UPSTOX').length : ps.length;
-  }, [fnoEngine]);
+  const equityLiveOpen = useMemo(() => (equityEngine?.positions ?? []).filter((p) => OPEN_STATES.has(p.state) && p.broker === 'UPSTOX').length, [equityEngine]);
+  const equityPaperOpen = useMemo(() => (equityEngine?.positions ?? []).filter((p) => OPEN_STATES.has(p.state) && p.broker !== 'UPSTOX').length, [equityEngine]);
+  const equityOpenCount = equityEngine?.mode === 'LIVE' ? equityLiveOpen : equityPaperOpen;
+  const equityOpenBadge = equityLiveOpen > 0 && equityPaperOpen > 0
+    ? `${equityLiveOpen}L · ${equityPaperOpen}P`
+    : equityLiveOpen > 0
+      ? `${equityLiveOpen} LIVE`
+      : equityPaperOpen > 0
+        ? `${equityPaperOpen} PAPER`
+        : null;
+
+  const fnoLiveOpen = useMemo(() => (fnoEngine?.positions ?? []).filter((p) => OPEN_STATES.has(p.state) && p.broker === 'UPSTOX').length, [fnoEngine]);
+  const fnoPaperOpen = useMemo(() => (fnoEngine?.positions ?? []).filter((p) => OPEN_STATES.has(p.state) && p.broker !== 'UPSTOX').length, [fnoEngine]);
+  const fnoOpenCount = fnoEngine?.mode === 'LIVE' ? fnoLiveOpen : fnoPaperOpen;
+  const fnoOpenBadge = fnoLiveOpen > 0 && fnoPaperOpen > 0
+    ? `${fnoLiveOpen}L · ${fnoPaperOpen}P`
+    : fnoLiveOpen > 0
+      ? `${fnoLiveOpen} LIVE`
+      : fnoPaperOpen > 0
+        ? `${fnoPaperOpen} PAPER`
+        : null;
 
   const handleManualRefresh = async () => {
     setManualRefreshing(true);
@@ -663,7 +676,11 @@ export default function Dashboard() {
                 mode: equityEngine.mode,
                 autoTrading: equityEngine.autoTrading,
                 openCount: equityOpenCount,
-                pnlTotal: equityEngine.pnl.total,
+                liveOpenCount: equityLiveOpen,
+                paperOpenCount: equityPaperOpen,
+                pnlTotal: equityEngine.mode === 'LIVE'
+                  ? (equityEngine.liveLedger?.pnl.total ?? equityEngine.pnl.total)
+                  : (equityEngine.paperLedger?.pnl.total ?? equityEngine.pnl.total),
                 hasTrip: equityEngine.breakers.trips.length > 0,
               }
             : null
@@ -674,7 +691,11 @@ export default function Dashboard() {
                 mode: fnoEngine.mode,
                 autoTrading: fnoEngine.autoTrading,
                 openCount: fnoOpenCount,
-                pnlTotal: fnoEngine.pnl.total,
+                liveOpenCount: fnoLiveOpen,
+                paperOpenCount: fnoPaperOpen,
+                pnlTotal: fnoEngine.mode === 'LIVE'
+                  ? (fnoEngine.liveLedger?.pnl.total ?? fnoEngine.pnl.total)
+                  : (fnoEngine.paperLedger?.pnl.total ?? fnoEngine.pnl.total),
                 hasTrip: fnoEngine.breakers.trips.length > 0,
               }
             : null
@@ -779,7 +800,7 @@ export default function Dashboard() {
                 ['breakouts', 'Watchlist & Breakouts', rankedStocks.length ? String(rankedStocks.length) : null],
                 ['scanner', 'Market Scanner', '500+ NSE'],
                 ['analysis', 'Stock Analysis', focusSymbol],
-                ['positions', 'Positions & Blotter', equityOpenCount ? `${equityOpenCount} open` : null],
+                ['positions', 'Positions & Blotter', equityOpenBadge],
                 ['lab', 'Strategy Lab', null],
               ] as const).map(([id, label, badge]) => (
                 <button
@@ -949,6 +970,8 @@ export default function Dashboard() {
                   positions={equityEngine?.positions ?? []}
                   realisedToday={equityEngine?.pnl.realised ?? 0}
                   unrealised={equityEngine?.pnl.unrealised ?? 0}
+                  liveLedger={equityEngine?.liveLedger}
+                  paperLedger={equityEngine?.paperLedger}
                   now={now}
                   onExit={(id) => void handleExitPosition('equity', id)}
                   onResolve={(p) => setResolving(p)}
@@ -974,7 +997,7 @@ export default function Dashboard() {
               {([
                 ['settings', 'AutoPilot & Full Settings', fnoEngine?.autoTrading ? 'ON' : null],
                 ['chain', 'Option Chain & Plans', fnoInstrument],
-                ['positions', 'Positions & Blotter', fnoOpenCount ? `${fnoOpenCount} open` : null],
+                ['positions', 'Positions & Blotter', fnoOpenBadge],
                 ['lab', 'Strategy Lab', null],
               ] as const).map(([id, label, badge]) => (
                 <button
@@ -1032,6 +1055,8 @@ export default function Dashboard() {
                   positions={fnoEngine?.positions ?? []}
                   realisedToday={fnoEngine?.pnl.realised ?? 0}
                   unrealised={fnoEngine?.pnl.unrealised ?? 0}
+                  liveLedger={fnoEngine?.liveLedger}
+                  paperLedger={fnoEngine?.paperLedger}
                   now={now}
                   onExit={(id) => void handleExitPosition('fno', id)}
                   onResolve={(p) => setResolving(p)}

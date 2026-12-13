@@ -10,6 +10,8 @@ export interface TopBarEngineSummary {
   mode: 'PAPER' | 'LIVE' | string;
   autoTrading: boolean;
   openCount: number;
+  liveOpenCount?: number;
+  paperOpenCount?: number;
   pnlTotal: number;
   hasTrip: boolean;
 }
@@ -127,9 +129,9 @@ export default function TopBar({
                 fontWeight: 800,
                 padding: '2px 6px',
                 borderRadius: 5,
-                background: isLive ? 'var(--danger)' : 'var(--ok-subtle)',
-                color: isLive ? '#ffffff' : 'var(--ok-fg)',
-                border: isLive ? 'none' : '1px solid var(--ok)',
+                background: isLive ? 'var(--danger)' : 'var(--accent-subtle)',
+                color: isLive ? '#ffffff' : 'var(--accent-fg)',
+                border: isLive ? 'none' : '1px solid var(--accent)',
               }}
             >
               {isLive ? 'LIVE' : 'PAPER'}
@@ -142,10 +144,44 @@ export default function TopBar({
                 fontFamily: 'ui-monospace, monospace',
                 color: sum.pnlTotal > 0 ? 'var(--ok)' : sum.pnlTotal < 0 ? 'var(--danger)' : 'var(--muted)',
               }}
+              title={`${isLive ? 'LIVE (Real ₹)' : 'PAPER (Simulated)'} total P&L today`}
             >
               {fmtPnl(sum.pnlTotal)}
             </span>
-            {sum.openCount > 0 && (
+            {(sum.liveOpenCount ?? 0) > 0 && (
+              <span
+                className="tabular-nums"
+                title={`${sum.liveOpenCount} open LIVE (Real ₹) position(s)`}
+                style={{
+                  fontSize: 10,
+                  fontWeight: 800,
+                  padding: '1px 5px',
+                  borderRadius: 999,
+                  background: 'var(--danger)',
+                  color: '#ffffff',
+                }}
+              >
+                {sum.liveOpenCount}L
+              </span>
+            )}
+            {(sum.paperOpenCount ?? 0) > 0 && (
+              <span
+                className="tabular-nums"
+                title={`${sum.paperOpenCount} open PAPER (Simulated) position(s)`}
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  padding: '1px 5px',
+                  borderRadius: 999,
+                  background: 'var(--accent-subtle)',
+                  color: 'var(--accent-fg)',
+                  border: '1px solid var(--accent)',
+                }}
+              >
+                {sum.paperOpenCount}P
+              </span>
+            )}
+            {sum.liveOpenCount === undefined && sum.paperOpenCount === undefined && sum.openCount > 0 && (
               <span
                 className="tabular-nums"
                 style={{

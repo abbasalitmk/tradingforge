@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Panel, Pill, Note, sideColor, type Side } from './ui.tsx';
 
 export interface AiReviewLogEntry {
@@ -17,6 +17,8 @@ export interface AiReviewLogEntry {
   rationale: string;
   latencyMs: number;
 }
+
+type ModeFilter = 'LIVE' | 'PAPER' | 'ALL';
 
 const VERDICT_COLOR: Record<AiReviewLogEntry['verdict'], string> = {
   CONFIRM: 'var(--ok)',
@@ -41,31 +43,95 @@ const td: React.CSSProperties = {
   verticalAlign: 'top',
 };
 
+const ModeBadge = ({ mode }: { mode: 'PAPER' | 'LIVE' }) => (
+  <span
+    style={{
+      display: 'inline-block',
+      fontSize: 10,
+      fontWeight: 800,
+      padding: '2px 6px',
+      borderRadius: 5,
+      letterSpacing: '0.03em',
+      background: mode === 'LIVE' ? 'var(--danger)' : 'var(--accent-subtle)',
+      color: mode === 'LIVE' ? '#ffffff' : 'var(--accent-fg)',
+      border: mode === 'LIVE' ? '1px solid var(--danger)' : '1px solid var(--accent)',
+    }}
+  >
+    {mode}
+  </span>
+);
+
+const tabStyle = (active: boolean, tone: 'live' | 'paper' | 'all'): React.CSSProperties => {
+  const color = tone === 'live' ? 'var(--danger)' : tone === 'paper' ? 'var(--accent)' : 'var(--fg)';
+  const bg = !active
+    ? 'transparent'
+    : tone === 'live'
+      ? 'var(--danger)'
+      : tone === 'paper'
+        ? 'var(--accent)'
+        : 'var(--panel-subtle)';
+  return {
+    fontSize: 11,
+    fontWeight: 700,
+    padding: '3px 9px',
+    borderRadius: 999,
+    cursor: 'pointer',
+    border: `1px solid ${active ? color : 'var(--line)'}`,
+    background: bg,
+    color: active && tone !== 'all' ? '#ffffff' : active ? 'var(--fg)' : 'var(--muted)',
+  };
+};
+
 export default function AiReviewPanel({
   engineLabel,
+  engineMode,
   entries,
   remoteModels = [],
 }: {
   engineLabel: string;
+  engineMode?: string;
   entries: AiReviewLogEntry[];
   remoteModels?: string[];
 }) {
-  const confirmed = entries.filter((e) => e.verdict === 'CONFIRM').length;
-  const blocked = entries.filter((e) => e.verdict === 'REJECT' && e.enforced).length;
+  const [filter, setFilter] = useState<ModeFilter>(engineMode === 'LIVE' ? 'LIVE' : 'PAPER');
+
+  useEffect(() => {
+    if (engineMode === 'LIVE') setFilter('LIVE');
+    else if (engineMode) setFilter('PAPER');
+  }, [engineMode]);
+
+  const liveCount = entries.filter((e) => e.mode === 'LIVE').length;
+  const paperCount = entries.filter((e) => e.mode === 'PAPER').length;
+  const shown = filter === 'ALL' ? entries : entries.filter((e) => e.mode === filter);
+  const confirmed = shown.filter((e) => e.verdict === 'CONFIRM').length;
+  const blocked = shown.filter((e) => e.verdict === 'REJECT' && e.enforced).length;
 
   return (
     <Panel
       title={`${engineLabel} AI Consensus Reviews`}
-      subtitle={`3 local quantitative models${remoteModels.length ? ` + ${remoteModels.join(', ')}` : ''}. LIVE enforces REJECT/CAUTION; PAPER defaults to zero-cost local recording unless configured otherwise.`}
+      subtitle={`3 local quantitative models${remoteModels.length ? ` + ${remoteModels.join(', ')}` : ''}. LIVE enforces REJECT/CAUTION; PAPER records zero-cost local reviews for study.`}
       right={
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+            <button type="button" onClick={() => setFilter('LIVE')} style={tabStyle(filter === 'LIVE', 'live')}>
+              LIVE ({liveCount})
+            </button>
+            <button type="button" onClick={() => setFilter('PAPER')} style={tabStyle(filter === 'PAPER', 'paper')}>
+              PAPER ({paperCount})
+            </button>
+            <button type="button" onClick={() => setFilter('ALL')} style={tabStyle(filter === 'ALL', 'all')}>
+              All ({entries.length})
+            </button>
+          </div>
           <Pill color="var(--ok)">{confirmed} confirm</Pill>
           {blocked > 0 && <Pill color="var(--danger)">{blocked} blocked</Pill>}
         </div>
       }
     >
-      {entries.length === 0 ? (
-        <Note>No AI trade reviews recorded for {engineLabel} in this session yet.</Note>
+      {shown.length === 0 ? (
+        <Note>
+          No {filter === 'ALL' ? '' : `${filter} `}AI trade reviews recorded for {engineLabel} in this session yet.
+        </Note>
       ) : (
         <div style={{ overflowX: 'auto', maxHeight: 340 }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 760 }}>
@@ -73,7 +139,7 @@ export default function AiReviewPanel({
               <tr style={{ borderBottom: '1px solid var(--line)' }}>
                 <th style={th}>Time</th>
                 <th style={th}>Symbol</th>
-                <th style={th}>Mode</th>
+                <th style={th}>Ledger</th>
                 <th style={th}>Verdict</th>
                 <th style={th}>Scope</th>
                 <th style={th}>Strategy</th>
@@ -82,7 +148,7 @@ export default function AiReviewPanel({
               </tr>
             </thead>
             <tbody>
-              {entries.map((e, i) => (
+              {shown.map((e, i) => (
                 <tr key={`${e.at}-${e.symbol}-${i}`} style={{ borderBottom: '1px solid var(--line-subtle)' }}>
                   <td style={{ ...td, fontFamily: 'ui-monospace, monospace', fontSize: 11, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
                     {new Date(e.at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })}
@@ -92,7 +158,7 @@ export default function AiReviewPanel({
                     <span style={{ color: sideColor(e.side), fontWeight: 700, fontSize: 11 }}>{e.side}</span>
                   </td>
                   <td style={td}>
-                    <Pill color={e.mode === 'LIVE' ? 'var(--danger)' : 'var(--ok)'}>{e.mode}</Pill>
+                    <ModeBadge mode={e.mode} />
                   </td>
                   <td style={td}>
                     <Pill color={VERDICT_COLOR[e.verdict]}>

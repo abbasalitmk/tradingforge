@@ -2958,8 +2958,9 @@ function engineStateView(eng: EngineUnit): Record<string, unknown> {
   const snap = eng.snapshot(inputs);
   const v = eng.verdict(inputs);
   const paperOpen = eng.trader.live('PAPER');
-  const paperUnreal = eng.unrealisedTotal(ltpOf, 'PAPER');
-  const paperReal = eng.trader.realisedPnlFor('PAPER');
+  const liveOpen = eng.trader.live('UPSTOX');
+  const paperPnl = eng.summaryPnl(ltpOf, 'PAPER');
+  const livePnl = eng.summaryPnl(ltpOf, 'UPSTOX');
   const capPaise = eng.capitalPaise(account.capitalPaise);
   return {
     id: eng.id,
@@ -2990,16 +2991,24 @@ function engineStateView(eng: EngineUnit): Record<string, unknown> {
       deployed: paiseToRupees(eng.trader.deployed()),
     },
     pnl: eng.summaryPnl(ltpOf),
+    liveLedger: {
+      openCount: liveOpen.length,
+      entriesToday: eng.entryTally('UPSTOX').count,
+      deployed: paiseToRupees(eng.trader.deployed('UPSTOX')),
+      pnl: livePnl,
+    },
+    paperLedger: {
+      openCount: paperOpen.length,
+      entriesToday: eng.entryTally('PAPER').count,
+      deployed: paiseToRupees(eng.trader.deployed('PAPER')),
+      pnl: paperPnl,
+    },
     shadowPaper: {
       enabled: eng.auto.paperShadowWhenLive,
       active: eng.isLive() && eng.auto.paperShadowWhenLive && eng.auto.enabled,
       openCount: paperOpen.length,
       entriesToday: eng.entryTally('PAPER').count,
-      pnl: {
-        realised: paiseToRupees(paperReal),
-        unrealised: paiseToRupees(paperUnreal),
-        total: paiseToRupees((paperReal + paperUnreal) as Paise),
-      },
+      pnl: paperPnl,
     },
     entriesToday: eng.entryTally().count,
     entriesBySession: eng.entryTally().bySession,
