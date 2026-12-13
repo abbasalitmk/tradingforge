@@ -198,7 +198,20 @@ export class EngineUnit {
   fnoConfig: FnoEngineConfig;
 
   manualHalt = false;
-  acting = false;
+  private readonly actingByBroker: Record<BrokerId, boolean> = { PAPER: false, UPSTOX: false };
+  /** True while this broker (or the active broker by default) is executing an autonomous entry. */
+  isActing(broker: BrokerId = this.trader.activeBroker): boolean {
+    return this.actingByBroker[broker];
+  }
+  setActing(broker: BrokerId, active: boolean): void {
+    this.actingByBroker[broker] = active;
+  }
+  get acting(): boolean {
+    return this.actingByBroker[this.trader.activeBroker];
+  }
+  set acting(active: boolean) {
+    this.actingByBroker[this.trader.activeBroker] = active;
+  }
   autoEntries: { day: string; byBroker: Partial<Record<BrokerId, EntryTally>> } = { day: '', byBroker: {} };
   readonly cooldown = new Map<string, number>();
   readonly lastExitAt = new Map<string, { at: number; loss: boolean }>();
@@ -490,7 +503,7 @@ export class EngineUnit {
       orderTimestamps: this.trader.orderTimestampsFor(broker),
       lastTickMs: inputs.lastTickMs,
       marginUtilisationPct: this.marginUtilisationPct(inputs, broker),
-      divergenceDetected: this.trader.hasOrphan() || (!isPaper && inputs.brokerDivergence),
+      divergenceDetected: this.trader.hasOrphan(broker) || (!isPaper && inputs.brokerDivergence),
       manualHalt: this.manualHalt,
       worstOpenLossPaise: Math.abs(worst) as Paise,
     };

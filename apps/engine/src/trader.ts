@@ -302,8 +302,8 @@ export class Trader {
     return [...this.positions.values()].filter((p) => LIVE_STATES.has(p.state) && (broker === undefined || p.broker === broker));
   }
 
-  hasOrphan(): boolean {
-    return [...this.positions.values()].some((p) => p.state === 'ORPHANED');
+  hasOrphan(broker?: BrokerId): boolean {
+    return [...this.positions.values()].some((p) => p.state === 'ORPHANED' && (broker === undefined || p.broker === broker));
   }
 
   /** Open or pending in this instrument on the active broker — at most one at a time. */

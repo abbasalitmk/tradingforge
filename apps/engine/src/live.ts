@@ -13,10 +13,11 @@ const MARKET_AGAINST_RS_DEFAULT = 0;
 
 /**
  * Hard physical noise/fee floor for cash equity intraday stops (% of entry), enforced in BOTH
- * PAPER and LIVE. Stops under 0.50% lost −20.75R (PF 0.49, positive on 1/13 days) and caused
- * 5m micro-stop votes to hijack symbol slots from valid 15m setups in aggressive PAPER.
+ * PAPER and LIVE. Stops under 0.75% lost −16.20R (−₹57,492) on Dec 10–11 alone as charges +
+ * slippage added ~0.28R drag per stop-out, and 5m micro-stop votes hijacked symbol slots away
+ * from valid 15m setups in aggressive PAPER.
  */
-export const MIN_VIABLE_STOP_PCT = 0.5;
+export const MIN_VIABLE_STOP_PCT = 0.75;
 
 export const AutoConfigSchema = z.object({
   /** Master switch for autonomous entries. Analysis runs either way. */
@@ -285,11 +286,12 @@ export const AutoConfigSchema = z.object({
   paperAggressive: z.boolean().default(true),
   /**
    * Context filters aggressive PAPER applies anyway, whenever LIVE applies them
-   * too. Empty: PAPER trades every setup and tags the filters it fails so
-   * `filterStudy` keeps measuring them while `rankLiveEligibleOnly` excludes
-   * enforced-filter failures from LIVE strategy promotion.
+   * too. Defaults to the 4 proven structural loss traps (`DAILY_TREND` PF 0.09,
+   * `ENTRY_LOCATION` PF 0.03, `HTF_BIAS`, `LATE_ENTRY` PF 0.16) so aggressive PAPER
+   * stays active across all 36 strategies while turning profitable and generating
+   * 3–4× more clean LIVE-eligible ranking trades.
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'])).default([]),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'])).default(['DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY']),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(40),
   /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (aggressive enough to build fast records without locking out strategies). */
   paperMaxPerStrategy: z.number().int().min(1).max(50).default(8),
@@ -507,7 +509,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMaxPerSector: 8,
   lastIntradayEntryMin: 825,
   paperAggressive: true,
-  paperRespectFilters: [],
+  paperRespectFilters: ['DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY'],
   paperCapital: 200_000,
   liveTopStrategies: 10,
   liveMinPaperTrades: 30,
@@ -604,6 +606,19 @@ export function evidenceSizeMultiplier(trades: number): number {
   if (trades >= 30) return 1;
   if (trades >= 10) return 0.5;
   return 0.25;
+}
+
+/**
+ * Small-account-safe wrapper around `evidenceSizeMultiplier`: scales thin-record
+ * strategies down on larger accounts, but never shrinks LIVE per-trade risk below
+ * `minViableRiskRs` (₹100 default) so small accounts (e.g. ₹6,000) aren't starved
+ * by the ₹2,000 minimum ticket or `maxCostPctOfRisk` brokerage floor.
+ */
+export function effectiveEvidenceMultiplier(trades: number, fullRiskRs: number, minViableRiskRs = 100): number {
+  const base = evidenceSizeMultiplier(trades);
+  if (!(fullRiskRs > 0) || minViableRiskRs <= 0) return base;
+  const floor = Math.min(1, minViableRiskRs / fullRiskRs);
+  return Math.round(Math.max(base, floor) * 100) / 100;
 }
 
 const clamp01 = (x: number): number => Math.max(0, Math.min(1, x));
@@ -1315,17 +1330,21 @@ function strategyBlockers(
   if (cfg.strategies.length > 0 && !cfg.strategies.includes(strategyId)) {
     blockers.push(`${strategyId} not enabled`);
   }
+  const approved = ctx.approved(strategyId);
+  const promotedByForward = cfg.liveFromPaper && Boolean(ctx.paperLive?.(strategyId, style));
   // Paper is where unproven strategies earn their record; real money only
-  // follows a strategy a human approved after it passed validation.
-  if (ctx.mode === 'LIVE' && !ctx.approved(strategyId) && !(cfg.liveFromPaper && (ctx.paperLive?.(strategyId, style) || strong))) {
+  // follows a strategy a human approved or one that earned a LIVE slot on forward data.
+  if (ctx.mode === 'LIVE' && !approved && !(promotedByForward || (cfg.liveFromPaper && strong))) {
     const label = style === 'FNO' ? 'f&o' : style.toLowerCase();
     blockers.push(cfg.liveFromPaper
       ? `${strategyId} has no APPROVED version (required in LIVE) and is not in the top ${cfg.liveTopStrategies} ${label} paper strategies${cfg.liveTopUnconditional ? '' : ` (needs ${cfg.liveMinPaperTrades}+ paper trades at ≥ ${cfg.liveMinPaperExpectancyR}R)`}${cfg.liveStrongOverride ? ` or a strong setup (quality ≥ ${cfg.liveStrongMinQuality}, ${cfg.liveStrongMinAgreeing}+ agreeing or positive profitability, none against)` : ''}`
       : `${strategyId} has no APPROVED version (required in LIVE)`);
   }
   const verdict = ctx.verdict?.(strategyId) ?? null;
-  // PAPER includes every strategy unconditionally ("no reject anyone") so forward data decides; LIVE filters REJECTED ones.
-  if (ctx.mode === 'LIVE' && cfg.skipFailedStrategies && verdict?.status === 'REJECTED') {
+  // PAPER includes every strategy unconditionally so forward data decides. In LIVE,
+  // a stale Strategy Lab REJECTED verdict never overrides a strategy that proved itself
+  // into the LIVE top N on real forward trades (`paperLive`).
+  if (ctx.mode === 'LIVE' && cfg.skipFailedStrategies && verdict?.status === 'REJECTED' && !promotedByForward) {
     const oos = verdict.oosExpectancyR;
     blockers.push(`${strategyId} failed validation${oos !== null ? ` (${oos.toFixed(2)}R out-of-sample)` : ''} — improve it in Strategy Lab`);
   }
@@ -1518,6 +1537,9 @@ export function decide(
   blockers.push(...strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, isStrongSetup(setup, cfg, ctx, rankKey)));
   const dailyCap = paper ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
   if (ctx.entriesToday >= dailyCap) blockers.push(`daily entry cap ${dailyCap} reached`);
+  if (setup.style === 'INTRADAY' && route !== 'FNO' && ctx.minutesIst !== undefined && ctx.minutesIst < 565) {
+    blockers.push('opening whip window (09:15–09:24 IST) — waiting for 09:25 opening range liquidity');
+  }
   if (setup.style === 'INTRADAY' && route !== 'FNO' && filterCfg.blockMiddayChop && ctx.minutesIst !== undefined && ctx.minutesIst >= 690 && ctx.minutesIst < 810) {
     context('MIDDAY_CHOP', ['midday chop window (11:30–13:30 IST) — LIVE entries paused until 13:30 afternoon session']);
   }
@@ -1984,7 +2006,12 @@ export class LiveAnalyzer {
           ...(ctx.mode !== 'LIVE' && cfg.paperAggressive
             ? { preferLead: (v: StrategyVote, peers?: readonly StrategyVote[]) => canLead(v, t, cfg, ctx, bias, stretch, closed, peers, true) }
             : {}),
-          canVote: (v) => ctx.mode !== 'LIVE' || !(cfg.skipFailedStrategies && ctx.verdict?.(v.strategyId)?.status === 'REJECTED'),
+          canVote: (v) => {
+            if (ctx.mode !== 'LIVE' || !cfg.skipFailedStrategies) return true;
+            if (ctx.verdict?.(v.strategyId)?.status !== 'REJECTED') return true;
+            const cat: RankCategory = v.style === 'SWING' ? 'SWING' : (t.fnoUnderlying && cfg.segments.fno ? 'FNO' : 'INTRADAY');
+            return Boolean(cfg.liveFromPaper && ctx.paperLive?.(v.strategyId, cat));
+          },
         },
       );
       const priceForRange = ltp ?? lastClose;

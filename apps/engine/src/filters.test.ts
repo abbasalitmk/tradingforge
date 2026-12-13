@@ -110,11 +110,13 @@ describe('production AutoPilot filters', () => {
     expect(aggressive({}).paperSkipped).toBeUndefined();
     // Setup quality still decides, and LIVE keeps every filter.
     expect(aggressive({ quality: 65, rewardRisk: 1.2 }).blockers).toEqual(expect.arrayContaining(['quality 65 < 70', 'R:R 1.20 < 1.5']));
-    // The stop floor is tag-only in aggressive PAPER (STOP_FLOOR) and blocks in LIVE.
-    const tight = aggressive({ stopLoss: 497.5, target: 506.25 });
+    // The stop floor (between 0.75% viable floor and minStopPct) is tag-only in aggressive PAPER (STOP_FLOOR) and blocks in LIVE;
+    // micro-stops under 0.75% hard-block in both PAPER and LIVE.
+    const tight = decide({ ...clean, stopLoss: 496.1, target: 509.75 }, target, { ...PRODUCTION, minStopPct: 0.85, paperAggressive: true, paperRespectFilters: [] }, ctx);
     expect(tight.blockers.join()).not.toMatch(/from entry/);
     expect(tight.paperSkipped).toContain('STOP_FLOOR');
-    expect(aggressive({ stopLoss: 497.5, target: 506.25 }, { mode: 'LIVE', paperLive: () => true }).blockers.join()).toMatch(/stop 0\.50% from entry/);
+    expect(decide({ ...clean, stopLoss: 496.1, target: 509.75 }, target, { ...PRODUCTION, minStopPct: 0.85, paperAggressive: true, paperRespectFilters: [] }, { ...ctx, mode: 'LIVE', paperLive: () => true }).blockers.join()).toMatch(/stop 0\.78% from entry/);
+    expect(aggressive({ stopLoss: 497.5, target: 506.25 }).blockers.join()).toMatch(/minimum viable floor/);
     expect(aggressive({ marketSide: 'SELL' }, { mode: 'LIVE', paperLive: () => true }).blockers.join()).toMatch(/NIFTY is falling/);
   });
 });

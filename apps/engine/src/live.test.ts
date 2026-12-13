@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, slotStudy, slotOf, evidenceSizeMultiplier, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 
@@ -146,10 +146,11 @@ describe('autonomous entry decision', () => {
     expect(canLead(withStop(0.5), equity, on, paper, upBias)).toBe(false);
     expect(canLead(withStop(1.2), equity, on, paper, upBias)).toBe(true);
     expect(canLead(withStop(0.5), equity, { ...on, minStopPct: 0 }, paper, upBias)).toBe(true);
-    // Aggressive PAPER lets a tight-stop vote lead only when it will not enforce the stop floor.
+    // Aggressive PAPER lets a 0.75%–0.84% stop vote lead only when STOP_FLOOR is relaxed, while < 0.75% always blocks.
     const agg = { ...on, paperAggressive: true };
-    expect(canLead(withStop(0.5), equity, { ...agg, paperRespectFilters: [] }, paper, upBias)).toBe(true);
-    expect(canLead(withStop(0.5), equity, { ...agg, paperRespectFilters: ['STOP_FLOOR'] }, paper, upBias)).toBe(false);
+    expect(canLead(withStop(0.5), equity, { ...agg, paperRespectFilters: [] }, paper, upBias)).toBe(false);
+    expect(canLead(withStop(0.78), equity, { ...agg, paperRespectFilters: [] }, paper, upBias)).toBe(true);
+    expect(canLead(withStop(0.78), equity, { ...agg, paperRespectFilters: ['STOP_FLOOR'] }, paper, upBias)).toBe(false);
   });
 
   it('ranks strategies by paper results and lets only the qualified top N trade LIVE', () => {
@@ -360,19 +361,19 @@ describe('autonomous entry decision', () => {
     const paperDecision = decide(setup(tightIndexStop), index, aggPaper, paper);
     expect(paperDecision.route).toBe('FNO');
     expect(paperDecision.blockers).toEqual([]);
-    // Cash equity stops: < 0.50% hard-blocks in both PAPER and LIVE (prevents micro-stop vote hijacking);
-    // 0.50%–0.84% passes aggressive PAPER tagged STOP_FLOOR and blocks in LIVE (min 0.85%).
-    const microCash = decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, aggPaper, paper);
-    expect(microCash.blockers.join()).toMatch(/below 0\.50% minimum viable floor/);
+    // Cash equity stops: < 0.75% hard-blocks in both PAPER and LIVE (prevents micro-stop vote hijacking);
+    // 0.75%–0.84% passes aggressive PAPER tagged STOP_FLOOR and blocks in LIVE (min 0.85%).
+    const microCash = decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, { ...aggPaper, paperRespectFilters: [] }, paper);
+    expect(microCash.blockers.join()).toMatch(/below 0\.75% minimum viable floor/);
     const microVote = {
       strategyId: 'VWAP_PULLBACK', name: 'VWAP', style: 'INTRADAY' as const, side: 'BUY' as const, confidence: 90, reasons: [],
       signal: { entry: 10_000, stopLoss: 9_970, target: 10_060, side: 'BUY' } as never,
     };
-    expect(canLead(microVote, equity, aggPaper, paper, upBias)).toBe(false);
-    const tightCash = decide(setup({ entry: 100, stopLoss: 99.3, target: 101.4, rewardRisk: 2 }), equity, aggPaper, paper);
+    expect(canLead(microVote, equity, { ...aggPaper, paperRespectFilters: [] }, paper, upBias)).toBe(false);
+    const tightCash = decide(setup({ entry: 100, stopLoss: 99.2, target: 101.6, rewardRisk: 2 }), equity, { ...aggPaper, paperRespectFilters: [] }, paper);
     expect(tightCash.blockers).toEqual([]);
     expect(tightCash.paperSkipped).toContain('STOP_FLOOR');
-    expect(decide(setup({ entry: 100, stopLoss: 99.3, target: 101.4, rewardRisk: 2 }), equity, aggPaper, { ...paper, mode: 'LIVE' as const }).blockers.join()).toMatch(/min 0\.85%/);
+    expect(decide(setup({ entry: 100, stopLoss: 99.2, target: 101.6, rewardRisk: 2 }), equity, aggPaper, { ...paper, mode: 'LIVE' as const }).blockers.join()).toMatch(/min 0\.85%/);
     // In LIVE, F&O stays blocked when segments.fno is off and uses the separate FNO ranking when on.
     const liveFnoOnly = {
       ...paper,
@@ -469,6 +470,24 @@ describe('portfolio limits and strategy gating', () => {
     const failedLive = { ...liveOk, verdict: () => ({ status: 'REJECTED' as const, oosExpectancyR: -0.37 }) };
     expect(decide(setup(), equity, on, failedLive).blockers.join()).toContain('ORB_SUPERTREND failed validation (-0.37R out-of-sample)');
     expect(decide(setup(), equity, { ...on, skipFailedStrategies: false }, failedLive).blockers).toEqual([]);
+    // Forward Top-10 promotion overrides a stale Strategy Lab REJECTED verdict so proven live winners (e.g. INSIDE_BAR_15M) trade LIVE.
+    const promotedLive = { ...failedLive, paperLive: () => true };
+    expect(decide(setup({ primaryStrategyId: 'INSIDE_BAR_15M' }), equity, on, promotedLive).blockers).toEqual([]);
+  });
+
+  it('guards small LIVE accounts under evidence sizing and blocks 09:15–09:24 opening whip', () => {
+    // Large account (₹2,000 full risk): keeps full 0.25× / 0.50× ramp.
+    expect(effectiveEvidenceMultiplier(2, 2000)).toBe(0.25);
+    expect(effectiveEvidenceMultiplier(15, 2000)).toBe(0.5);
+    expect(effectiveEvidenceMultiplier(35, 2000)).toBe(1);
+    // Small account (₹120 full risk on ₹6,000 capital): floors at ₹100 risk (0.83×) instead of ₹30 so min ticket & cost checks pass.
+    expect(effectiveEvidenceMultiplier(2, 120)).toBe(0.83);
+    expect(effectiveEvidenceMultiplier(2, 80)).toBe(1);
+    // Cash equity intraday entries before 09:25 IST are blocked in both PAPER and LIVE; 09:25+ is allowed.
+    expect(decide(setup(), equity, on, { ...paper, minutesIst: 560 }).blockers.join()).toMatch(/opening whip window \(09:15–09:24 IST\)/);
+    expect(decide(setup(), equity, on, { ...paper, minutesIst: 565 }).blockers).toEqual([]);
+    // Default aggressive PAPER respects the 4 proven structural loss traps while staying aggressive across all 36 strategies.
+    expect(DEFAULT_AUTO.paperRespectFilters).toEqual(['DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY']);
   });
 });
 

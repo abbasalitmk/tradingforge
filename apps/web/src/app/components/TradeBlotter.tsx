@@ -93,8 +93,9 @@ const sub: React.CSSProperties = { fontSize: 10.5, color: 'var(--muted)', margin
  * position live, and every trade closed today from the persistent trade log
  * (so it survives engine restarts), with charges and net P&L.
  */
-export default function TradeBlotter({ engine, positions, realisedToday, unrealised, now, onExit, onResolve }: {
+export default function TradeBlotter({ engine, engineMode, positions, realisedToday, unrealised, now, onExit, onResolve }: {
   engine?: 'equity' | 'fno';
+  engineMode?: 'PAPER' | 'SANDBOX' | 'LIVE_ARMED' | 'LIVE';
   positions: BlotterPosition[];
   realisedToday: number;
   unrealised: number;
@@ -105,7 +106,9 @@ export default function TradeBlotter({ engine, positions, realisedToday, unreali
   const narrow = useNarrow();
   const [trades, setTrades] = useState<TradeLogEntry[] | null>(null);
   const [tradesError, setTradesError] = useState<string | null>(null);
+  const [showShadowPaper, setShowShadowPaper] = useState(false);
   const segmentQuery = engine === 'fno' ? '&segment=FO' : engine === 'equity' ? '&segment=EQ' : '';
+  const isLiveMode = engineMode === 'LIVE';
 
   const load = useCallback(async () => {
     const r = await api<{ trades: TradeLogEntry[] }>(`/api/proxy/memory/trades?limit=200${segmentQuery}`);
@@ -120,25 +123,57 @@ export default function TradeBlotter({ engine, positions, realisedToday, unreali
     return () => clearInterval(t);
   }, [load]);
 
-  const open = positions.filter((p) => OPEN_STATES.has(p.state)).sort((a, b) => b.openedAt - a.openedAt);
+  const allOpen = positions.filter((p) => OPEN_STATES.has(p.state)).sort((a, b) => b.openedAt - a.openedAt);
+  const shadowPaperOpen = allOpen.filter((p) => p.broker !== 'UPSTOX');
+  const open = isLiveMode && !showShadowPaper
+    ? allOpen.filter((p) => p.broker === 'UPSTOX')
+    : allOpen;
   const today = istDay(now);
-  const closedToday = (trades ?? []).filter((t) => t.exitTime !== null && istDay(t.exitTime) === today);
+  const closedToday = (trades ?? []).filter((t) => {
+    if (t.exitTime === null || istDay(t.exitTime) !== today) return false;
+    if (isLiveMode && !showShadowPaper) return t.mode === 'LIVE';
+    return true;
+  });
   const wins = closedToday.filter((t) => t.netPnl > 0).length;
   const netToday = closedToday.reduce((a, t) => a + t.netPnl, 0);
   const chargesToday = closedToday.reduce((a, t) => a + t.charges, 0);
   const deployed = open.reduce((a, p) => a + (p.capitalRupees ?? 0), 0);
   // Rejected/cancelled entries never reach the trade log; show today's so a failed order is visible too.
-  const failedToday = positions.filter((p) => (p.state === 'REJECTED' || p.state === 'CANCELLED') && istDay(p.openedAt) === today);
+  const failedToday = positions.filter((p) => {
+    if ((p.state !== 'REJECTED' && p.state !== 'CANCELLED') || istDay(p.openedAt) !== today) return false;
+    if (isLiveMode && !showShadowPaper) return p.broker === 'UPSTOX';
+    return true;
+  });
 
   return (
     <Panel
       title={engine === 'fno' ? 'F&O Trade Blotter' : engine === 'equity' ? 'Equity Trade Blotter' : 'Trade blotter'}
       subtitle={
-        engine === 'fno'
-          ? 'Open option/futures contracts, live P&L, and closed F&O trades today (net of Indian F&O charges).'
-          : 'Open intraday & swing cash positions, live P&L, and closed equity trades today (net of charges).'
+        isLiveMode && !showShadowPaper
+          ? `Showing LIVE (Upstox) ${engine === 'fno' ? 'F&O' : 'equity'} positions & closed trades only — background Shadow PAPER trades are isolated so they never mix with LIVE.`
+          : engine === 'fno'
+            ? 'Open option/futures contracts, live P&L, and closed F&O trades today (net of Indian F&O charges).'
+            : 'Open intraday & swing cash positions, live P&L, and closed equity trades today (net of charges).'
       }
-      right={<Pill color={open.length ? 'var(--accent)' : 'var(--muted)'}>{open.length} open · {closedToday.length} closed today</Pill>}
+      right={
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          {isLiveMode && (
+            <button
+              type="button"
+              onClick={() => setShowShadowPaper((v) => !v)}
+              style={{
+                fontSize: 11, fontWeight: 600, padding: '3px 9px', borderRadius: 999, cursor: 'pointer',
+                border: '1px solid var(--line)',
+                background: showShadowPaper ? 'var(--accent-subtle)' : 'transparent',
+                color: showShadowPaper ? 'var(--accent-fg)' : 'var(--muted)',
+              }}
+            >
+              {showShadowPaper ? 'LIVE only' : `Show Shadow PAPER (${shadowPaperOpen.length} open)`}
+            </button>
+          )}
+          <Pill color={open.length ? 'var(--accent)' : 'var(--muted)'}>{open.length} open · {closedToday.length} closed today</Pill>
+        </div>
+      }
     >
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 6 }}>
         <Stat label="Open positions" value={open.length} />

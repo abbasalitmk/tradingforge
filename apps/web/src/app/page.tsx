@@ -416,7 +416,11 @@ export default function Dashboard() {
       if (first) continue;
       const sym = p.contract?.tradingSymbol ?? p.symbol;
       const where = p.broker === 'UPSTOX' ? 'LIVE' : 'PAPER';
-      const engTag = p.segment === 'FO' || p.engine === 'fno' || Boolean(p.contract) ? '[F&O]' : '[EQ]';
+      const isFnoPos = p.segment === 'FO' || p.engine === 'fno' || Boolean(p.contract);
+      const engMode = isFnoPos ? state.engines?.fno?.mode : state.engines?.equity?.mode;
+      // When an engine is armed LIVE, suppress background Shadow PAPER popups so LIVE stays conflict-free.
+      if (engMode === 'LIVE' && p.broker !== 'UPSTOX') continue;
+      const engTag = isFnoPos ? '[F&O]' : '[EQ]';
       if (phase === 'OPEN') {
         showToast(`${engTag} ${p.side} ${p.filledQuantity} × ${sym} @ ₹${(p.avgEntry ?? p.entry).toFixed(2)} (${where})`);
       } else {
@@ -434,14 +438,14 @@ export default function Dashboard() {
   const currentUnit = activeEngine === 'fno' ? fnoEngine : equityEngine;
   const remoteModels = state?.ai?.remoteModels ?? [];
 
-  const equityOpenCount = useMemo(
-    () => (equityEngine?.positions ?? []).filter((p) => OPEN_STATES.has(p.state)).length,
-    [equityEngine],
-  );
-  const fnoOpenCount = useMemo(
-    () => (fnoEngine?.positions ?? []).filter((p) => OPEN_STATES.has(p.state)).length,
-    [fnoEngine],
-  );
+  const equityOpenCount = useMemo(() => {
+    const ps = (equityEngine?.positions ?? []).filter((p) => OPEN_STATES.has(p.state));
+    return equityEngine?.mode === 'LIVE' ? ps.filter((p) => p.broker === 'UPSTOX').length : ps.length;
+  }, [equityEngine]);
+  const fnoOpenCount = useMemo(() => {
+    const ps = (fnoEngine?.positions ?? []).filter((p) => OPEN_STATES.has(p.state));
+    return fnoEngine?.mode === 'LIVE' ? ps.filter((p) => p.broker === 'UPSTOX').length : ps.length;
+  }, [fnoEngine]);
 
   const handleManualRefresh = async () => {
     setManualRefreshing(true);
@@ -941,6 +945,7 @@ export default function Dashboard() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <TradeBlotter
                   engine="equity"
+                  engineMode={equityEngine?.mode}
                   positions={equityEngine?.positions ?? []}
                   realisedToday={equityEngine?.pnl.realised ?? 0}
                   unrealised={equityEngine?.pnl.unrealised ?? 0}
@@ -1023,6 +1028,7 @@ export default function Dashboard() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <TradeBlotter
                   engine="fno"
+                  engineMode={fnoEngine?.mode}
                   positions={fnoEngine?.positions ?? []}
                   realisedToday={fnoEngine?.pnl.realised ?? 0}
                   unrealised={fnoEngine?.pnl.unrealised ?? 0}

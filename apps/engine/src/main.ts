@@ -35,7 +35,7 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, slotStudy, slotOf, evidenceSizeMultiplier, tradePriorityScore, chaseBlocker, repriceToMarket,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, repriceToMarket,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
@@ -2024,11 +2024,16 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
 
   // A strong setup trading against the NIFTY direction goes at reduced size.
   if (s.marketExempt) effectiveMultiplier *= engine.auto.marketExemptSize;
-  // A thin LIVE record trades small (F&O already trades whole lots, so cash only).
+  // A thin LIVE record trades small on large accounts, floored at ₹100 risk so small accounts
+  // (e.g. ₹6,000) still clear ₹2,000 min ticket & maxCostPctOfRisk (F&O trades whole lots, so cash only).
   let evidenceTag = '';
   if (isLiveOrder && engine.id !== 'fno' && engine.auto.liveEvidenceSizing) {
     const trades = rankingFor(engine, s.style).find((r) => r.strategyId === s.primaryStrategyId)?.trades ?? 0;
-    const m = evidenceSizeMultiplier(trades);
+    const liveCapRs = paiseToRupees(engine.capitalPaise(account.capitalPaise, 'UPSTOX'));
+    const fullRiskRs = engine.sizing.mode === 'RISK_BASED'
+      ? (liveCapRs * engine.sizing.riskPct) / 100
+      : Math.max(100, liveCapRs * 0.02);
+    const m = effectiveEvidenceMultiplier(trades, fullRiskRs);
     effectiveMultiplier *= m;
     if (m < 1) evidenceTag = ` · ×${m} for ${trades} trade${trades === 1 ? '' : 's'} of evidence`;
   }
@@ -2072,15 +2077,16 @@ const analyzeCursor: Record<EngineId, number> = { equity: 0, fno: 0 };
 function targetsThisCycle(engineId: EngineId): Target[] {
   const all = engineId === 'fno' ? fnoTargets() : equityTargets();
   if (all.length <= ANALYZE_PER_CYCLE) return all;
-  // Always include instruments with an active setup or open position every cycle so confirmation
-  // timers and post-close invalidations never lag behind round-robin universe rotation.
+  // Always include instruments with an active setup or open position on the active broker FIRST
+  // (when LIVE, open PAPER positions must never crowd out LIVE setups in the priority slots).
   const eng = engineId === 'fno' ? fno : equity;
   const analyzer = analyzerFor(engineId);
+  const activeBroker = eng.trader.activeBroker;
   const priority: Target[] = [];
   const priorityKeys = new Set<string>();
   for (const t of all) {
     const hasSetup = (analyzer.results.get(t.instrumentKey)?.setups.length ?? 0) > 0;
-    if (hasSetup || eng.trader.holdsAny(t.instrumentKey)) {
+    if (hasSetup || eng.trader.holds(t.instrumentKey, activeBroker)) {
       priority.push(t);
       priorityKeys.add(t.instrumentKey);
       if (priority.length >= Math.floor(ANALYZE_PER_CYCLE / 2)) break;
@@ -2102,7 +2108,7 @@ async function maybeActOnRanked(
   results: readonly LiveAnalysis[],
   ctx: DecisionContext,
 ): Promise<void> {
-  if (!engine.auto.enabled || engine.acting) return;
+  if (!engine.auto.enabled || engine.isActing(broker)) return;
   if (!engine.verdict(sharedRiskInputs(engine), broker).allowEntries) return;
 
   const isPaper = broker === 'PAPER';
@@ -2130,11 +2136,11 @@ async function maybeActOnRanked(
     if (engine.trader.holds(a.instrumentKey, broker)) continue;
     if (engine.id === 'fno' && engine.trader.live(broker).some((p) => p.underlyingSymbol === a.symbol)) continue;
     engine.cooldown.set(key, clock.ms() + 5 * 60_000);
-    engine.acting = true;
+    engine.setActing(broker, true);
     try {
       await act(engine, a, s, broker);
     } finally {
-      engine.acting = false;
+      engine.setActing(broker, false);
     }
     return;
   }
@@ -2159,10 +2165,9 @@ async function runEngineCycle(engine: EngineUnit): Promise<void> {
 
   await maybeActOnRanked(engine, activeBroker, results, ctx);
 
-  // Shadow PAPER while LIVE: when this engine is trading LIVE real money, optionally run a
-  // parallel simulated PAPER pass across all 36 strategies so strategy rankings keep learning
-  // without risking capital or interfering with LIVE Upstox brackets.
-  if (activeBroker === 'UPSTOX' && engine.isLive() && engine.auto.paperShadowWhenLive && engine.auto.enabled && !engine.acting) {
+  // Shadow PAPER while LIVE: runs on its own per-broker acting lock so it can NEVER block or
+  // conflict with LIVE Upstox entries, while all 36 strategies keep building ranking evidence.
+  if (activeBroker === 'UPSTOX' && engine.isLive() && engine.auto.paperShadowWhenLive && engine.auto.enabled && !engine.isActing('PAPER')) {
     const paperCtx = decisionContext(engine, 'PAPER');
     const paperResults = await shadowAnalyzers[engine.id].analyzeAsync(
       batch,

@@ -219,6 +219,7 @@ interface AutoLogEntry {
   route: string;
   quality: number;
   strategyId: string;
+  broker?: 'PAPER' | 'UPSTOX';
   outcome: 'PLACED' | 'REJECTED' | 'AI_BLOCKED';
   detail: string;
 }
@@ -420,6 +421,7 @@ export default function AutoPilot({
   const [saving, setSaving] = useState(false);
   const [addSymbol, setAddSymbol] = useState('');
   const [showAll, setShowAll] = useState(false);
+  const [showShadowLog, setShowShadowLog] = useState(false);
   const [rulesTab, setRulesTab] = useState<RulesTab>('LIVE');
   const [rankingTab, setRankingTab] = useState<RankingTab>(isFno ? 'FNO' : 'INTRADAY');
   const narrow = useNarrow();
@@ -1001,24 +1003,44 @@ export default function AutoPilot({
       </Panel>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
-        <Panel title={`${engineLabel} Decision Log`} subtitle={`What ${engineLabel} autonomous mode did with each setup it acted on (latest first).`}>
-          {live.autoLog.length === 0 ? <Note>No autonomous decisions yet this session.</Note> : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 360, overflowY: 'auto' }}>
-              {live.autoLog.map((l, idx) => (
-                <div key={`${l.at}-${l.symbol}-${l.style}-${idx}`} style={{ borderLeft: `3px solid ${OUTCOME_COLOR[l.outcome]}`, paddingLeft: 10 }}>
-                  <div style={{ fontSize: 12, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'baseline' }}>
-                    <strong>{l.symbol}</strong>
-                    <span style={{ color: sideColor(l.side), fontWeight: 700 }}>{l.side}</span>
-                    <span style={{ color: 'var(--muted)' }}>{l.style} · {ROUTE_LABEL[l.route] ?? l.route} · Q{l.quality} · {l.strategyId}</span>
-                    <span style={{ marginLeft: 'auto', color: 'var(--muted)', fontSize: 10.5 }}>{new Date(l.at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
-                  </div>
-                  <div style={{ fontSize: 11.5, color: OUTCOME_COLOR[l.outcome], fontWeight: 600 }}>{l.outcome.replace('_', ' ')}</div>
-                  <div style={{ fontSize: 11, color: 'var(--muted)' }}>{l.detail}</div>
+        {(() => {
+          const isLiveView = live.mode === 'LIVE';
+          const shadowCount = live.autoLog.filter((l) => l.broker === 'PAPER' || l.detail.includes('[SHADOW PAPER]')).length;
+          const visibleLog = isLiveView && !showShadowLog
+            ? live.autoLog.filter((l) => l.broker === 'UPSTOX' || (!l.broker && !l.detail.includes('[SHADOW PAPER]')))
+            : live.autoLog;
+          return (
+            <Panel
+              title={`${engineLabel} Decision Log`}
+              subtitle={isLiveView && !showShadowLog
+                ? `Showing LIVE (Upstox) decisions only — Shadow PAPER activity is hidden to avoid confusion.`
+                : `What ${engineLabel} autonomous mode did with each setup it acted on (latest first).`}
+              right={isLiveView && shadowCount > 0 ? (
+                <Chip on={showShadowLog} onClick={() => setShowShadowLog((v) => !v)}>
+                  {showShadowLog ? 'LIVE only' : `Show Shadow PAPER (${shadowCount})`}
+                </Chip>
+              ) : undefined}
+            >
+              {visibleLog.length === 0 ? <Note>No {isLiveView && !showShadowLog ? 'LIVE ' : ''}autonomous decisions yet this session.</Note> : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 360, overflowY: 'auto' }}>
+                  {visibleLog.map((l, idx) => (
+                    <div key={`${l.at}-${l.symbol}-${l.style}-${idx}`} style={{ borderLeft: `3px solid ${OUTCOME_COLOR[l.outcome]}`, paddingLeft: 10 }}>
+                      <div style={{ fontSize: 12, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'baseline' }}>
+                        <strong>{l.symbol}</strong>
+                        <span style={{ color: sideColor(l.side), fontWeight: 700 }}>{l.side}</span>
+                        {l.broker && <Pill color={l.broker === 'UPSTOX' ? 'var(--ok)' : 'var(--muted)'}>{l.broker === 'UPSTOX' ? 'LIVE' : 'PAPER'}</Pill>}
+                        <span style={{ color: 'var(--muted)' }}>{l.style} · {ROUTE_LABEL[l.route] ?? l.route} · Q{l.quality} · {l.strategyId}</span>
+                        <span style={{ marginLeft: 'auto', color: 'var(--muted)', fontSize: 10.5 }}>{new Date(l.at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: OUTCOME_COLOR[l.outcome], fontWeight: 600 }}>{l.outcome.replace('_', ' ')}</div>
+                      <div style={{ fontSize: 11, color: 'var(--muted)' }}>{l.detail}</div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          )}
-        </Panel>
+              )}
+            </Panel>
+          );
+        })()}
 
         {!isFno ? (
           <Panel

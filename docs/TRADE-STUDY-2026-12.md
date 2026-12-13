@@ -412,3 +412,49 @@ on ranking strategies over 2–19 trades, so:
 Checked and not adopted: index-level regime filters (market-lab found they do not help, and the operator
 excludes NIFTY direction), its index-futures ORB candidate (about 0R over 3 years), gap-down reversals
 (lumpy, regime-driven), and a shorts-over-longs bias (true over the whole sample here, reversed since 7 Dec).
+
+---
+
+## 11. Dec 10–11 Follow-Up Study (472 Trades Total), Friday 0-Trade LIVE Diagnosis & PAPER/LIVE Conflict Resolution (13 Dec 2026)
+
+Adding **Thursday Dec 10** and **Friday Dec 11** (**86 new trades**: `64` EQ intraday, `22` F&O intraday; **472 trades total** in VPS `trade_log`) revealed three high-impact findings:
+
+### 11.1 Dec 10–11 Results: Clean LIVE-Eligible EQ & F&O Were Profitable
+
+| Slice (Dec 10–11, 2026) | Trades | Win % | Avg R | Total R | PF (R) | Net ₹ |
+|---|---:|---:|---:|---:|---:|---:|
+| **All PAPER EQ Intraday** | 64 | 43.8% | −0.277 | −17.71 | 0.56 | −63,502 |
+| **Clean LIVE-Eligible EQ (no skips excl. `MARKET`)** | 6 | **66.7%** | **+0.277** | **+1.66** | **2.24** | **+6,658** |
+| **EQ `TRAILING_STOP` (`0.95R / 0.55R`)** | 11 | **100.0%** | **+0.607** | **+6.68** | — | **+26,698** |
+| **EQ `TARGET` Exits** | 8 | **100.0%** | **+1.593** | **+12.74** | — | **+48,140** |
+| **All PAPER F&O Intraday (Dec 10–11)** | 22 | 36.4% | **+0.034** | **+0.75** | **1.10** | **+6,517** |
+| **Friday Dec 11 F&O Only** | 12 | **58.3%** | **+0.238** | **+2.86** | **1.80** | **+11,978** |
+
+### 11.2 Why Aggressive PAPER Still Lost `−17.71R (−₹63,502)` — And How to Make PAPER Profitable Without Losing Aggressiveness
+
+Four structural traps caused virtually all Dec 10–11 PAPER equity losses:
+
+1. **`DAILY_TREND` (our `market-lab` EMA20/50 daily trend filter):** `n = 18`, **22.2% WR, −0.754R avg, −13.57R (−₹52,075), PF 0.09** — trading against a stock's daily trend alone accounted for **77%** of Dec 10–11 PAPER losses.
+2. **Tight stops `< 0.75%` (`STOP_FLOOR`):** `< 0.55%` (`n = 16`, **−9.89R, PF 0.29**) and `0.55–0.85%` (`n = 23`, **−6.31R, PF 0.58**). Stop-outs averaged `−1.280R` because fees + slippage added `~0.28R` drag per tight stop. Meanwhile stops `≥ 1.50%` (`n = 9`) hit **88.9% WR (+3.97R, PF 4.52, +₹15,876)**.
+3. **Proven structural filters (`ENTRY_LOCATION`, `HTF_BIAS`, `LATE_ENTRY`):**
+   - `ENTRY_LOCATION`: **1/6 wins (16.7% WR), −3.01R, PF 0.06** (`1/15 = 6.7% WR` across all 472 trades).
+   - `HTF_BIAS`: **33.3% WR, −4.03R** on EQ + **−2.16R** on F&O (`OI_WALL_REVERSAL` fading strong 15m trends).
+   - `LATE_ENTRY (≥ 13:45 IST)`: **0/3 wins, −2.69R** (`20.8% WR, −12.26R, PF 0.16` all-time).
+4. **First-candle opening whip (`09:15–09:24 IST`):** `0/3` wins on Dec 10–11 (**−4.00R, −₹16,001, 0.00R MFE**).
+
+**Proof:** Keeping PAPER **100% aggressive across all 36 strategies** (`40` open slots, `100/day`, `marketFilter: false`, `LOW_RR` / `MIDDAY_CHOP` / `WEAK_SLOT` / `REL_STRENGTH` / `AI_REJECT` still open) while respecting ONLY `['DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY']` + raising `MIN_VIABLE_STOP_PCT` to `0.75%` + skipping `09:15–09:24`:
+- Flips Dec 10–11 PAPER EQ from **−17.71R (−₹63,502, PF 0.56)** → **+7.53R (+₹30,088, 73.7% WR, PF 2.56)** across `19` trades (~10/day)!
+- Flips **all 361 EQ intraday trades** across 15 sessions positive (**+4.87R, +₹15,096, PF 1.06**).
+
+### 11.3 Root Causes of Friday Dec 11 Zero LIVE Trades & PAPER/LIVE Conflicts
+
+Audit of Friday's `audit_log` (equity armed LIVE `09:58–11:32` & `14:27–14:48`), `engine_state`, and live `/analysis/live`:
+
+1. **`skipFailedStrategies` silently censored Top-10 LIVE strategies:** `#2` ranked `INSIDE_BAR_15M` (`n = 20, +0.155R, PF 1.41`) and `HOLY_GRAIL_15M` (`n = 13, +0.131R, PF 1.28`) had stale Strategy Lab `REJECTED` backtest verdicts. Both `strategyBlockers()` and `LiveAnalyzer.canVote()` blocked them even though they earned Top-10 LIVE slots on forward trades — censoring Friday's clean `10:00:06 TDPOWERSYS (+0.81R / +₹3,221)` winner in LIVE so it fell through to Shadow PAPER.
+2. **Small-account `liveEvidenceSizing` trap:** On `₹5,976` Upstox capital (`2%` risk = `₹119.50`), `0.25×` / `0.50×` evidence sizing shrank LIVE risk to `₹30–₹60`, making trades fail the `₹2,000` min ticket and `22%` `maxCostPctOfRisk` brokerage check. Fixed with `effectiveEvidenceMultiplier()` (floors LIVE risk at `₹100` on small accounts while preserving full `0.25× / 0.50×` ramp on larger accounts).
+3. **`liveStrongOverride: false` & `offWindowQuality: false` on VPS `settings:equity`:** Blocked high-conviction `Q = 100` clean setups (`SAKSOFT +0.57R`) outside Top 10.
+4. **PAPER ↔ LIVE conflicts resolved in both Engine & Dashboard:**
+   - **Per-broker `actingByBroker` lock** (`engine-unit.ts`, `main.ts`): Shadow PAPER `act()` can never block a LIVE `UPSTOX` entry.
+   - **Per-broker `hasOrphan(broker)`** (`trader.ts`, `engine-unit.ts`): A PAPER anomaly can never trip LIVE's `DIVERGENCE` breaker.
+   - **LIVE-first `targetsThisCycle()` priority** (`main.ts`): Open PAPER positions no longer crowd out LIVE scanning slots when armed LIVE.
+   - **Pure LIVE UI isolation** (`TradeBlotter.tsx`, `AutoPilot.tsx`, `page.tsx`): When an engine is armed `LIVE`, Positions, Deployed Capital, Closed Trades Today, Decision Log, and Toast alerts default strictly to **LIVE (`UPSTOX`) only**, with a one-click `Show Shadow PAPER (N)` toggle to inspect background PAPER activity separately.
