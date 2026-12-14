@@ -102,28 +102,56 @@ export class AiConsensusEngine {
     const hasDisqualifier = hardExtreme
       || allFlags.some((f) => DISQUALIFIER_FLAGS.has(f) || /OVERBOUGHT|OVERSOLD|THIN_VOL|STRETCH|CHASE|EXHAUST/i.test(f));
 
+    const FATAL_GEOMETRY_FLAGS = new Set(['INVERTED_STOP', 'INVERTED_TARGET', 'ZERO_RISK']);
+    const hasFatalGeometry = allFlags.some((f) => FATAL_GEOMETRY_FLAGS.has(f));
+    const majority = Math.floor(votes.length / 2) + 1;
+
     let verdict: 'CONFIRM' | 'CAUTION' | 'REJECT';
     let grade: 'A+' | 'A' | 'B' | 'REJECT';
     let cautionBlocked = false;
 
-    // Strict safety asymmetry: if ANY model finds a fatal flaw, or multi-model CAUTION coincides with
-    // exhaustion/thin-volume disqualifiers, block execution; otherwise allow reachable CAUTION (0.5x).
-    if (rejects.length > 0) {
+    // Majority-rule consensus:
+    // - Fatal geometry flaws (inverted stop/target) always REJECT.
+    // - Strict majority CONFIRM (>= floor(N/2)+1) approves the trade instead of letting a single
+    //   dissenting LLM veto a 4/5 or 3/4 consensus (clear margin >= 2 -> CONFIRM Grade A;
+    //   razor-thin 2/3 with 1 reject -> CAUTION Grade B at 0.5x).
+    // - When CONFIRM does not hold a majority, any REJECT or multi-caution + disqualifier blocks.
+    if (hasFatalGeometry) {
+      verdict = 'REJECT';
+      grade = 'REJECT';
+    } else if (confirms.length === votes.length) {
+      verdict = 'CONFIRM';
+      grade = 'A+';
+    } else if (confirms.length >= majority) {
+      if (rejects.length === 0) {
+        if (cautions.length >= 2 && hasDisqualifier) {
+          verdict = 'REJECT';
+          grade = 'REJECT';
+          cautionBlocked = true;
+        } else if (cautions.length >= 2 || (cautions.length >= 1 && hasDisqualifier)) {
+          verdict = 'CAUTION';
+          grade = 'B';
+        } else {
+          verdict = 'CONFIRM';
+          grade = 'A';
+        }
+      } else if (confirms.length - rejects.length >= 2) {
+        verdict = 'CONFIRM';
+        grade = 'A';
+      } else {
+        verdict = 'CAUTION';
+        grade = 'B';
+      }
+    } else if (rejects.length > 0) {
       verdict = 'REJECT';
       grade = 'REJECT';
     } else if ((cautions.length >= 2 || confirms.length === 0) && hasDisqualifier) {
       verdict = 'REJECT';
       grade = 'REJECT';
       cautionBlocked = true;
-    } else if (cautions.length >= 2 || confirms.length === 0 || (cautions.length >= 1 && hasDisqualifier)) {
+    } else {
       verdict = 'CAUTION';
       grade = 'B';
-    } else if (confirms.length === votes.length) {
-      verdict = 'CONFIRM';
-      grade = 'A+';
-    } else {
-      verdict = 'CONFIRM';
-      grade = 'A';
     }
 
     const { sizeMultiplier, blocked } = applyVerdict({

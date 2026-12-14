@@ -217,5 +217,38 @@ describe('AiConsensusEngine & Multi-Model Reviewer', () => {
     expect(consensus.blocked).toBe(false);
     expect(consensus.sizeMultiplier).toBe(0.5);
   });
+
+  it('approves trade on majority CONFIRM (e.g. 4/5) instead of letting 1 dissenting model veto', () => {
+    const engine = new AiConsensusEngine({ clock });
+    const geminiConfirm = {
+      verdict: 'CONFIRM' as const, confidence: 86, riskFlags: [], rationale: 'Clean breakout',
+      sizeMultiplier: 1, blocked: false, latencyMs: 300, model: 'gemini-3.5-flash-lite', fellBack: false,
+    };
+    const qwenReject = {
+      verdict: 'REJECT' as const, confidence: 40, riskFlags: ['MILD_CHOP'], rationale: 'Dissenting reject',
+      sizeMultiplier: 0, blocked: true, latencyMs: 400, model: 'qwen/qwen3.8-27b', fellBack: false,
+    };
+    // 4/5 CONFIRM + 1 REJECT -> CONFIRM Grade A (full size, not blocked)
+    const consensus4of5 = engine.evaluate(makeSignal(), [geminiConfirm, qwenReject]);
+    expect(consensus4of5.verdict).toBe('CONFIRM');
+    expect(consensus4of5.consensusGrade).toBe('A');
+    expect(consensus4of5.blocked).toBe(false);
+    expect(consensus4of5.sizeMultiplier).toBe(1);
+
+    // 3/5 CONFIRM + 2 REJECT -> CAUTION Grade B (0.5x, still allowed on majority)
+    const grokReject = { ...qwenReject, model: 'grok-2-latest' };
+    const consensus3of5 = engine.evaluate(makeSignal(), [qwenReject, grokReject]);
+    expect(consensus3of5.verdict).toBe('CAUTION');
+    expect(consensus3of5.consensusGrade).toBe('B');
+    expect(consensus3of5.blocked).toBe(false);
+    expect(consensus3of5.sizeMultiplier).toBe(0.5);
+
+    // Minority CONFIRM (2/5 or 3/6 with 3 rejects) -> REJECT
+    const extraReject = { ...qwenReject, model: 'extra-llm' };
+    const consensus3of6 = engine.evaluate(makeSignal(), [qwenReject, grokReject, extraReject]);
+    expect(consensus3of6.verdict).toBe('REJECT');
+    expect(consensus3of6.blocked).toBe(true);
+    expect(consensus3of6.sizeMultiplier).toBe(0);
+  });
 });
 
