@@ -38,7 +38,7 @@ describe('autonomous entry decision', () => {
 
   it('applies the user quality and reward:risk floors', () => {
     const d = decide(setup({ quality: 60, rewardRisk: 1.1 }), equity, on, paper);
-    expect(d.blockers).toEqual(expect.arrayContaining(['quality 60 < 70', 'R:R 1.10 < 1.7']));
+    expect(d.blockers).toEqual(expect.arrayContaining(['quality 60 < 70', 'R:R 1.10 < 1.5']));
   });
 
   it('waits for a setup to hold before trusting the forming bar', () => {
@@ -73,10 +73,10 @@ describe('autonomous entry decision', () => {
   it('gives PAPER its own wider caps so strategies build records fast while preventing runaway bursts', () => {
     expect(decide(setup(), equity, on, { ...paper, entriesToday: 5 }).blockers).toEqual([]);
     expect(decide(setup(), equity, on, { ...paper, entriesToday: 100 }).blockers).toContain('daily entry cap 100 reached');
-    const busy = { total: 12, byStrategy: { ORB_SUPERTREND: 4 }, bySide: { BUY: 10, SELL: 2 } };
+    const busy = { total: 12, byStrategy: { ORB_SUPERTREND: 2 }, bySide: { BUY: 10, SELL: 2 } };
     expect(decide(setup(), equity, on, { ...paper, open: busy }).blockers).toEqual([]);
     expect(decide(setup(), equity, on, { ...paper, open: { ...busy, total: 40 } }).blockers).toContain('40 positions open (max 40)');
-    expect(decide(setup(), equity, on, { ...paper, open: { ...busy, byStrategy: { ORB_SUPERTREND: 8 } } }).blockers).toContain('8 open from ORB_SUPERTREND (max 8)');
+    expect(decide(setup(), equity, on, { ...paper, open: { ...busy, byStrategy: { ORB_SUPERTREND: 3 } } }).blockers).toContain('3 open from ORB_SUPERTREND (max 3)');
     expect(decide(setup(), equity, on, { ...paper, open: { ...busy, bySide: { BUY: 20, SELL: 0 } } }).blockers).toContain('20 long positions open (max 20)');
     expect(decide(setup(), { ...equity, sector: 'Banking' }, on, { ...paper, open: { ...busy, bySector: { Banking: 8 } } }).blockers).toContain('8 open in Banking (max 8 per sector)');
     // Session caps are LIVE's; a losing record pauses a strategy only in LIVE.
@@ -146,11 +146,11 @@ describe('autonomous entry decision', () => {
     expect(canLead(withStop(0.5), equity, on, paper, upBias)).toBe(false);
     expect(canLead(withStop(1.2), equity, on, paper, upBias)).toBe(true);
     expect(canLead(withStop(0.5), equity, { ...on, minStopPct: 0 }, paper, upBias)).toBe(true);
-    // Aggressive PAPER lets a 0.75%–0.84% stop vote lead only when STOP_FLOOR is relaxed, while < 0.75% always blocks.
-    const agg = { ...on, paperAggressive: true };
+    // Aggressive PAPER lets a 0.55%–0.84% stop vote lead only when STOP_FLOOR is relaxed, while < 0.55% always blocks.
+    const agg = { ...on, minStopPct: 0.85, paperAggressive: true };
     expect(canLead(withStop(0.5), equity, { ...agg, paperRespectFilters: [] }, paper, upBias)).toBe(false);
-    expect(canLead(withStop(0.78), equity, { ...agg, paperRespectFilters: [] }, paper, upBias)).toBe(true);
-    expect(canLead(withStop(0.78), equity, { ...agg, paperRespectFilters: ['STOP_FLOOR'] }, paper, upBias)).toBe(false);
+    expect(canLead(withStop(0.65), equity, { ...agg, paperRespectFilters: [] }, paper, upBias)).toBe(true);
+    expect(canLead(withStop(0.65), equity, { ...agg, paperRespectFilters: ['STOP_FLOOR'] }, paper, upBias)).toBe(false);
   });
 
   it('ranks strategies by paper results and lets only the qualified top N trade LIVE', () => {
@@ -272,29 +272,32 @@ describe('autonomous entry decision', () => {
     expect(study.get('HTF_BIAS')).toMatchObject({ blockedTrades: 0, verdict: null });
   });
 
-  it('between the LIVE entry sessions allows 09:20–09:29 high-quality setups while blocking 11:30–13:30 midday chop and tagging MIDDAY_CHOP in PAPER', () => {
+  it('between the LIVE entry sessions enforces off-window quality floors and optional midday chop block while tagging MIDDAY_CHOP in PAPER', () => {
     expect(DEFAULT_AUTO.offWindowQuality).toBe(true);
-    expect(DEFAULT_AUTO.blockMiddayChop).toBe(true);
+    expect(DEFAULT_AUTO.blockMiddayChop).toBe(false);
+    const strictOff = { ...on, blockMiddayChop: true, offWindowMinQuality: 90, offWindowMinAgreeing: 1 };
     const openingGap = { ...liveOk, session: null, minutesIst: 565 }; // 09:25 IST
     const middayChop = { ...liveOk, session: null, minutesIst: 720 }; // 12:00 IST
     const strong = setup({ quality: 95, agreeing: ['GMMA_TREND'] });
-    expect(decide(strong, equity, on, openingGap).blockers).toEqual([]);
-    expect(decide(strong, equity, on, middayChop).blockers.join()).toMatch(/midday chop window \(11:30–13:30 IST\)/);
+    expect(decide(strong, equity, strictOff, openingGap).blockers).toEqual([]);
+    expect(decide(strong, equity, strictOff, middayChop).blockers.join()).toMatch(/midday chop window \(11:30–13:30 IST\)/);
+    // With default blockMiddayChop=false and offWindowMinQuality=70, LIVE can trade healthy midday setups while slotFilter handles losing half-hours.
+    expect(decide(setup({ quality: 75 }), equity, on, middayChop).blockers).toEqual([]);
     // Aggressive PAPER still trades midday and tags MIDDAY_CHOP so LIVE rankings stay clean.
-    const aggPaper = { ...on, paperAggressive: true, paperRespectFilters: [] };
+    const aggPaper = { ...strictOff, paperAggressive: true, paperRespectFilters: [] };
     const paperMidday = decide(setup({ quality: 85 }), equity, aggPaper, { ...paper, session: null, minutesIst: 720 });
     expect(paperMidday.blockers).toEqual([]);
     expect(paperMidday.paperSkipped).toContain('MIDDAY_CHOP');
-    expect(decide(setup({ quality: 85, agreeing: ['GMMA_TREND'] }), equity, on, openingGap).blockers.join())
+    expect(decide(setup({ quality: 85, agreeing: ['GMMA_TREND'] }), equity, strictOff, openingGap).blockers.join())
       .toMatch(/outside the entry sessions: quality 85 < 90/);
-    expect(decide(setup({ quality: 95, agreeing: [] }), equity, on, openingGap).blockers.join())
+    expect(decide(setup({ quality: 95, agreeing: [] }), equity, strictOff, openingGap).blockers.join())
       .toMatch(/outside the entry sessions: 0 other strategies agree \(needs 1\)/);
-    expect(decide(setup({ quality: 95, agreeing: ['GMMA_TREND'], conflicting: ['VWAP_PULLBACK'] }), equity, on, openingGap).blockers.join())
+    expect(decide(setup({ quality: 95, agreeing: ['GMMA_TREND'], conflicting: ['VWAP_PULLBACK'] }), equity, strictOff, openingGap).blockers.join())
       .toMatch(/1 strategy disagrees/);
     // Inside a session, and in PAPER, the ordinary floors apply.
-    expect(decide(setup({ quality: 85 }), equity, on, { ...liveOk, session: 'MORNING' as const, entriesBySession: { MORNING: 0, AFTERNOON: 0 } }).blockers).toEqual([]);
-    expect(decide(setup({ quality: 85 }), equity, on, { ...paper, session: null }).blockers).toEqual([]);
-    expect(decide(setup({ quality: 85 }), equity, { ...on, offWindowQuality: false }, openingGap).blockers).toEqual([]);
+    expect(decide(setup({ quality: 85 }), equity, strictOff, { ...liveOk, session: 'MORNING' as const, entriesBySession: { MORNING: 0, AFTERNOON: 0 } }).blockers).toEqual([]);
+    expect(decide(setup({ quality: 85 }), equity, strictOff, { ...paper, session: null }).blockers).toEqual([]);
+    expect(decide(setup({ quality: 85 }), equity, { ...strictOff, offWindowQuality: false }, openingGap).blockers).toEqual([]);
   });
 
   it('in LIVE, a paper-ranked strategy may lead without approval; others still need it', () => {
@@ -315,7 +318,7 @@ describe('autonomous entry decision', () => {
     expect(decide(setup(strong), equity, on, unranked).blockers).toEqual([]);
     expect(decide(setup({ ...strong, agreeing: [] }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
     expect(decide(setup({ ...strong, conflicting: ['VWAP_PULLBACK'] }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
-    expect(decide(setup({ ...strong, quality: 90 }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
+    expect(decide(setup({ ...strong, quality: 85 }), equity, on, unranked).blockers.join()).toMatch(/or a strong setup/);
     expect(decide(setup(strong), equity, { ...on, liveStrongOverride: false }, unranked).blockers.join()).toMatch(/not in the top 10/);
   });
 
@@ -361,19 +364,20 @@ describe('autonomous entry decision', () => {
     const paperDecision = decide(setup(tightIndexStop), index, aggPaper, paper);
     expect(paperDecision.route).toBe('FNO');
     expect(paperDecision.blockers).toEqual([]);
-    // Cash equity stops: < 0.75% hard-blocks in both PAPER and LIVE (prevents micro-stop vote hijacking);
-    // 0.75%–0.84% passes aggressive PAPER tagged STOP_FLOOR and blocks in LIVE (min 0.85%).
-    const microCash = decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, { ...aggPaper, paperRespectFilters: [] }, paper);
-    expect(microCash.blockers.join()).toMatch(/below 0\.75% minimum viable floor/);
+    // Cash equity stops: < 0.55% hard-blocks in both PAPER and LIVE (prevents micro-stop vote hijacking);
+    // 0.55%–0.84% passes aggressive PAPER tagged STOP_FLOOR and blocks in LIVE when minStopPct is 0.85%.
+    const strictStop = { ...aggPaper, minStopPct: 0.85 };
+    const microCash = decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, { ...strictStop, paperRespectFilters: [] }, paper);
+    expect(microCash.blockers.join()).toMatch(/below 0\.55% minimum viable floor/);
     const microVote = {
       strategyId: 'VWAP_PULLBACK', name: 'VWAP', style: 'INTRADAY' as const, side: 'BUY' as const, confidence: 90, reasons: [],
       signal: { entry: 10_000, stopLoss: 9_970, target: 10_060, side: 'BUY' } as never,
     };
-    expect(canLead(microVote, equity, { ...aggPaper, paperRespectFilters: [] }, paper, upBias)).toBe(false);
-    const tightCash = decide(setup({ entry: 100, stopLoss: 99.2, target: 101.6, rewardRisk: 2 }), equity, { ...aggPaper, paperRespectFilters: [] }, paper);
+    expect(canLead(microVote, equity, { ...strictStop, paperRespectFilters: [] }, paper, upBias)).toBe(false);
+    const tightCash = decide(setup({ entry: 100, stopLoss: 99.2, target: 101.6, rewardRisk: 2 }), equity, { ...strictStop, paperRespectFilters: [] }, paper);
     expect(tightCash.blockers).toEqual([]);
     expect(tightCash.paperSkipped).toContain('STOP_FLOOR');
-    expect(decide(setup({ entry: 100, stopLoss: 99.2, target: 101.6, rewardRisk: 2 }), equity, aggPaper, { ...paper, mode: 'LIVE' as const }).blockers.join()).toMatch(/min 0\.85%/);
+    expect(decide(setup({ entry: 100, stopLoss: 99.2, target: 101.6, rewardRisk: 2 }), equity, strictStop, { ...paper, mode: 'LIVE' as const }).blockers.join()).toMatch(/min 0\.85%/);
     // In LIVE, F&O stays blocked when segments.fno is off and uses the separate FNO ranking when on.
     const liveFnoOnly = {
       ...paper,
@@ -457,7 +461,7 @@ describe('portfolio limits and strategy gating', () => {
     } = DEFAULT_AUTO;
     const parsed = AutoConfigSchema.parse(old);
     expect([parsed.maxOpenPositions, parsed.maxPerStrategy, parsed.maxSameSide, parsed.trailStop, parsed.pauseLosingStrategies, parsed.minNetRewardRisk, parsed.skipFailedStrategies])
-      .toEqual([5, 2, 3, false, true, 1.25, true]);
+      .toEqual([5, 2, 3, false, true, 1.15, true]);
     // A config saved before the direction filter existed trades buy only after the upgrade.
     const { tradeSide: _h, autoUniverse: _i, autoUniverseSize: _j, autoUniverseMinTurnoverCr: _k, ...older } = DEFAULT_AUTO;
     expect(AutoConfigSchema.parse(older)).toMatchObject({ tradeSide: 'BUY', autoUniverse: true, autoUniverseSize: 15 });
@@ -486,8 +490,11 @@ describe('portfolio limits and strategy gating', () => {
     // Cash equity intraday entries before 09:25 IST are blocked in both PAPER and LIVE; 09:25+ is allowed.
     expect(decide(setup(), equity, on, { ...paper, minutesIst: 560 }).blockers.join()).toMatch(/opening whip window \(09:15–09:24 IST\)/);
     expect(decide(setup(), equity, on, { ...paper, minutesIst: 565 }).blockers).toEqual([]);
-    // Default aggressive PAPER respects the 4 proven structural loss traps while staying aggressive across all 36 strategies.
-    expect(DEFAULT_AUTO.paperRespectFilters).toEqual(['DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY']);
+    // Default aggressive PAPER respects DAILY_TREND and LATE_ENTRY while staying aggressive across all 36 strategies.
+    expect(DEFAULT_AUTO.paperRespectFilters).toEqual(['DAILY_TREND', 'LATE_ENTRY']);
+    // 15-minute strategies never go stale mid-bar even when maxSetupAgeMin is set to 10.
+    expect(decide(setup({ primaryStrategyId: 'INSIDE_BAR_15M', stableSeconds: 12 * 60 }), equity, { ...on, maxSetupAgeMin: 10 }, paper).blockers).toEqual([]);
+    expect(decide(setup({ primaryStrategyId: 'INSIDE_BAR_15M', stableSeconds: 19 * 60 }), equity, { ...on, maxSetupAgeMin: 10 }, paper).blockers.join()).toContain('stale');
   });
 });
 
@@ -704,7 +711,7 @@ describe('session discipline', () => {
     const { paperCapital: _omit, ...legacy } = DEFAULT_AUTO;
     expect(DEFAULT_AUTO.paperCapital).toBe(200_000);
     expect(DEFAULT_AUTO.targetR).toBe(1.9);
-    expect(DEFAULT_AUTO.minRewardRisk).toBe(1.7);
+    expect(DEFAULT_AUTO.minRewardRisk).toBe(1.5);
     expect(DEFAULT_AUTO.liveTopStrategies).toBe(10);
     expect(AutoConfigSchema.parse(legacy).paperCapital).toBe(200_000);
     expect(AutoConfigSchema.parse({ ...legacy, paperCapital: 500_000 }).paperCapital).toBe(500_000);
@@ -762,12 +769,12 @@ describe('session discipline', () => {
     });
     expect(snapped.target).toBeCloseTo(101.6, 2); // 101.8 - 0.1 * 2 = 101.6 (0.8R)
     expect(snapped.rewardRisk).toBe(0.8);
-    expect(decide({ ...setup(), target: snapped.target, rewardRisk: snapped.rewardRisk }, equity, on, paper).blockers).toContain('R:R 0.80 < 1.7');
+    expect(decide({ ...setup(), target: snapped.target, rewardRisk: snapped.rewardRisk }, equity, on, paper).blockers).toContain('R:R 0.80 < 1.5');
 
-    // Late-afternoon entry cutoff (13:45 IST = 825 min) blocks cash equity intraday but leaves F&O and swing open.
-    expect(decide(setup(), equity, on, { ...paper, minutesIst: 825 }).blockers.join()).toContain('past 13:45 IST intraday entry cutoff');
-    expect(decide(setup(), equity, on, { ...paper, minutesIst: 820 }).blockers).toEqual([]);
-    expect(decide(setup(), index, { ...on, segments: { ...on.segments, fno: true } }, { ...paper, minutesIst: 840 }).blockers).toEqual([]);
+    // Late-afternoon entry cutoff (14:35 IST = 875 min) blocks cash equity intraday but leaves F&O and swing open.
+    expect(decide(setup(), equity, on, { ...paper, minutesIst: 875 }).blockers.join()).toContain('past 14:35 IST intraday entry cutoff');
+    expect(decide(setup(), equity, on, { ...paper, minutesIst: 870 }).blockers).toEqual([]);
+    expect(decide(setup(), index, { ...on, segments: { ...on.segments, fno: true } }, { ...paper, minutesIst: 880 }).blockers).toEqual([]);
   });
 });
 
@@ -817,13 +824,13 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
   });
 
   it('ranks strategies for LIVE only on trades LIVE\'s own filters would have taken', () => {
-    const cfg = { ...DEFAULT_AUTO, marketFilter: false, relativeStrength: true, htfBias: true, entryLocationFilter: true };
+    const cfg = { ...DEFAULT_AUTO, marketFilter: false, relativeStrength: true, htfBias: true, entryLocationFilter: true, blockMiddayChop: true };
     expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY', 'LOW_RR', 'MIDDAY_CHOP', 'OPTION_BIAS', 'OPTION_COST', 'REENTRY', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH', 'WEAK_SLOT']);
     expect(rankEligible(['MIDDAY_CHOP'], cfg)).toBe(false);
     expect(rankEligible(['MIDDAY_CHOP'], { ...cfg, blockMiddayChop: false })).toBe(true);
-    // Aggressive PAPER tags LOW_RR (1.25 <= R:R < 1.7) and LATE_ENTRY (>= 13:45 IST) instead of blocking, while LIVE blocks both and excludes them from LIVE ranking.
+    // Aggressive PAPER tags LOW_RR (1.25 <= R:R < 1.5) and LATE_ENTRY (>= 14:35 IST) instead of blocking, while LIVE blocks both and excludes them from LIVE ranking.
     const aggPaper = { ...on, paperAggressive: true, paperRespectFilters: [] };
-    const lowRrLate = decide(setup({ rewardRisk: 1.45 }), equity, aggPaper, { ...paper, minutesIst: 840 });
+    const lowRrLate = decide(setup({ rewardRisk: 1.45 }), equity, aggPaper, { ...paper, minutesIst: 880 });
     expect(lowRrLate.blockers).toEqual([]);
     expect(lowRrLate.paperSkipped).toEqual(expect.arrayContaining(['LOW_RR', 'LATE_ENTRY']));
     expect(rankEligible(['LOW_RR'], cfg)).toBe(false);
@@ -941,8 +948,8 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
     expect(filterStudy([]).map((r) => r.filter)).toContain('DAILY_TREND');
   });
 
-  it('defaults intraday exits to the calibrated R trail (0.95R / 0.55R) and the 0.85% LIVE stop floor', () => {
-    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 0.95, trailGapR: 0.55, runnerTargetR: 0, minStopDailyAtr: 0.2, minStopPct: 0.85, slotFilter: true, onePerSymbolDay: true, liveEvidenceSizing: true, entryLocationFilter: true, dailyTrendFilter: true, minRelStrengthPct: 0.25, offWindowQuality: true, blockMiddayChop: true });
+  it('defaults intraday exits to the calibrated R trail (0.95R / 0.55R) and the 0.55% LIVE stop floor', () => {
+    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 0.95, trailGapR: 0.55, runnerTargetR: 0, minStopDailyAtr: 0.12, minStopPct: 0.55, slotFilter: true, onePerSymbolDay: true, liveEvidenceSizing: true, entryLocationFilter: true, dailyTrendFilter: true, minRelStrengthPct: 0.25, offWindowQuality: true, blockMiddayChop: false });
     expect(AutoConfigSchema.parse({ ...DEFAULT_AUTO, exitMode: undefined }).exitMode).toBe('TRAIL_R');
   });
 

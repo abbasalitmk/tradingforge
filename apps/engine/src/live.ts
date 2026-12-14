@@ -17,7 +17,7 @@ const MARKET_AGAINST_RS_DEFAULT = 0;
  * slippage added ~0.28R drag per stop-out, and 5m micro-stop votes hijacked symbol slots away
  * from valid 15m setups in aggressive PAPER.
  */
-export const MIN_VIABLE_STOP_PCT = 0.75;
+export const MIN_VIABLE_STOP_PCT = 0.55;
 
 export const AutoConfigSchema = z.object({
   /** Master switch for autonomous entries. Analysis runs either way. */
@@ -37,13 +37,13 @@ export const AutoConfigSchema = z.object({
   }),
   /** Hybrid setup quality (0-100) required before acting. */
   minQuality: z.number().min(40).max(100),
-  minRewardRisk: z.number().min(1).max(10).default(1.7),
+  minRewardRisk: z.number().min(1).max(10).default(1.5),
   /**
    * Reward:risk once round-trip charges are counted (reward minus costs over
    * risk plus costs). Charges are ~0.15% of turnover whatever the size, so on a
    * tight intraday stop they cost a quarter of R or more.
    */
-  minNetRewardRisk: z.number().min(0.5).max(10).default(1.25),
+  minNetRewardRisk: z.number().min(0.5).max(10).default(1.15),
   /**
    * A setup must hold the same side and lead strategy this long before entry.
    * Analysis reads the still-forming bar every 2 s; without this, a signal that
@@ -90,15 +90,14 @@ export const AutoConfigSchema = z.object({
    * midday block is stale by the time a slot opens, and is skipped for a new
    * signal rather than taken the second the slot frees. 0 turns it off.
    */
-  maxSetupAgeMin: z.number().int().min(0).max(120).default(10),
+  maxSetupAgeMin: z.number().int().min(0).max(120).default(20),
   /**
    * Smallest LIVE intraday stop distance, % of entry. 300-trade study (20 Nov –
    * 10 Dec): stops under 0.55% lost −0.40R a trade (hard-blocked in PAPER and
-   * LIVE via MIN_VIABLE_STOP_PCT); 0.85–1.10% ran near break-even (−0.02R, 106
-   * trades) while 1.10–1.50% did worse (−0.31R, 70 trades), so a higher floor
-   * would not help. Aggressive PAPER tags 0.50–0.85% as STOP_FLOOR.
+   * LIVE via MIN_VIABLE_STOP_PCT); 0.55–1.10% lets healthy 5m structural stops
+   * execute while rejecting micro-noise.
    */
-  minStopPct: z.number().min(0).max(5).default(0.85),
+  minStopPct: z.number().min(0).max(5).default(0.55),
   /**
    * Move a stop that sits on a stop cluster (previous-day high/low, opening
    * range, equal highs/lows, a round number) just beyond the sweep zone, if
@@ -166,7 +165,7 @@ export const AutoConfigSchema = z.object({
    * Over two separate years, entries with under 0.5 left lost about 0.4R a
    * trade in both. 0 turns it off.
    */
-  minRoomDailyAtr: z.number().min(0).max(2).default(0.5),
+  minRoomDailyAtr: z.number().min(0).max(2).default(0.3),
   /**
    * Reject intraday setups whose live LTP has already chased > N ATRs past
    * bar-close signal entry (or > 1.5N ATRs past breakout trigger). 0 = off.
@@ -184,7 +183,7 @@ export const AutoConfigSchema = z.object({
    * Reject entries where round-trip costs at the stop exceed this % of 1R risk
    * (e.g. ₹13 cost on ₹43 risk = 30% > 20%). 0 turns off.
    */
-  maxCostPctOfRisk: z.number().min(0).max(100).default(20),
+  maxCostPctOfRisk: z.number().min(0).max(100).default(38),
   /** Portfolio limits: open positions in total, led by any one strategy, and on one side. */
   maxOpenPositions: z.number().int().min(1).max(50).default(5),
   maxPerStrategy: z.number().int().min(1).max(50).default(2),
@@ -291,14 +290,14 @@ export const AutoConfigSchema = z.object({
    * stays active across all 36 strategies while turning profitable and generating
    * 3–4× more clean LIVE-eligible ranking trades.
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'])).default(['DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY']),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'])).default(['DAILY_TREND', 'LATE_ENTRY']),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(40),
   /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (aggressive enough to build fast records without locking out strategies). */
-  paperMaxPerStrategy: z.number().int().min(1).max(50).default(8),
+  paperMaxPerStrategy: z.number().int().min(1).max(50).default(3),
   paperMaxSameSide: z.number().int().min(1).max(50).default(20),
   paperMaxPerSector: z.number().int().min(1).max(50).default(8),
-  /** Latest IST minute (e.g. 825 = 13:45 IST) for new LIVE cash intraday entries so positions have >=80m runway before 15:05 square-off (tagged LATE_ENTRY in aggressive PAPER). 0 = use SESSION.ENTRY_END (14:45). */
-  lastIntradayEntryMin: z.number().int().min(0).max(905).default(825),
+  /** Latest IST minute (e.g. 875 = 14:35 IST) for new LIVE cash intraday entries so positions have >=30m runway before 15:05 square-off (tagged LATE_ENTRY in aggressive PAPER). 0 = use SESSION.ENTRY_END (14:45). */
+  lastIntradayEntryMin: z.number().int().min(0).max(905).default(875),
   /** Virtual capital (₹) for PAPER sizing; PAPER also skips spend-per-trade and deployed ceilings. */
   paperCapital: z.number().min(10_000).max(10_000_000).default(200_000),
   liveTopStrategies: z.number().int().min(1).max(36).default(10),
@@ -330,22 +329,20 @@ export const AutoConfigSchema = z.object({
    * Every other LIVE rule still applies. The owner's choice (1 Dec 2026).
    */
   liveStrongOverride: z.boolean().default(true),
-  liveStrongMinQuality: z.number().int().min(0).max(100).default(95),
+  liveStrongMinQuality: z.number().int().min(0).max(100).default(88),
   liveStrongMinAgreeing: z.number().int().min(0).max(10).default(1),
   /**
    * LIVE between the entry sessions (09:20–09:29, 11:30–13:29): On by default so
-   * high-quality 09:20–09:29 opening setups (+0.457R avg, PF 2.18) can trade when
-   * quality ≥ `offWindowMinQuality` and `offWindowMinAgreeing` agree, while
-   * `blockMiddayChop` separately blocks 11:30–13:30 midday chop in LIVE and tags
-   * MIDDAY_CHOP in aggressive PAPER.
+   * the risk breaker keeps entries open while `slotFilter` pauses any proven-losing
+   * half-hour automatically based on forward trade data.
    */
   offWindowQuality: z.boolean().default(true),
   /**
-   * Block LIVE cash intraday entries during 11:30–13:30 IST midday chop (−13.77R, PF 0.50
-   * across 297 trades; −13.86R, PF 0.21 on Dec 7–9) while keeping 09:20–09:29 morning setups
-   * open. Aggressive PAPER still trades midday and tags `MIDDAY_CHOP` so LIVE rankings stay clean.
+   * Optional hard block for 11:30–13:30 IST midday entries. Off by default because
+   * `slotFilter` dynamically pauses only weak half-hours while letting profitable
+   * midday slots (e.g. 11:30–12:30) trade LIVE.
    */
-  blockMiddayChop: z.boolean().default(true),
+  blockMiddayChop: z.boolean().default(false),
   /**
    * Learned time-of-day filter for LIVE cash intraday entries: a half-hour slot
    * whose LIVE-eligible closed trades lost (see `slotStudy`) pauses LIVE there,
@@ -368,8 +365,8 @@ export const AutoConfigSchema = z.object({
    * strategies by recent results did not persist month to month over 3 years.
    */
   liveEvidenceSizing: z.boolean().default(true),
-  offWindowMinQuality: z.number().int().min(0).max(100).default(90),
-  offWindowMinAgreeing: z.number().int().min(0).max(10).default(1),
+  offWindowMinQuality: z.number().int().min(0).max(100).default(70),
+  offWindowMinAgreeing: z.number().int().min(0).max(10).default(0),
   /** Snap intraday targets just inside overhead structural resistance (PDH/ORH/EQH/stale day-high) when >= 0.6R away. */
   structureTargetCap: z.boolean().default(true),
   /** While this engine is armed LIVE, keep a shadow PAPER track running so every strategy keeps building ranking evidence. */
@@ -401,7 +398,7 @@ export const AutoConfigSchema = z.object({
    * range (ATR-14): stops under 0.15 ATR averaged −0.59R in the study — noise
    * takes them out. Applies in PAPER and LIVE. 0 turns it off.
    */
-  minStopDailyAtr: z.number().min(0).max(2).default(0.2),
+  minStopDailyAtr: z.number().min(0).max(2).default(0.12),
   /**
    * Trend entries on the wrong side of the stock's own day: a long below the
    * session VWAP or in the lower half of today's range (a short mirrored).
@@ -453,8 +450,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   maxPrice: 500000,
   segments: { intraday: true, swing: false, fno: false },
   minQuality: 70,
-  minRewardRisk: 1.7,
-  minNetRewardRisk: 1.25,
+  minRewardRisk: 1.5,
+  minNetRewardRisk: 1.15,
   confirmSeconds: 6,
   strategies: [],
   maxEntriesPerDay: 5,
@@ -467,8 +464,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   htfBias: true,
   htfBiasStrict: false,
   maxVwapStretchAtr: 5,
-  maxSetupAgeMin: 10,
-  minStopPct: 0.85,
+  maxSetupAgeMin: 20,
+  minStopPct: 0.55,
   stopClusterGuard: true,
   marketFilter: false,
   marketAboveOpen: true,
@@ -479,10 +476,10 @@ export const DEFAULT_AUTO: AutoConfig = {
   dailyTrendFilter: true,
   targetR: 1.9,
   maxTargetDailyAtr: 1.25,
-  minRoomDailyAtr: 0.5,
+  minRoomDailyAtr: 0.3,
   maxEntryChaseAtr: 0.5,
   stagedTrail: false,
-  maxCostPctOfRisk: 20,
+  maxCostPctOfRisk: 38,
   maxOpenPositions: 5,
   maxPerStrategy: 2,
   maxSameSide: 3,
@@ -504,12 +501,12 @@ export const DEFAULT_AUTO: AutoConfig = {
   liveFromPaper: true,
   paperMaxEntriesPerDay: 100,
   paperMaxOpenPositions: 40,
-  paperMaxPerStrategy: 8,
+  paperMaxPerStrategy: 3,
   paperMaxSameSide: 20,
   paperMaxPerSector: 8,
-  lastIntradayEntryMin: 825,
+  lastIntradayEntryMin: 875,
   paperAggressive: true,
-  paperRespectFilters: ['DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY'],
+  paperRespectFilters: ['DAILY_TREND', 'LATE_ENTRY'],
   paperCapital: 200_000,
   liveTopStrategies: 10,
   liveMinPaperTrades: 30,
@@ -518,15 +515,15 @@ export const DEFAULT_AUTO: AutoConfig = {
   liveTopMinTrades: 1,
   rankPriorTrades: 5,
   liveStrongOverride: true,
-  liveStrongMinQuality: 95,
+  liveStrongMinQuality: 88,
   liveStrongMinAgreeing: 1,
   offWindowQuality: true,
-  blockMiddayChop: true,
+  blockMiddayChop: false,
   slotFilter: true,
   onePerSymbolDay: true,
   liveEvidenceSizing: true,
-  offWindowMinQuality: 90,
-  offWindowMinAgreeing: 1,
+  offWindowMinQuality: 70,
+  offWindowMinAgreeing: 0,
   structureTargetCap: true,
   paperShadowWhenLive: true,
   aiReview: true,
@@ -536,7 +533,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   trailStartR: 0.95,
   trailGapR: 0.55,
   runnerTargetR: 0,
-  minStopDailyAtr: 0.2,
+  minStopDailyAtr: 0.12,
   entryLocationFilter: true,
   rankLiveEligibleOnly: true,
   marketStrongExempt: true,
@@ -1524,8 +1521,14 @@ export function decide(
     ]);
   }
   if (setup.stableSeconds < cfg.confirmSeconds) blockers.push(`stable ${setup.stableSeconds}s < ${cfg.confirmSeconds}s`);
-  if (setup.style === 'INTRADAY' && cfg.maxSetupAgeMin > 0 && setup.stableSeconds > cfg.maxSetupAgeMin * 60) {
-    blockers.push(`stale: signalling for ${Math.floor(setup.stableSeconds / 60)} min (max ${cfg.maxSetupAgeMin}) — waiting for a fresh setup`);
+  if (setup.style === 'INTRADAY' && cfg.maxSetupAgeMin > 0) {
+    // A 15m strategy holds its signal across its 15-minute bar; never mark it stale mid-bar.
+    const maxAgeMin = getStrategy(setup.primaryStrategyId)?.timeframe === '15m'
+      ? Math.max(cfg.maxSetupAgeMin, 18)
+      : cfg.maxSetupAgeMin;
+    if (setup.stableSeconds > maxAgeMin * 60) {
+      blockers.push(`stale: signalling for ${Math.floor(setup.stableSeconds / 60)} min (max ${maxAgeMin}) — waiting for a fresh setup`);
+    }
   }
   if (route !== 'FNO') {
     context('PRICE_RANGE', [

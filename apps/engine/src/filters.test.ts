@@ -82,7 +82,7 @@ describe('production AutoPilot filters', () => {
     ['re-entry cooldown', () => blockers({}, { reentryWaitSec: () => 120 }), /re-entry cooldown: X closed recently, 120s left/],
     ['LIVE: 5 positions open', () => blockers({}, { mode: 'LIVE' as const, paperLive: () => true, open: { total: 5, byStrategy: {}, bySide: { BUY: 2, SELL: 3 }, bySector: {} } }), /5 positions open \(max 5\)/],
     ['PAPER: 40 positions open', () => blockers({}, { open: { total: 40, byStrategy: {}, bySide: { BUY: 20, SELL: 20 }, bySector: {} } }), /40 positions open \(max 40\)/],
-    ['PAPER: 8 from the same strategy', () => blockers({}, { open: { total: 8, byStrategy: { GAP_AND_GO: 8 }, bySide: { BUY: 8, SELL: 0 }, bySector: {} } }), /8 open from GAP_AND_GO \(max 8\)/],
+    ['PAPER: 3 from the same strategy', () => blockers({}, { open: { total: 3, byStrategy: { GAP_AND_GO: 3 }, bySide: { BUY: 3, SELL: 0 }, bySector: {} } }), /3 open from GAP_AND_GO \(max 3\)/],
     ['LIVE: 2 from the same strategy', () => blockers({}, { mode: 'LIVE' as const, paperLive: () => true, open: { total: 2, byStrategy: { GAP_AND_GO: 2 }, bySide: { BUY: 2, SELL: 0 }, bySector: {} } }), /2 open from GAP_AND_GO \(max 2\)/],
     ['strategy outside an enabled list', () => blockers({ primaryStrategyId: 'GMMA_TREND' }, {}, { strategies: ['GAP_AND_GO'] }), /GMMA_TREND not enabled/],
     ['LIVE: 3 longs open', () => blockers({}, { mode: 'LIVE' as const, paperLive: () => true, open: { total: 3, byStrategy: {}, bySide: { BUY: 3, SELL: 0 }, bySector: {} } }), /3 long positions open \(max 3\)/],
