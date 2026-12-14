@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 
@@ -490,8 +490,16 @@ describe('portfolio limits and strategy gating', () => {
     // Cash equity intraday entries before 09:25 IST are blocked in both PAPER and LIVE; 09:25+ is allowed.
     expect(decide(setup(), equity, on, { ...paper, minutesIst: 560 }).blockers.join()).toMatch(/opening whip window \(09:15–09:24 IST\)/);
     expect(decide(setup(), equity, on, { ...paper, minutesIst: 565 }).blockers).toEqual([]);
-    // Default aggressive PAPER respects DAILY_TREND and LATE_ENTRY while staying aggressive across all 36 strategies.
-    expect(DEFAULT_AUTO.paperRespectFilters).toEqual(['DAILY_TREND', 'LATE_ENTRY']);
+    // Default aggressive PAPER respects DAILY_TREND, ENTRY_LOCATION, and LATE_ENTRY while staying aggressive across all 36 strategies.
+    expect(DEFAULT_AUTO.paperRespectFilters).toEqual(['DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']);
+    // Breakout-only retest entry: breakout strategies rest for a retest, pullback strategies fill immediately.
+    expect(shouldRetestEntry('ORB_SUPERTREND', DEFAULT_AUTO)).toBe(true);
+    expect(shouldRetestEntry('BB_SQUEEZE_BREAKOUT', DEFAULT_AUTO)).toBe(true);
+    expect(shouldRetestEntry('INSIDE_BAR_15M', DEFAULT_AUTO)).toBe(true);
+    expect(shouldRetestEntry('VWAP_PULLBACK', DEFAULT_AUTO)).toBe(false);
+    expect(shouldRetestEntry('GAP_PULLBACK_15M', DEFAULT_AUTO)).toBe(false);
+    expect(shouldRetestEntry('VWAP_PULLBACK', { retestEntry: true, retestBreakoutsOnly: false })).toBe(true);
+    expect(shouldRetestEntry('ORB_SUPERTREND', { retestEntry: false, retestBreakoutsOnly: true })).toBe(false);
     // 15-minute strategies never go stale mid-bar even when maxSetupAgeMin is set to 10.
     expect(decide(setup({ primaryStrategyId: 'INSIDE_BAR_15M', stableSeconds: 12 * 60 }), equity, { ...on, maxSetupAgeMin: 10 }, paper).blockers).toEqual([]);
     expect(decide(setup({ primaryStrategyId: 'INSIDE_BAR_15M', stableSeconds: 19 * 60 }), equity, { ...on, maxSetupAgeMin: 10 }, paper).blockers.join()).toContain('stale');
@@ -572,17 +580,36 @@ describe('session discipline', () => {
 
   it('measures how long a signal has stood from earlier closed bars, on first sight', () => {
     const def = getStrategy('ORB_SUPERTREND')!;
-    // Seed 13: a session where ORB (morning-only and chase-capped since 3 Dec 2026) holds a BUY for three bars.
-    const bars = intraday('2026-01-05', 8, { seed: 13, start: 1000, drift: 0.0006, vol: 0.003, volume: 20_000 });
+    // Deterministic 2-bar decisive ORB breakout (quiet prior days + 09:15–09:30 range + 2 strong breakout bars).
+    const dayOpen = (date: string) => Date.parse(`${date}T09:15:00+05:30`);
+    const mk = (ts: number, close: number, open: number, high: number, low: number, volume: number) =>
+      ({ ts, open, high, low, close, volume });
+    const quiet = (date: string) => Array.from({ length: 75 }, (_, k) => {
+      const p = 100 + Math.sin(k * 0.9) * 0.3;
+      return mk(dayOpen(date) + k * 300_000, p, p - 0.05, p + 0.25, p - 0.25, 1000);
+    });
+    const t0 = dayOpen('2026-09-14');
+    const today = [
+      mk(t0, 100, 99.9, 100.5, 99.6, 1000),
+      mk(t0 + 300_000, 100.2, 100, 100.4, 99.5, 1000),
+      mk(t0 + 600_000, 99.9, 100.2, 100.3, 99.7, 1000),
+      ...Array.from({ length: 6 }, (_, k) => {
+        const p = 100 + Math.sin(k * 1.3) * 0.15;
+        return mk(t0 + (3 + k) * 300_000, p, p - 0.05, p + 0.2, p - 0.2, 1000);
+      }),
+      mk(t0 + 9 * 300_000, 100.62, 100.3, 100.66, 100.25, 3000),
+      mk(t0 + 10 * 300_000, 100.68, 100.5, 100.72, 100.45, 3000),
+    ];
+    const bars = [...quiet('2026-09-10'), ...quiet('2026-09-11'), ...today];
     const fires = (i: number) => def.create().evaluate({
       instrumentKey: 'K', symbol: 'S', candles: bars.slice(0, i + 1), higherTf: [], clock: new FixedClock(new Date(closeOf(bars[i]!, '5m'))),
     });
-    // A bar where ORB fired on this bar and the one before it (freshBars = 2).
-    const i = bars.findIndex((_, k) => k > 1 && [k, k - 1].every((j) => fires(j)?.side === 'BUY'));
-    expect(i).toBeGreaterThan(0);
-    const age = signalAgeMs('ORB_SUPERTREND', 'BUY', bars.slice(0, i + 1), [], undefined, 5, { instrumentKey: 'K', symbol: 'S' });
+    const lastIdx = bars.length - 1;
+    expect(fires(lastIdx - 1)?.side).toBe('BUY');
+    expect(fires(lastIdx)?.side).toBe('BUY');
+    const age = signalAgeMs('ORB_SUPERTREND', 'BUY', bars, [], undefined, 5, { instrumentKey: 'K', symbol: 'S' });
     expect(age).toBeGreaterThanOrEqual(5 * 60_000);
-    expect(signalAgeMs('ORB_SUPERTREND', 'SELL', bars.slice(0, i + 1), [], undefined, 5, { instrumentKey: 'K', symbol: 'S' })).toBe(0);
+    expect(signalAgeMs('ORB_SUPERTREND', 'SELL', bars, [], undefined, 5, { instrumentKey: 'K', symbol: 'S' })).toBe(0);
   });
 
   it('needs an intraday stop wide enough that charges do not eat the edge', () => {
@@ -614,9 +641,9 @@ describe('session discipline', () => {
     expect(decide(setup({ marketSide: 'SELL' }), equity, withMarket, paper).blockers.join()).toContain('NIFTY is falling — no longs');
     expect(decide(setup({ marketSide: null }), equity, withMarket, paper).blockers.join()).toContain('no clear direction');
     expect(decide(setup({ relStrengthPct: -0.4 }), equity, withMarket, paper).blockers.join()).toContain('-0.40% vs NIFTY — weaker than required');
-    // Leader margin (minRelStrengthPct = 0.25% default): +0.10% vs NIFTY is too weak, +0.30% passes.
-    expect(decide(setup({ relStrengthPct: 0.10 }), equity, withMarket, paper).blockers.join()).toContain('+0.10% vs NIFTY — weaker than required');
-    expect(decide(setup({ relStrengthPct: 0.30 }), equity, withMarket, paper).blockers).toEqual([]);
+    // Leader margin (minRelStrengthPct = 0.50% default): +0.30% vs NIFTY is too weak, +0.60% passes.
+    expect(decide(setup({ relStrengthPct: 0.30 }), equity, withMarket, paper).blockers.join()).toContain('+0.30% vs NIFTY — weaker than required');
+    expect(decide(setup({ relStrengthPct: 0.60 }), equity, withMarket, paper).blockers).toEqual([]);
     // Without market data at all, nothing trades blind when marketFilter is enabled.
     const { marketSide: _m, ...blind } = setup();
     expect(decide(blind, equity, withMarket, paper).blockers.join()).toContain('NIFTY data unavailable');
@@ -948,8 +975,8 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
     expect(filterStudy([]).map((r) => r.filter)).toContain('DAILY_TREND');
   });
 
-  it('defaults intraday exits to the calibrated R trail (0.95R / 0.55R) and the 0.55% LIVE stop floor', () => {
-    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 0.95, trailGapR: 0.55, runnerTargetR: 0, minStopDailyAtr: 0.12, minStopPct: 0.55, slotFilter: true, onePerSymbolDay: true, liveEvidenceSizing: true, entryLocationFilter: true, dailyTrendFilter: true, minRelStrengthPct: 0.25, offWindowQuality: true, blockMiddayChop: false });
+  it('defaults intraday exits to the calibrated R trail (1.0R / 0.4R), stall exit, breakout retest, and 0.55% LIVE stop floor', () => {
+    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 1.0, trailGapR: 0.4, runnerTargetR: 0, minStopDailyAtr: 0.12, minStopPct: 0.55, slotFilter: true, onePerSymbolDay: true, liveEvidenceSizing: true, entryLocationFilter: true, dailyTrendFilter: true, minRelStrengthPct: 0.5, offWindowQuality: true, blockMiddayChop: false, stallExit: true, stallBars: 6, stallMinR: 0.3, retestEntry: true, retestAtr: 0.2, retestBreakoutsOnly: true });
     expect(AutoConfigSchema.parse({ ...DEFAULT_AUTO, exitMode: undefined }).exitMode).toBe('TRAIL_R');
   });
 

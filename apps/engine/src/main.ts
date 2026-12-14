@@ -35,7 +35,7 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, repriceToMarket,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, repriceToMarket, shouldRetestEntry,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
@@ -715,9 +715,10 @@ async function enterEquity(
   if (engine.trader.holds(key, broker)) return { ok: false, reason: 'already holding' };
   if (!engine.verdict(sharedRiskInputs(engine), broker).allowEntries) return { ok: false, reason: 'circuit breaker tripped' };
 
-  // Retest entry: rest the order back toward the breakout trigger instead of buying the candle top.
+  // Retest entry: rest breakout orders slightly back toward the trigger instead of buying the spike top,
+  // while pullback strategies enter immediately (when retestBreakoutsOnly is on).
   const tfMin = getStrategy(meta.strategyId)?.timeframe === '15m' ? 15 : 5;
-  const retest = product === 'I' && signal.style === 'INTRADAY' && auto.retestEntry && signal.atr > 0;
+  const retest = product === 'I' && signal.style === 'INTRADAY' && shouldRetestEntry(meta.strategyId, auto) && signal.atr > 0;
   if (retest) {
     const dir = signal.side === 'BUY' ? 1 : -1;
     const pullbackLevel = Math.round(signal.entry - dir * auto.retestAtr * signal.atr * 100);
@@ -732,8 +733,9 @@ async function enterEquity(
     }
     if ((level - signal.stopLoss) * dir <= 0) return { ok: false, reason: 'retest level is beyond the stop' };
     const stopPct = (Math.abs(level - signal.stopLoss) / level) * 100;
-    if (auto.minStopPct > 0 && stopPct < auto.minStopPct) {
-      return { ok: false, reason: `stop ${stopPct.toFixed(2)}% from the retest level (min ${auto.minStopPct}%)` };
+    const retestMinStop = Math.min(0.4, auto.minStopPct);
+    if (retestMinStop > 0 && stopPct < retestMinStop) {
+      return { ok: false, reason: `stop ${stopPct.toFixed(2)}% from the retest level (min ${retestMinStop}%)` };
     }
     signal = { ...signal, entry: level };
   }

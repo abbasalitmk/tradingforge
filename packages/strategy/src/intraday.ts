@@ -99,6 +99,8 @@ export const DEFAULT_INTRADAY: IntradayParams = {
 export interface IntradayOptions {
   /** Enforce Supertrend, EMA9/21, VWAP, ADX and close-location as hard prerequisites (used by 15m v2). */
   readonly hardGates?: boolean;
+  /** Hard minimum breakout candle close-location (0–1, e.g. 0.65 = close in top/bottom 35% of bar with directional body). */
+  readonly minCloseLoc?: number;
   /** Minimum volatility/cost stop floor as % of entry price (e.g. 0.75 on 15m). */
   readonly minStopPct?: number;
   /**
@@ -198,6 +200,9 @@ export class IntradayProfile implements StrategyProfile {
 
     // Always trade on the right side of session VWAP (trade study: counter-VWAP ORB entries went 0/4).
     if (vwapNow !== null && (long ? price <= vwapNow : price >= vwapNow)) return null;
+
+    // Decisive breakout candle guard: skip weak-wick pokes that close back inside the bar range.
+    if (this.opts.minCloseLoc && this.opts.minCloseLoc > 0 && closeLoc < this.opts.minCloseLoc) return null;
 
     if (this.opts.hardGates) {
       if (stDir !== (long ? 1 : -1)) return null;

@@ -274,6 +274,17 @@ describe('determinism', () => {
     const strip = (s: typeof a) => ({ ...s, id: '', generatedAt: 0 });
     expect(strip(a)).toEqual(strip(b));
   });
+
+  it('skips weak upper-wick breakout candles when minCloseLoc is set', () => {
+    const candles = orbDay();
+    const strongProfile = new IntradayProfile(DEFAULT_INTRADAY, { minCloseLoc: 0.65 });
+    expect(strongProfile.evaluate(ctx(candles))).not.toBeNull();
+    // Replace the breakout bar with a shooting-star wick closing in the bottom 30% of its range.
+    const last = candles[candles.length - 1]!;
+    const weakWick: Candle = { ...last, open: last.close - 0.05, high: last.close + 0.9, low: last.close - 0.1 };
+    const tweaked = [...candles.slice(0, -1), weakWick];
+    expect(strongProfile.evaluate(ctx(tweaked))).toBeNull();
+  });
 });
 
 describe('trailing stop only tightens', () => {

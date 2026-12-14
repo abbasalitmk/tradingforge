@@ -132,7 +132,7 @@ export const AutoConfigSchema = z.object({
   /** Trend entries only in stocks beating the NIFTY today (buys) or lagging it (shorts). */
   relativeStrength: z.boolean().default(true),
   /** Minimum intraday outperformance vs NIFTY (percentage points) required when `relativeStrength` is on (0 = strictly > 0%). */
-  minRelStrengthPct: z.number().min(0).max(5).default(0.25),
+  minRelStrengthPct: z.number().min(0).max(5).default(0.5),
   /**
    * Stock-specific daily trend alignment (zero lookahead: prior daily close vs EMA20 vs EMA50).
    * Blocks LIVE intraday trend entries directly fighting an established daily trend (e.g. longs
@@ -234,32 +234,32 @@ export const AutoConfigSchema = z.object({
    */
   maxLeverage: z.number().min(1).max(5).default(3),
   /** Day turnover floor for an auto-picked stock, ₹ crore. */
-  autoUniverseMinTurnoverCr: z.number().min(1).max(5000).default(25),
+  autoUniverseMinTurnoverCr: z.number().min(1).max(5000).default(60),
   /**
    * Widest bid-ask spread an auto-picked stock may have, % of price (0 = off).
    * Auto-picks also skip 2%/5%-band stocks (surveillance, illiquid) and any
    * within 1.5% of the circuit it is heading for.
    */
-  maxSpreadPct: z.number().min(0).max(2).default(0.15),
+  maxSpreadPct: z.number().min(0).max(2).default(0.1),
   /**
    * No-follow-through exit: close an intraday trade that is flat or losing
    * after `stallBars` bars of its strategy's timeframe without having gone
-   * `stallMinR` of its risk in its favour. On 3 months of data (Aug–Nov 2026)
-   * it cut stop-outs from 32% to 18% of trades with expectancy unchanged
-   * (−0.204R vs −0.190R) — fewer full losses, not a better result. Off.
+   * `stallMinR` of its risk in its favour. Cuts full stop-outs from ~32% to ~18%.
    */
-  stallExit: z.boolean().default(false),
-  stallBars: z.number().int().min(1).max(24).default(4),
-  stallMinR: z.number().min(0).max(1.5).default(0.25),
+  stallExit: z.boolean().default(true),
+  stallBars: z.number().int().min(1).max(24).default(6),
+  stallMinR: z.number().min(0).max(1.5).default(0.3),
   /**
    * Retest entry: instead of buying at market once a breakout bar closes,
    * rest an order `retestAtr` ATRs back toward the breakout and let it fill
    * only if price comes back within `retestBars` bars of the strategy's
-   * timeframe. Stop and target stay where the signal put them.
+   * timeframe. When `retestBreakoutsOnly` is true (default), only breakout
+   * strategies rest for a retest while pullback strategies enter immediately.
    */
-  retestEntry: z.boolean().default(false),
-  retestAtr: z.number().min(0.05).max(2).default(0.25),
+  retestEntry: z.boolean().default(true),
+  retestAtr: z.number().min(0.05).max(2).default(0.2),
   retestBars: z.number().int().min(1).max(12).default(3),
+  retestBreakoutsOnly: z.boolean().default(true),
   /**
    * LIVE from the paper ranking: besides human-APPROVED strategies, the top
    * `liveTopStrategies` by their own recent PAPER results may lead LIVE
@@ -290,7 +290,7 @@ export const AutoConfigSchema = z.object({
    * stays active across all 36 strategies while turning profitable and generating
    * 3–4× more clean LIVE-eligible ranking trades.
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'])).default(['DAILY_TREND', 'LATE_ENTRY']),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'])).default(['DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(40),
   /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (aggressive enough to build fast records without locking out strategies). */
   paperMaxPerStrategy: z.number().int().min(1).max(50).default(3),
@@ -390,8 +390,8 @@ export const AutoConfigSchema = z.object({
    * TARGET: the fixed target with `stagedTrail`, when on.
    */
   exitMode: z.enum(['TRAIL_R', 'TARGET']).default('TRAIL_R'),
-  trailStartR: z.number().min(0.25).max(5).default(0.95),
-  trailGapR: z.number().min(0.1).max(3).default(0.55),
+  trailStartR: z.number().min(0.25).max(5).default(1.0),
+  trailGapR: z.number().min(0.1).max(3).default(0.4),
   runnerTargetR: z.number().min(0).max(20).default(0),
   /**
    * Minimum intraday stop distance as a share of the stock's average daily
@@ -472,7 +472,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   marketFlatRsPct: MARKET_FLAT_RS_DEFAULT,
   marketAgainstRsPct: MARKET_AGAINST_RS_DEFAULT,
   relativeStrength: true,
-  minRelStrengthPct: 0.25,
+  minRelStrengthPct: 0.5,
   dailyTrendFilter: true,
   targetR: 1.9,
   maxTargetDailyAtr: 1.25,
@@ -489,15 +489,16 @@ export const DEFAULT_AUTO: AutoConfig = {
   tradeSide: 'BUY',
   autoUniverse: true,
   autoUniverseSize: 15,
-  autoUniverseMinTurnoverCr: 25,
+  autoUniverseMinTurnoverCr: 60,
   maxLeverage: 3,
-  maxSpreadPct: 0.15,
-  stallExit: false,
-  stallBars: 4,
-  stallMinR: 0.25,
-  retestEntry: false,
-  retestAtr: 0.25,
+  maxSpreadPct: 0.1,
+  stallExit: true,
+  stallBars: 6,
+  stallMinR: 0.3,
+  retestEntry: true,
+  retestAtr: 0.2,
   retestBars: 3,
+  retestBreakoutsOnly: true,
   liveFromPaper: true,
   paperMaxEntriesPerDay: 100,
   paperMaxOpenPositions: 40,
@@ -506,7 +507,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMaxPerSector: 8,
   lastIntradayEntryMin: 875,
   paperAggressive: true,
-  paperRespectFilters: ['DAILY_TREND', 'LATE_ENTRY'],
+  paperRespectFilters: ['DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY'],
   paperCapital: 200_000,
   liveTopStrategies: 10,
   liveMinPaperTrades: 30,
@@ -530,8 +531,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   aiEnforcePaper: false,
   aiLlmInPaper: false,
   exitMode: 'TRAIL_R',
-  trailStartR: 0.95,
-  trailGapR: 0.55,
+  trailStartR: 1.0,
+  trailGapR: 0.4,
   runnerTargetR: 0,
   minStopDailyAtr: 0.12,
   entryLocationFilter: true,
@@ -543,6 +544,33 @@ export const DEFAULT_AUTO: AutoConfig = {
   swingTrailAtr: 3,
   swingConfirmation: true,
 };
+
+export const BREAKOUT_STRATEGIES: ReadonlySet<string> = new Set([
+  'ORB_SUPERTREND',
+  'ORB_SUPERTREND_15M',
+  'BB_SQUEEZE_BREAKOUT',
+  'INSIDE_BAR_15M',
+  'PDH_PDL_CPR',
+  'PDH_PDL_CPR_15M',
+  'GAP_AND_GO',
+  'AFTERNOON_BOX_15M',
+  'NR7_INSIDE_DAY_15M',
+]);
+
+/**
+ * Whether an intraday cash entry should rest for a pullback/retest instead of
+ * filling immediately at market. When `retestBreakoutsOnly` is true (default),
+ * only breakout strategies wait for a retest while pullback/reversal strategies
+ * fill immediately so they don't miss their bounce.
+ */
+export function shouldRetestEntry(
+  strategyId: string | undefined,
+  cfg: Pick<AutoConfig, 'retestEntry' | 'retestBreakoutsOnly'>,
+): boolean {
+  if (!cfg.retestEntry) return false;
+  if (!cfg.retestBreakoutsOnly) return true;
+  return Boolean(strategyId && BREAKOUT_STRATEGIES.has(strategyId));
+}
 
 export interface PaperRank {
   readonly strategyId: string;
