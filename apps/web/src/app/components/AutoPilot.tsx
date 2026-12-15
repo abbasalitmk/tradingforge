@@ -336,6 +336,44 @@ const sameDraft = (x: Draft, y: Draft): boolean => JSON.stringify(x) === JSON.st
 const ROUTE_LABEL: Record<string, string> = { EQ_INTRADAY: 'Cash · Intraday', EQ_SWING: 'Cash · Swing', FNO: 'F&O' };
 const OUTCOME_COLOR: Record<AutoLogEntry['outcome'], string> = { PLACED: 'var(--ok)', REJECTED: 'var(--warn)', AI_BLOCKED: 'var(--danger)' };
 
+/** Blocker groups, first match wins — order matters ("outside the entry sessions: quality" is a time block). */
+const BLOCKER_GROUPS: ReadonlyArray<readonly [string, RegExp]> = [
+  ['Time', /IST|window|session|cutoff|cooldown|stale|stable \d+s|square-off/i],
+  ['NIFTY', /NIFTY/],
+  ['Trend', /15-min|daily trend|VWAP|range|trend/i],
+  ['Price / stop', /stop|R:R|chased|price|ATR|ADR|₹/i],
+  ['Limits', /cap \d+ reached|positions open|open from|open in|\(max \d+/i],
+  ['Quality', /quality/i],
+  ['Strategy', /not enabled|paused|validation|approved|paper|F&O-only/i],
+];
+
+interface BlockerGroup { group: string; reason: string; count: number; symbols: string[] }
+
+/** What is stopping the current setups, grouped by kind, biggest first. */
+function summariseBlockers(setups: readonly LiveSetupView[]): BlockerGroup[] {
+  const groups = new Map<string, { symbols: Set<string>; reasons: Map<string, { text: string; n: number }> }>();
+  for (const s of setups) {
+    if (s.eligible) continue;
+    for (const b of s.blockers) {
+      const group = BLOCKER_GROUPS.find(([, re]) => re.test(b))?.[0] ?? 'Other';
+      const g = groups.get(group) ?? { symbols: new Set<string>(), reasons: new Map() };
+      g.symbols.add(s.symbol);
+      // Numbers differ per stock; group "quality 52 < 60" with "quality 48 < 60".
+      const key = b.replace(/[\d.]+/g, '#');
+      const r = g.reasons.get(key) ?? { text: b, n: 0 };
+      r.n += 1;
+      g.reasons.set(key, r);
+      groups.set(group, g);
+    }
+  }
+  return [...groups].map(([group, g]) => ({
+    group,
+    reason: [...g.reasons.values()].sort((x, y) => y.n - x.n)[0]?.text ?? '',
+    count: g.symbols.size,
+    symbols: [...g.symbols],
+  })).sort((x, y) => y.count - x.count);
+}
+
 type RulesTab = 'LIVE' | 'PAPER' | 'COMMON';
 type RankingTab = 'INTRADAY' | 'SWING' | 'FNO';
 type NumberKey = { [K in keyof Draft]: Draft[K] extends number ? K : never }[keyof Draft];
@@ -580,6 +618,7 @@ export default function AutoPilot({
 
   const a = live.auto;
   const eligible = live.setups.filter((s) => s.eligible);
+  const blocked = summariseBlockers(live.setups);
   const liveApproved = live.strategies.filter((st) => st.approved).map((st) => st.name);
   const shown = showAll ? live.setups : live.setups.slice(0, 30);
   const numberFields = (list: ReadonlyArray<readonly [NumberKey, string, number, number, number, string]>) => list.map(([key, label, min, max, step, hint]) => (
@@ -608,6 +647,22 @@ export default function AutoPilot({
         subtitle={`Every ${Math.round(live.intervalMs / 1000)}s the ${engineLabel} engine re-analyses ${live.analyzed} ${isFno ? 'F&O underlyings' : 'NSE equities'} with every enabled strategy independently of the other engine.`}
         right={<Pill color={a.enabled ? 'var(--ok)' : 'var(--muted)'}>{a.enabled ? '● AUTO ON' : '○ AUTO OFF'}</Pill>}
       >
+        {blocked.length > 0 && (
+          <div style={{ border: '1px solid var(--warn)', borderRadius: 8, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--warn)' }}>
+              Blocked now: {live.setups.length - eligible.length} of {live.setups.length} setups
+            </div>
+            {blocked.map((g) => (
+              <div key={g.group} style={{ display: 'flex', gap: 8, alignItems: 'baseline', fontSize: 12, flexWrap: 'wrap' }}>
+                <Pill color="var(--warn)">{g.group} · {g.count}</Pill>
+                <span>{g.reason}</span>
+                <span style={{ color: 'var(--muted)', fontSize: 11 }}>
+                  {g.symbols.slice(0, 4).join(', ')}{g.symbols.length > 4 ? ` +${g.symbols.length - 4}` : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 6 }}>
           <Stat label="Mode" value={live.mode} color={live.mode === 'LIVE' ? 'var(--danger)' : undefined} />
           <Stat
