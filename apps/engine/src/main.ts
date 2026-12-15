@@ -1856,11 +1856,22 @@ async function refreshStrategyRecords(): Promise<void> {
       : tags;
     return { rMultiple: t.rMultiple!, paperSkipped: effectiveTags };
   }));
-  // The slot study judges each half-hour on trades LIVE's other filters would have taken; its own
-  // WEAK_SLOT tag is ignored, or a paused slot could never collect the evidence to reopen.
+  // The slot study judges each half-hour on trades LIVE's own strategies & filters would have taken
+  // (ignoring its own WEAK_SLOT tag so a paused slot can collect evidence to reopen). Excluding
+  // unpromoted/losing strategies prevents non-LIVE drags (e.g. ORB_SUPERTREND) from falsely pausing
+  // prime morning windows where promoted LIVE pullback strategies are profitable.
   const slotCfg = equity ? { ...equity.auto, slotFilter: false } : null;
+  const liveSlotStrategies = equity
+    ? new Set([
+        ...rankingFor(equity, 'INTRADAY').filter((r) => r.live).map((r) => r.strategyId),
+        ...rankableStrategies(equity, 'INTRADAY').filter((id) => Boolean(registry.approved(id))),
+      ])
+    : null;
   slotStudyRows = slotStudy(intradayTrades
-    .filter((t) => t.entryTime !== null && (slotCfg === null || rankEligible(t.paperSkipped, slotCfg, tradeMeta(t))))
+    .filter((t) =>
+      t.entryTime !== null
+      && (slotCfg === null || rankEligible(t.paperSkipped, slotCfg, tradeMeta(t)))
+      && (!liveSlotStrategies || liveSlotStrategies.size === 0 || (t.strategyId !== null && liveSlotStrategies.has(t.strategyId))))
     .slice(0, SLOT_STUDY_WINDOW)
     .map((t) => ({ rMultiple: t.rMultiple!, minutesIst: istMinutes(new Date(t.entryTime!)) })));
 }
