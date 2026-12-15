@@ -229,6 +229,9 @@ export function pickUniverse(quotes: readonly QuoteLite[], o: UniversePickOption
     if (o.maxPrice !== undefined && o.maxPrice > 0 && q.ltp > o.maxPrice) return false;
     if (turnoverCr(q) < minTurnCr) return false;
     if (Math.abs(changePct(q)) > maxCh) return false;
+    // Skip hyper-volatile news/circuit-whipsaw stocks whose intraday range already exceeded 7.5% (or 1.5x maxCh).
+    const maxRangePct = Math.max(7.5, maxCh * 1.5);
+    if (q.high > q.low && ((q.high - q.low) / q.ltp) * 100 > maxRangePct) return false;
     if (executionBlocker(q, o.side, o.maxSpreadPct ?? 0, { rejectEmptyBook: liveMarketHours && Boolean(o.multiBucket) })) return false;
     return true;
   });

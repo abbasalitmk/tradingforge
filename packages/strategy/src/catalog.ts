@@ -59,7 +59,12 @@ export const ORB_SUPERTREND: StrategyDefinition = {
     minConfidence: { min: 50, max: 90, step: 5 },
   },
   create(params) {
-    return tagged(this.id, new IntradayProfile(clampParams(this, params) as unknown as IntradayParams, { minStopPct: 0.75, minCloseLoc: 0.55 }));
+    return tagged(this.id, new IntradayProfile(clampParams(this, params) as unknown as IntradayParams, {
+      minStopPct: 0.85,
+      maxStopPct: 1.15,
+      minCloseLoc: 0.55,
+      requireSupertrend: true,
+    }));
   },
 };
 

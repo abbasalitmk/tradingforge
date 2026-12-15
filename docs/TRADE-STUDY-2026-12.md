@@ -458,3 +458,42 @@ Audit of Friday's `audit_log` (equity armed LIVE `09:58–11:32` & `14:27–14:4
    - **Per-broker `hasOrphan(broker)`** (`trader.ts`, `engine-unit.ts`): A PAPER anomaly can never trip LIVE's `DIVERGENCE` breaker.
    - **LIVE-first `targetsThisCycle()` priority** (`main.ts`): Open PAPER positions no longer crowd out LIVE scanning slots when armed LIVE.
    - **Pure LIVE UI isolation** (`TradeBlotter.tsx`, `AutoPilot.tsx`, `page.tsx`): When an engine is armed `LIVE`, Positions, Deployed Capital, Closed Trades Today, Decision Log, and Toast alerts default strictly to **LIVE (`UPSTOX`) only**, with a one-click `Show Shadow PAPER (N)` toggle to inspect background PAPER activity separately.
+
+
+---
+
+## 12. 511-Trade Deep Study & Dec 14 Root-Cause Audit (2026-12-15 Pre-Market)
+
+Full audit of all **511 closed trades** (`374` EQ intraday + `77` F&O + swing/delivery) through Dec 14, 2026, live PostgreSQL ledger inspection, and Dec 14 LIVE signal execution trace (`RBLBANK`, `CROMPTON`, `CYIENT`, `AEROFLEX`).
+
+### Root Causes Found
+
+1. **LIVE `AEROFLEX` Landed in `equity_paper` Ledger (`trade_log`, `positions`, `audit_log`):**
+   - `TradeMemory.record()` (`apps/engine/src/memory.ts`) and `PositionStore.save()` (`apps/engine/src/journal.ts`) did not explicitly insert `engine` and `ledger`, causing PostgreSQL to fall back to `DEFAULT 'equity'` / `DEFAULT 'equity_paper'`. Yesterday's LIVE `AEROFLEX` trade (`pos_01M9SS4HF619BGPMD774H24GG0`) and all F&O trades therefore defaulted to `equity_paper`, and `audit_log.ledger` stayed `NULL`.
+   - **Fix:** Added migration `0016_engine_ledger_columns.sql` (idempotent `ADD COLUMN IF NOT EXISTS` + backfill from authoritative `(segment, mode)` / `(snapshot.segment, broker/mode)`), explicit `engine`/`ledger` writes in `TradeMemory.record()`, `PositionStore.save()`, and `audit()`, plus durable `console.log` + `audit_log` recording of LIVE post-AI rejections (`ORDER_REJECT` / `RISK_REJECTED`) so drops like `RBLBANK` and `CYIENT` never vanish on restart.
+
+2. **`relativeStrength: true` (`0.5%`) Hurt Performance & Starved LIVE Strategy Promotion:**
+   - Across 360 EQ trades, `REL_STRENGTH` is rated **`HURTS`** (`blocked: -0.110R` vs `passed: -0.202R`). Under `stop >= 0.85% + DAILY_TREND + ENTRY_LOCATION`, removing `REL_STRENGTH` improves sumR from **`-19.57R (PF 0.81)` → `-9.22R (PF 0.92)`** and unlocks **11 profitable strategies** for LIVE (`SUPERTREND_MOMENTUM +6.08R PF 1.72`, `GAP_PULLBACK_15M +2.42R PF 1.67`, `VWAP_PULLBACK +1.84R PF 1.39`, `HOLY_GRAIL_15M +1.45R PF 1.27`, `EMA_CROSS_9_21 +1.44R`, `SMC_STRUCTURE +0.91R PF 1.14`, `NR7_INSIDE_DAY_15M +0.74R PF 1.66`, `SMC_STRUCTURE_15M +0.67R PF 1.36`, `BB_SQUEEZE_BREAKOUT +0.57R`, `INSIDE_BAR_15M +0.47R PF 1.04`, `PDH_PDL_CPR +0.16R PF 1.05`).
+   - **Fix:** Disabled `relativeStrength: false` in defaults and live VPS config.
+
+3. **Lowering `minStopPct` to `0.55%` Reopened the Tight-Stop Death Zone & Squeezed Small-Account LIVE:**
+   - Stop-width attribution across all 374 EQ intraday trades:
+     - `< 0.55%`: `n=54, WR 43%, -0.448R/trade, -24.20R, PF 0.46, -₹92,488`
+     - `0.55–0.75%`: `n=48, WR 42%, -0.323R/trade, -15.51R, PF 0.49, -₹51,138`
+     - `0.75–0.85%`: `n=24, WR 38%, -0.334R/trade, -8.01R, PF 0.45, -₹29,630`
+     - **`0.85–1.10%`**: `n=101, WR 52%, +0.013R/trade, +1.36R, PF 1.03, +₹3,596`
+     - `1.10–1.50%`: `n=94, WR 36%, -0.338R/trade, -31.81R, PF 0.44` (half caused by `ORB_SUPERTREND` alone: `n=24, WR 21%, -15.47R, PF 0.20`)
+     - **`> 1.50%`**: `n=53, WR 62%, +0.248R/trade, +13.16R, PF 1.88, +₹37,509`
+   - On Dec 14, `CYIENT` (`0.63%` stop) passed AI `5/5` but ₹31 Upstox charges on ₹5,976 capital crushed net R:R to `1.12 < 1.15` (and its PAPER shadow stopped out for `-1.21R` / `-₹4,818`!). Raising `minStopPct` to `0.85%` BOTH eliminates the losing `<0.85%` band AND keeps Upstox charges on ₹6,000 capital safely below ~25% of 1R risk.
+   - Over the post-fix era (**Dec 7–14**, 6 trading days, **without** hard `MARKET` filter):
+     - Raw PAPER: `n=182, WR 45%, -0.250R, -45.50R, PF 0.59, -₹1,69,621`
+     - **`stop >= 0.75% + DAILY_TREND + ENTRY_LOCATION + LATE_ENTRY`** (new PAPER floor): **`n=71 (~12/day), WR 55%, +0.046R, +3.28R, PF 1.11, +₹16,598`** (profitable AND aggressive!)
+     - **`stop >= 0.85% + DAILY_TREND + ENTRY_LOCATION + LATE_ENTRY`** (new LIVE floor): **`n=58, WR 55%, +0.093R, +5.40R, PF 1.22, +₹25,090`** (`+7.20R, PF 1.35, +₹32,288` with `WEAK_SLOT`).
+   - **Fix:** Raised `MIN_VIABLE_STOP_PCT = 0.75` (PAPER + LIVE hard floor), restored `minStopPct = 0.85` (LIVE floor), `minRewardRisk = 1.55`, `maxCostPctOfRisk = 35`, `liveEvidenceSizing = false`, and upgraded `rankEligible()` + `filterStudy` to enforce `stopPct >= cfg.minStopPct` retroactively so Dec 14's `0.55–0.84%` losers never pollute LIVE rankings or `slotStudy`.
+
+4. **Chronic Losing Strategies & Stock Selection Fixes:**
+   - **`ORB_SUPERTREND` (5m):** Added hard `requireSupertrend: true` and `maxStopPct: 1.15` (with `minStopPct: 0.85`) to eliminate the `21% WR / -15.47R` exhausted-range breakouts.
+   - **`AFTERNOON_BOX_15M`** (`0/5 WR, -2.56R`): Added hard `closeLocation >= 0.6`, `EMA9/21` trend alignment, and raised `minConfidence` to `70`.
+   - **`FAILED_BREAKOUT_TRAP`** (`33% WR, -4.31R` clean): Tightened `maxFadeAdx: 24`, `maxBreakoutVolumeRatio: 1.0`, `reclaimAtr: 0.35`.
+   - **`OI_WALL_REVERSAL`** (F&O #1 loser: `n=33, 39% WR, -6.55R, PF 0.60, -₹21,222`): Added `ADX < 28` regime gate, tightened `biasScore` against-fade cap (`40 → 20`), and required `writerBuildup` confirmation.
+   - **Stock Selection (`pickUniverse`):** Added intraday range whipsaw cap (`(high - low) / ltp <= max(7.5%, 1.5 × maxCh)`) to skip circuit/news chop names before candle analysis.

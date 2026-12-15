@@ -1,5 +1,5 @@
 import type { Signal, Side, TradingStyle } from '@tradeforger/core';
-import { latest, atr } from '@tradeforger/indicators';
+import { latest, atr, adx } from '@tradeforger/indicators';
 import {
   type StrategyProfile, type StrategyContext, type Confluence, scoreConfluence,
 } from '../profile.ts';
@@ -92,8 +92,14 @@ export class OiWallProfile implements StrategyProfile {
     if (delta15m !== undefined && delta15m < 0) return null;
     const long = side === 'BUY';
     const dir = long ? 1 : -1;
-    // Refuse fading an OI wall when overall option-chain positioning is strongly against the fade.
-    if (oi.biasScore !== undefined && (long ? -oi.biasScore : oi.biasScore) >= 40) return null;
+    // Refuse fading an OI wall on strong directional trend days (ADX >= 28) or when chain bias leans against the fade.
+    const adxNow = latest(adx(candles, 14).adx);
+    if (adxNow !== null && adxNow >= 28) return null;
+    if (oi.biasScore !== undefined && (long ? -oi.biasScore : oi.biasScore) >= 20) return null;
+    const writerBuildup = long
+      ? oi.putBuildup === undefined || oi.putBuildup === 'SHORT_BUILDUP'
+      : oi.callBuildup === undefined || oi.callBuildup === 'SHORT_BUILDUP';
+    if (!writerBuildup) return null;
     // Require concrete price-action rejection at the wall (wick or strong directional close).
     const hasWick = recent.some((b) => rejectionWick(b, side) >= 0.25);
     const hasStrongClose = closeLocation(last, side) >= 0.6;
@@ -112,9 +118,6 @@ export class OiWallProfile implements StrategyProfile {
     // Downstream refuses < 1.5R anyway; don't emit a signal that cannot pass.
     if (targetDistance < stopDistance * 1.5) return null;
 
-    const writerBuildup = long
-      ? oi.putBuildup === undefined || oi.putBuildup === 'SHORT_BUILDUP'
-      : oi.callBuildup === undefined || oi.callBuildup === 'SHORT_BUILDUP';
     const checks: Confluence[] = [
       { name: 'intradayWriters', passed: delta15m === undefined ? oiChange > 0 : delta15m > 0, weight: 2, detail: `${long ? 'Put' : 'Call'} writers adding at wall ${long ? oi.putWall : oi.callWall} (+${fmt(delta15m ?? oiChange, 0)} OI)` },
       { name: 'writerBuildup', passed: writerBuildup, weight: 2, detail: `Option buildup confirms writer defence` },

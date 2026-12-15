@@ -25,17 +25,19 @@ export class PositionStore {
   /** Upsert `p` as being in `state`. Throws on failure — the caller decides whether that is fatal. */
   async save(p: ManagedPosition, state: PositionState): Promise<void> {
     const { mode, sizingMode } = this.ctx(p);
+    const engine = p.segment === 'FO' ? 'fno' : 'equity';
+    const ledger = `${engine}_${mode === 'LIVE' ? 'live' : 'paper'}`;
     const snapshot = JSON.parse(JSON.stringify({ ...p, state }));
     await this.sql`
       INSERT INTO positions (
         id, instrument_key, symbol, side, style, state, mode, sizing_mode,
         quantity, filled_quantity, entry_paise, avg_entry_paise, stop_loss_paise, target_paise, exit_paise,
-        entry_order_id, gtt_order_id, broker_tag, realised_pnl_paise, opened_at, closed_at, broker, snapshot
+        entry_order_id, gtt_order_id, broker_tag, realised_pnl_paise, opened_at, closed_at, broker, engine, ledger, snapshot
       ) VALUES (
         ${p.id}, ${p.instrumentKey}, ${p.symbol}, ${p.side}, ${p.style}, ${state}, ${mode}, ${sizingMode},
         ${p.quantity}, ${p.filledQuantity}, ${p.entry}, ${p.avgEntry}, ${p.stopLoss}, ${p.target}, ${p.exitPrice},
         ${p.entryOrderId}, ${p.gttOrderId}, ${p.id}, ${p.realisedPnl}, ${new Date(p.openedAt)}, ${ts(p.closedAt)},
-        ${p.broker}, ${this.sql.json(snapshot)}
+        ${p.broker}, ${engine}, ${ledger}, ${this.sql.json(snapshot)}
       )
       ON CONFLICT (id) DO UPDATE SET
         state = EXCLUDED.state,
@@ -47,6 +49,8 @@ export class PositionStore {
         gtt_order_id = EXCLUDED.gtt_order_id,
         realised_pnl_paise = EXCLUDED.realised_pnl_paise,
         closed_at = EXCLUDED.closed_at,
+        engine = EXCLUDED.engine,
+        ledger = EXCLUDED.ledger,
         snapshot = EXCLUDED.snapshot,
         updated_at = now()`;
   }

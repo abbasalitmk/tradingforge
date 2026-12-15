@@ -13,11 +13,11 @@ const MARKET_AGAINST_RS_DEFAULT = 0;
 
 /**
  * Hard physical noise/fee floor for cash equity intraday stops (% of entry), enforced in BOTH
- * PAPER and LIVE. Stops under 0.75% lost −16.20R (−₹57,492) on Dec 10–11 alone as charges +
- * slippage added ~0.28R drag per stop-out, and 5m micro-stop votes hijacked symbol slots away
- * from valid 15m setups in aggressive PAPER.
+ * PAPER and LIVE. Stops under 0.75% lost −39.71R (−₹1,43,626 across 102 trades, PF 0.47) as
+ * charges + slippage added ~0.28R drag per stop-out, and 5m micro-stop votes hijacked symbol
+ * slots away from valid 15m setups in aggressive PAPER.
  */
-export const MIN_VIABLE_STOP_PCT = 0.55;
+export const MIN_VIABLE_STOP_PCT = 0.75;
 
 export const AutoConfigSchema = z.object({
   /** Master switch for autonomous entries. Analysis runs either way. */
@@ -37,7 +37,7 @@ export const AutoConfigSchema = z.object({
   }),
   /** Hybrid setup quality (0-100) required before acting. */
   minQuality: z.number().min(40).max(100),
-  minRewardRisk: z.number().min(1).max(10).default(1.5),
+  minRewardRisk: z.number().min(1).max(10).default(1.55),
   /**
    * Reward:risk once round-trip charges are counted (reward minus costs over
    * risk plus costs). Charges are ~0.15% of turnover whatever the size, so on a
@@ -92,12 +92,13 @@ export const AutoConfigSchema = z.object({
    */
   maxSetupAgeMin: z.number().int().min(0).max(120).default(20),
   /**
-   * Smallest LIVE intraday stop distance, % of entry. 300-trade study (20 Nov –
-   * 10 Dec): stops under 0.55% lost −0.40R a trade (hard-blocked in PAPER and
-   * LIVE via MIN_VIABLE_STOP_PCT); 0.55–1.10% lets healthy 5m structural stops
-   * execute while rejecting micro-noise.
+   * Smallest LIVE intraday stop distance, % of entry. 511-trade study (Nov 23 –
+   * Dec 14): stops < 0.75% lost −0.39R (hard-blocked in PAPER and LIVE via
+   * MIN_VIABLE_STOP_PCT), 0.75–0.85% lost −0.33R, while ≥ 0.85% is profitable
+   * (+0.093R to +0.136R over Dec 7–14) and keeps small-account Upstox charges
+   * well below 26% of 1R risk.
    */
-  minStopPct: z.number().min(0).max(5).default(0.55),
+  minStopPct: z.number().min(0).max(5).default(0.85),
   /**
    * Move a stop that sits on a stop cluster (previous-day high/low, opening
    * range, equal highs/lows, a round number) just beyond the sweep zone, if
@@ -130,7 +131,7 @@ export const AutoConfigSchema = z.object({
   marketFlatRsPct: z.number().min(0).max(10).default(MARKET_FLAT_RS_DEFAULT),
   marketAgainstRsPct: z.number().min(0).max(10).default(MARKET_AGAINST_RS_DEFAULT),
   /** Trend entries only in stocks beating the NIFTY today (buys) or lagging it (shorts). */
-  relativeStrength: z.boolean().default(true),
+  relativeStrength: z.boolean().default(false),
   /** Minimum intraday outperformance vs NIFTY (percentage points) required when `relativeStrength` is on (0 = strictly > 0%). */
   minRelStrengthPct: z.number().min(0).max(5).default(0.5),
   /**
@@ -183,7 +184,7 @@ export const AutoConfigSchema = z.object({
    * Reject entries where round-trip costs at the stop exceed this % of 1R risk
    * (e.g. ₹13 cost on ₹43 risk = 30% > 20%). 0 turns off.
    */
-  maxCostPctOfRisk: z.number().min(0).max(100).default(38),
+  maxCostPctOfRisk: z.number().min(0).max(100).default(35),
   /** Portfolio limits: open positions in total, led by any one strategy, and on one side. */
   maxOpenPositions: z.number().int().min(1).max(50).default(5),
   maxPerStrategy: z.number().int().min(1).max(50).default(2),
@@ -364,7 +365,7 @@ export const AutoConfigSchema = z.object({
    * first trade, but a thin record trades small. market-lab found that picking
    * strategies by recent results did not persist month to month over 3 years.
    */
-  liveEvidenceSizing: z.boolean().default(true),
+  liveEvidenceSizing: z.boolean().default(false),
   offWindowMinQuality: z.number().int().min(0).max(100).default(70),
   offWindowMinAgreeing: z.number().int().min(0).max(10).default(0),
   /** Snap intraday targets just inside overhead structural resistance (PDH/ORH/EQH/stale day-high) when >= 0.6R away. */
@@ -450,7 +451,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   maxPrice: 500000,
   segments: { intraday: true, swing: false, fno: false },
   minQuality: 70,
-  minRewardRisk: 1.5,
+  minRewardRisk: 1.55,
   minNetRewardRisk: 1.15,
   confirmSeconds: 6,
   strategies: [],
@@ -465,13 +466,13 @@ export const DEFAULT_AUTO: AutoConfig = {
   htfBiasStrict: false,
   maxVwapStretchAtr: 5,
   maxSetupAgeMin: 20,
-  minStopPct: 0.55,
+  minStopPct: 0.85,
   stopClusterGuard: true,
   marketFilter: false,
   marketAboveOpen: true,
   marketFlatRsPct: MARKET_FLAT_RS_DEFAULT,
   marketAgainstRsPct: MARKET_AGAINST_RS_DEFAULT,
-  relativeStrength: true,
+  relativeStrength: false,
   minRelStrengthPct: 0.5,
   dailyTrendFilter: true,
   targetR: 1.9,
@@ -479,7 +480,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   minRoomDailyAtr: 0.3,
   maxEntryChaseAtr: 0.5,
   stagedTrail: false,
-  maxCostPctOfRisk: 38,
+  maxCostPctOfRisk: 35,
   maxOpenPositions: 5,
   maxPerStrategy: 2,
   maxSameSide: 3,
@@ -522,7 +523,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   blockMiddayChop: false,
   slotFilter: true,
   onePerSymbolDay: true,
-  liveEvidenceSizing: true,
+  liveEvidenceSizing: false,
   offWindowMinQuality: 70,
   offWindowMinAgreeing: 0,
   structureTargetCap: true,
@@ -895,8 +896,24 @@ export function liveEnforcedSkips(
 }
 
 /** Whether a closed trade counts toward the LIVE ranking under `cfg` (see `rankLiveEligibleOnly`). */
-export function rankEligible(paperSkipped: readonly string[] | undefined, cfg: AutoConfig): boolean {
-  if (!cfg.rankLiveEligibleOnly || !paperSkipped?.length) return true;
+export function rankEligible(
+  paperSkipped: readonly string[] | undefined,
+  cfg: AutoConfig,
+  trade?: { readonly style?: string; readonly segment?: 'EQ' | 'FO'; readonly stopPct?: number | null },
+): boolean {
+  if (!cfg.rankLiveEligibleOnly) return true;
+  if (
+    trade
+    && trade.segment !== 'FO'
+    && trade.style === 'INTRADAY'
+    && cfg.minStopPct > 0
+    && trade.stopPct != null
+    && trade.stopPct > 0
+    && trade.stopPct + 1e-9 < cfg.minStopPct
+  ) {
+    return false;
+  }
+  if (!paperSkipped?.length) return true;
   const enforced = liveEnforcedSkips(cfg);
   return !paperSkipped.some((f) => enforced.has(f as PaperSkip));
 }

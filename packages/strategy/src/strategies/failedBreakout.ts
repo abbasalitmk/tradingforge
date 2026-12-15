@@ -34,7 +34,7 @@ export interface FailedBreakoutParams {
 export const DEFAULT_FAILED_BREAKOUT: FailedBreakoutParams = {
   atrPeriod: 14,
   openingBars: 3,
-  maxBreakoutVolumeRatio: 1.2,
+  maxBreakoutVolumeRatio: 1.0,
   volumePeriod: 20,
   maxBarsOutside: 2,
   stopBufferAtr: 0.1,
@@ -42,9 +42,9 @@ export const DEFAULT_FAILED_BREAKOUT: FailedBreakoutParams = {
   maxStopAtr: 2.5,
   targetRR: 2,
   minRewardRisk: 1.5,
-  reclaimAtr: 0.25,
+  reclaimAtr: 0.35,
   minConfidence: 70,
-  maxFadeAdx: 30,
+  maxFadeAdx: 24,
 };
 
 interface Level { readonly name: string; readonly price: number; readonly fade: Side }

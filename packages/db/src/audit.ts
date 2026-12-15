@@ -27,6 +27,8 @@ export interface AuditEntry {
   kind: AuditKind;
   actor: Actor;
   mode: string;
+  engine?: string | undefined;
+  ledger?: string | undefined;
   positionId?: string | undefined;
   signalId?: string | undefined;
   payload: JsonObject;
@@ -41,10 +43,13 @@ export interface AuditEntry {
  * via the returned boolean.
  */
 export async function audit(sql: Sql, e: AuditEntry): Promise<boolean> {
+  const payloadEngine = e.payload['engine'];
+  const engine = e.engine ?? (payloadEngine === 'equity' || payloadEngine === 'fno' ? payloadEngine : null);
+  const ledger = e.ledger ?? (engine ? `${engine}_${e.mode === 'LIVE' ? 'live' : 'paper'}` : null);
   try {
     await sql`
-      INSERT INTO audit_log (kind, actor, mode, position_id, signal_id, payload)
-      VALUES (${e.kind}, ${e.actor}, ${e.mode},
+      INSERT INTO audit_log (kind, actor, mode, engine, ledger, position_id, signal_id, payload)
+      VALUES (${e.kind}, ${e.actor}, ${e.mode}, ${engine}, ${ledger},
               ${e.positionId ?? null}, ${e.signalId ?? null},
               ${sql.json(e.payload)})`;
     return true;

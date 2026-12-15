@@ -103,6 +103,10 @@ export interface IntradayOptions {
   readonly minCloseLoc?: number;
   /** Minimum volatility/cost stop floor as % of entry price (e.g. 0.75 on 15m). */
   readonly minStopPct?: number;
+  /** Maximum stop distance as % of entry price — skips exhausted huge opening ranges (e.g. >1.15% on 5m ORB). */
+  readonly maxStopPct?: number;
+  /** Require Supertrend direction to agree with the breakout side (hard gate). */
+  readonly requireSupertrend?: boolean;
   /**
    * Where the stop is anchored: the range midpoint ('mid', default — the
    * 15-min range on 5m bars) or the opposite end of the range ('opposite',
@@ -203,6 +207,7 @@ export class IntradayProfile implements StrategyProfile {
 
     // Decisive breakout candle guard: skip weak-wick pokes that close back inside the bar range.
     if (this.opts.minCloseLoc && this.opts.minCloseLoc > 0 && closeLoc < this.opts.minCloseLoc) return null;
+    if (this.opts.requireSupertrend && stDir !== (long ? 1 : -1)) return null;
 
     if (this.opts.hardGates) {
       if (stDir !== (long ? 1 : -1)) return null;
@@ -282,6 +287,7 @@ export class IntradayProfile implements StrategyProfile {
     if (!(structural > 0) || structural > maxStop) return null;
     const minFloor = this.opts.minStopPct && this.opts.minStopPct > 0 ? price * (this.opts.minStopPct / 100) : 0;
     const stopDistance = Math.max(structural, minFloor);
+    if (this.opts.maxStopPct && this.opts.maxStopPct > 0 && (stopDistance / price) * 100 > this.opts.maxStopPct) return null;
     const geometry = riskGeometry(side, price, stopDistance, stopDistance * this.p.targetRR);
     if (!geometry) return null;
 

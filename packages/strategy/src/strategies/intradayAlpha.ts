@@ -473,7 +473,7 @@ export const DEFAULT_AFTERNOON_BOX: AfternoonBoxParams = {
   minStopAtr: 0.75,
   maxStopAtr: 2.25,
   targetRR: 1.8,
-  minConfidence: 60,
+  minConfidence: 70,
 };
 
 /**
@@ -523,6 +523,12 @@ export class AfternoonBoxProfile implements StrategyProfile {
     const vwNow = sessionVwap(session)[session.length - 1]!;
     if ((price - vwNow) * dir <= 0) return null;
     if ((last.close - last.open) * dir <= 0) return null;
+    // Decisive expansion close + EMA9/21 trend agreement: blocks lunch-hour false pokes (0/5 WR prior).
+    if (closeLocation(last, side) < 0.6) return null;
+    const cArr = closes(candles);
+    const e9 = latest(ema(cArr, 9));
+    const e21 = latest(ema(cArr, 21));
+    if (e9 !== null && e21 !== null && (e9 - e21) * dir <= 0) return null;
 
     // With the day only: beyond the opening range on the breakout side, and in
     // the upper 40% of today's range for a long (lower 40% for a short).

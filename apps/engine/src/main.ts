@@ -1816,13 +1816,18 @@ async function refreshStrategyRecords(): Promise<void> {
   const recent = await memory.recent(1000);
   const all = recent.filter((t) => t.strategyId && t.rMultiple !== null && !isOperatorExit(t.exitReason));
   recentTradeAnalyses = recent.slice(0, 25);
+  const tradeStopPct = (t: TradeLogEntry): number | null => {
+    const entry = t.entryPrice ?? t.plannedEntry;
+    return entry > 0 && t.stopLoss > 0 ? (Math.abs(entry - t.stopLoss) / entry) * 100 : null;
+  };
+  const tradeMeta = (t: TradeLogEntry) => ({ style: t.style, segment: t.segment, stopPct: tradeStopPct(t) });
   const recordsOf = (filter: { liveOnly?: boolean; style?: 'INTRADAY' | 'SWING'; segment?: 'EQ' | 'FO'; rankFor?: AutoConfig }): Map<string, StrategyRecord> => {
     const by = new Map<string, TradeLogEntry[]>();
     for (const t of all) {
       if (filter.liveOnly !== undefined && (t.mode === 'LIVE') !== filter.liveOnly) continue;
       if (filter.style && t.style !== filter.style) continue;
       if (filter.segment && t.segment !== filter.segment) continue;
-      if (filter.rankFor && !rankEligible(t.paperSkipped, filter.rankFor)) continue;
+      if (filter.rankFor && !rankEligible(t.paperSkipped, filter.rankFor, tradeMeta(t))) continue;
       const list = by.get(t.strategyId!) ?? [];
       if (list.length < RECORD_WINDOW) list.push(t); // newest first
       by.set(t.strategyId!, list);
@@ -1839,15 +1844,23 @@ async function refreshStrategyRecords(): Promise<void> {
   };
   const intradayTrades = all.filter((t) => t.style === 'INTRADAY' && t.segment !== 'FO');
   // Learn LIVE's pooled fallback target strictly from LIVE-eligible trades so aggressive PAPER skips never skew LIVE targets.
-  const eligibleIntraday = equity ? intradayTrades.filter((t) => rankEligible(t.paperSkipped, equity.auto)) : intradayTrades;
+  const eligibleIntraday = equity ? intradayTrades.filter((t) => rankEligible(t.paperSkipped, equity.auto, tradeMeta(t))) : intradayTrades;
   pooledTargetR = learnTarget(eligibleIntraday.slice(0, RECORD_WINDOW * 4), POOLED_TARGET_MIN_TRADES);
   const paperIntraday = intradayTrades.filter((t) => t.mode !== 'LIVE');
-  filterStudyRows = filterStudy(paperIntraday.map((t) => ({ rMultiple: t.rMultiple!, paperSkipped: t.paperSkipped ?? [] })));
+  const currentMinStop = equity?.auto.minStopPct ?? 0;
+  filterStudyRows = filterStudy(paperIntraday.map((t) => {
+    const sp = tradeStopPct(t);
+    const tags = t.paperSkipped ?? [];
+    const effectiveTags = currentMinStop > 0 && sp !== null && sp + 1e-9 < currentMinStop && !tags.includes('STOP_FLOOR')
+      ? [...tags, 'STOP_FLOOR']
+      : tags;
+    return { rMultiple: t.rMultiple!, paperSkipped: effectiveTags };
+  }));
   // The slot study judges each half-hour on trades LIVE's other filters would have taken; its own
   // WEAK_SLOT tag is ignored, or a paused slot could never collect the evidence to reopen.
   const slotCfg = equity ? { ...equity.auto, slotFilter: false } : null;
   slotStudyRows = slotStudy(intradayTrades
-    .filter((t) => t.entryTime !== null && (slotCfg === null || rankEligible(t.paperSkipped, slotCfg)))
+    .filter((t) => t.entryTime !== null && (slotCfg === null || rankEligible(t.paperSkipped, slotCfg, tradeMeta(t))))
     .slice(0, SLOT_STUDY_WINDOW)
     .map((t) => ({ rMultiple: t.rMultiple!, minutesIst: istMinutes(new Date(t.entryTime!)) })));
 }
@@ -1940,6 +1953,30 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       at: clock.ms(), symbol: a.symbol, style: s.style, side: s.side, route,
       quality: s.quality, strategyId: s.primaryStrategyId, broker, outcome, detail,
     });
+    // LIVE dispositions must always leave a durable log + audit trail so post-AI drops
+    // (brokerage/net-R:R, funds, chase, AI block) are never invisible after a restart.
+    if (isLiveOrder) {
+      console.log(`[auto:live:${engine.id}] ${a.symbol} ${s.side} ${s.primaryStrategyId} Q${s.quality} → ${outcome}: ${detail}`);
+      if (outcome === 'REJECTED' || outcome === 'AI_BLOCKED') {
+        void audit(sql, {
+          kind: outcome === 'AI_BLOCKED' ? 'RISK_REJECTED' : 'ORDER_REJECT',
+          actor: 'engine',
+          mode: orderMode,
+          signalId: lead.id,
+          payload: {
+            engine: engine.id,
+            symbol: a.symbol,
+            side: s.side,
+            style: s.style,
+            route,
+            strategyId: s.primaryStrategyId,
+            quality: s.quality,
+            outcome,
+            detail,
+          },
+        });
+      }
+    }
   };
 
   let ai: AiDecision;

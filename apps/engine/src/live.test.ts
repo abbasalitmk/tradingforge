@@ -6,7 +6,7 @@ import {
   LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
   staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
-import { analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
+import { analyzeClosedTrade, ledgerFor, type TradeLogEntry } from './memory.ts';
 
 const upBias = { side: 'BUY' as const, vwapSide: 'BUY' as const, emaSide: 'BUY' as const, close: 101, vwap: 100, ema20: 100.5, ema50: 99, adx: 28, reason: '15-min up' };
 const downBias = { ...upBias, side: 'SELL' as const, vwapSide: 'SELL' as const, emaSide: 'SELL' as const, close: 99, reason: '15-min down' };
@@ -38,7 +38,7 @@ describe('autonomous entry decision', () => {
 
   it('applies the user quality and reward:risk floors', () => {
     const d = decide(setup({ quality: 60, rewardRisk: 1.1 }), equity, on, paper);
-    expect(d.blockers).toEqual(expect.arrayContaining(['quality 60 < 70', 'R:R 1.10 < 1.5']));
+    expect(d.blockers).toEqual(expect.arrayContaining(['quality 60 < 70', 'R:R 1.10 < 1.55']));
   });
 
   it('waits for a setup to hold before trusting the forming bar', () => {
@@ -146,11 +146,11 @@ describe('autonomous entry decision', () => {
     expect(canLead(withStop(0.5), equity, on, paper, upBias)).toBe(false);
     expect(canLead(withStop(1.2), equity, on, paper, upBias)).toBe(true);
     expect(canLead(withStop(0.5), equity, { ...on, minStopPct: 0 }, paper, upBias)).toBe(true);
-    // Aggressive PAPER lets a 0.55%–0.84% stop vote lead only when STOP_FLOOR is relaxed, while < 0.55% always blocks.
+    // Aggressive PAPER lets a 0.75%–0.84% stop vote lead only when STOP_FLOOR is relaxed, while < 0.75% always blocks.
     const agg = { ...on, minStopPct: 0.85, paperAggressive: true };
-    expect(canLead(withStop(0.5), equity, { ...agg, paperRespectFilters: [] }, paper, upBias)).toBe(false);
-    expect(canLead(withStop(0.65), equity, { ...agg, paperRespectFilters: [] }, paper, upBias)).toBe(true);
-    expect(canLead(withStop(0.65), equity, { ...agg, paperRespectFilters: ['STOP_FLOOR'] }, paper, upBias)).toBe(false);
+    expect(canLead(withStop(0.65), equity, { ...agg, paperRespectFilters: [] }, paper, upBias)).toBe(false);
+    expect(canLead(withStop(0.80), equity, { ...agg, paperRespectFilters: [] }, paper, upBias)).toBe(true);
+    expect(canLead(withStop(0.80), equity, { ...agg, paperRespectFilters: ['STOP_FLOOR'] }, paper, upBias)).toBe(false);
   });
 
   it('ranks strategies by paper results and lets only the qualified top N trade LIVE', () => {
@@ -364,11 +364,11 @@ describe('autonomous entry decision', () => {
     const paperDecision = decide(setup(tightIndexStop), index, aggPaper, paper);
     expect(paperDecision.route).toBe('FNO');
     expect(paperDecision.blockers).toEqual([]);
-    // Cash equity stops: < 0.55% hard-blocks in both PAPER and LIVE (prevents micro-stop vote hijacking);
-    // 0.55%–0.84% passes aggressive PAPER tagged STOP_FLOOR and blocks in LIVE when minStopPct is 0.85%.
+    // Cash equity stops: < 0.75% hard-blocks in both PAPER and LIVE (prevents micro-stop vote hijacking);
+    // 0.75%–0.84% passes aggressive PAPER tagged STOP_FLOOR and blocks in LIVE when minStopPct is 0.85%.
     const strictStop = { ...aggPaper, minStopPct: 0.85 };
     const microCash = decide(setup({ entry: 100, stopLoss: 99.7, target: 100.6, rewardRisk: 2 }), equity, { ...strictStop, paperRespectFilters: [] }, paper);
-    expect(microCash.blockers.join()).toMatch(/below 0\.55% minimum viable floor/);
+    expect(microCash.blockers.join()).toMatch(/below 0\.75% minimum viable floor/);
     const microVote = {
       strategyId: 'VWAP_PULLBACK', name: 'VWAP', style: 'INTRADAY' as const, side: 'BUY' as const, confidence: 90, reasons: [],
       signal: { entry: 10_000, stopLoss: 9_970, target: 10_060, side: 'BUY' } as never,
@@ -584,8 +584,8 @@ describe('session discipline', () => {
     const dayOpen = (date: string) => Date.parse(`${date}T09:15:00+05:30`);
     const mk = (ts: number, close: number, open: number, high: number, low: number, volume: number) =>
       ({ ts, open, high, low, close, volume });
-    const quiet = (date: string) => Array.from({ length: 75 }, (_, k) => {
-      const p = 100 + Math.sin(k * 0.9) * 0.3;
+    const quiet = (date: string, basePrice: number) => Array.from({ length: 75 }, (_, k) => {
+      const p = basePrice + (k / 75) * 1.0 + Math.sin(k * 0.9) * 0.15;
       return mk(dayOpen(date) + k * 300_000, p, p - 0.05, p + 0.25, p - 0.25, 1000);
     });
     const t0 = dayOpen('2026-09-14');
@@ -598,9 +598,9 @@ describe('session discipline', () => {
         return mk(t0 + (3 + k) * 300_000, p, p - 0.05, p + 0.2, p - 0.2, 1000);
       }),
       mk(t0 + 9 * 300_000, 100.62, 100.3, 100.66, 100.25, 3000),
-      mk(t0 + 10 * 300_000, 100.68, 100.5, 100.72, 100.45, 3000),
+      mk(t0 + 10 * 300_000, 100.66, 100.5, 100.70, 100.45, 3000),
     ];
-    const bars = [...quiet('2026-09-10'), ...quiet('2026-09-11'), ...today];
+    const bars = [...quiet('2026-09-10', 98), ...quiet('2026-09-11', 99), ...today];
     const fires = (i: number) => def.create().evaluate({
       instrumentKey: 'K', symbol: 'S', candles: bars.slice(0, i + 1), higherTf: [], clock: new FixedClock(new Date(closeOf(bars[i]!, '5m'))),
     });
@@ -633,11 +633,12 @@ describe('session discipline', () => {
     expect(g.votes[0]!.signal!.stopLoss).toBe(Math.round(g.stopLoss * 100));
   });
 
-  it('defaults marketFilter off so strong stocks are not blocked by NIFTY direction, and enforces it when enabled', () => {
+  it('defaults marketFilter and relativeStrength off so strong stocks are not blocked, and enforces them when enabled', () => {
     expect(DEFAULT_AUTO.marketFilter).toBe(false);
-    // Default (marketFilter off): a strong stock moving up is allowed even while NIFTY is falling.
-    expect(decide(setup({ marketSide: 'SELL', relStrengthPct: 1 }), equity, on, paper).blockers).toEqual([]);
-    const withMarket = { ...on, marketFilter: true };
+    expect(DEFAULT_AUTO.relativeStrength).toBe(false);
+    // Default (marketFilter & relativeStrength off): a stock moving up is allowed even while NIFTY is falling.
+    expect(decide(setup({ marketSide: 'SELL', relStrengthPct: -0.4 }), equity, on, paper).blockers).toEqual([]);
+    const withMarket = { ...on, marketFilter: true, relativeStrength: true };
     expect(decide(setup({ marketSide: 'SELL' }), equity, withMarket, paper).blockers.join()).toContain('NIFTY is falling — no longs');
     expect(decide(setup({ marketSide: null }), equity, withMarket, paper).blockers.join()).toContain('no clear direction');
     expect(decide(setup({ relStrengthPct: -0.4 }), equity, withMarket, paper).blockers.join()).toContain('-0.40% vs NIFTY — weaker than required');
@@ -738,7 +739,7 @@ describe('session discipline', () => {
     const { paperCapital: _omit, ...legacy } = DEFAULT_AUTO;
     expect(DEFAULT_AUTO.paperCapital).toBe(200_000);
     expect(DEFAULT_AUTO.targetR).toBe(1.9);
-    expect(DEFAULT_AUTO.minRewardRisk).toBe(1.5);
+    expect(DEFAULT_AUTO.minRewardRisk).toBe(1.55);
     expect(DEFAULT_AUTO.liveTopStrategies).toBe(10);
     expect(AutoConfigSchema.parse(legacy).paperCapital).toBe(200_000);
     expect(AutoConfigSchema.parse({ ...legacy, paperCapital: 500_000 }).paperCapital).toBe(500_000);
@@ -796,7 +797,7 @@ describe('session discipline', () => {
     });
     expect(snapped.target).toBeCloseTo(101.6, 2); // 101.8 - 0.1 * 2 = 101.6 (0.8R)
     expect(snapped.rewardRisk).toBe(0.8);
-    expect(decide({ ...setup(), target: snapped.target, rewardRisk: snapped.rewardRisk }, equity, on, paper).blockers).toContain('R:R 0.80 < 1.5');
+    expect(decide({ ...setup(), target: snapped.target, rewardRisk: snapped.rewardRisk }, equity, on, paper).blockers).toContain('R:R 0.80 < 1.55');
 
     // Late-afternoon entry cutoff (14:35 IST = 875 min) blocks cash equity intraday but leaves F&O and swing open.
     expect(decide(setup(), equity, on, { ...paper, minutesIst: 875 }).blockers.join()).toContain('past 14:35 IST intraday entry cutoff');
@@ -975,8 +976,8 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
     expect(filterStudy([]).map((r) => r.filter)).toContain('DAILY_TREND');
   });
 
-  it('defaults intraday exits to the calibrated R trail (1.0R / 0.4R), stall exit, breakout retest, and 0.55% LIVE stop floor', () => {
-    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 1.0, trailGapR: 0.4, runnerTargetR: 0, minStopDailyAtr: 0.12, minStopPct: 0.55, slotFilter: true, onePerSymbolDay: true, liveEvidenceSizing: true, entryLocationFilter: true, dailyTrendFilter: true, minRelStrengthPct: 0.5, offWindowQuality: true, blockMiddayChop: false, stallExit: true, stallBars: 6, stallMinR: 0.3, retestEntry: true, retestAtr: 0.2, retestBreakoutsOnly: true });
+  it('defaults intraday exits to the calibrated R trail (1.0R / 0.4R), stall exit, breakout retest, relativeStrength off, and 0.85% LIVE stop floor', () => {
+    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 1.0, trailGapR: 0.4, runnerTargetR: 0, minStopDailyAtr: 0.12, minStopPct: 0.85, relativeStrength: false, slotFilter: true, onePerSymbolDay: true, liveEvidenceSizing: false, entryLocationFilter: true, dailyTrendFilter: true, minRelStrengthPct: 0.5, offWindowQuality: true, blockMiddayChop: false, stallExit: true, stallBars: 6, stallMinR: 0.3, retestEntry: true, retestAtr: 0.2, retestBreakoutsOnly: true });
     expect(AutoConfigSchema.parse({ ...DEFAULT_AUTO, exitMode: undefined }).exitMode).toBe('TRAIL_R');
   });
 
@@ -1111,5 +1112,22 @@ describe('LiveAnalyzer closed-bar caching equivalence', () => {
     expect(cached.results.has(equity.instrumentKey)).toBe(false);
     const afterEvict = cached.analyze([equity], {}, undefined, cfg, paper)[0]!;
     expect(afterEvict.votes).not.toBe(first.votes);
+  });
+
+  it('derives authoritative engine and ledger tags for LIVE/PAPER equity and F&O trades', () => {
+    expect(ledgerFor('EQ', 'LIVE')).toEqual({ engine: 'equity', ledger: 'equity_live' });
+    expect(ledgerFor('EQ', 'PAPER')).toEqual({ engine: 'equity', ledger: 'equity_paper' });
+    expect(ledgerFor('FO', 'LIVE')).toEqual({ engine: 'fno', ledger: 'fno_live' });
+    expect(ledgerFor('FO', 'PAPER')).toEqual({ engine: 'fno', ledger: 'fno_paper' });
+  });
+
+  it('excludes historical tight-stop equity intraday trades from LIVE ranking even without a stored STOP_FLOOR tag', () => {
+    const cfg = { ...DEFAULT_AUTO, minStopPct: 0.85, rankLiveEligibleOnly: true };
+    // Recorded during a lower-minStopPct session with paperSkipped: [] — still excluded when stopPct < 0.85%.
+    expect(rankEligible([], cfg, { style: 'INTRADAY', segment: 'EQ', stopPct: 0.63 })).toBe(false);
+    expect(rankEligible([], cfg, { style: 'INTRADAY', segment: 'EQ', stopPct: 0.85 })).toBe(true);
+    // F&O and swing are exempt from the cash intraday stop-width floor.
+    expect(rankEligible([], cfg, { style: 'INTRADAY', segment: 'FO', stopPct: 0.35 })).toBe(true);
+    expect(rankEligible([], cfg, { style: 'SWING', segment: 'EQ', stopPct: 0.50 })).toBe(true);
   });
 });

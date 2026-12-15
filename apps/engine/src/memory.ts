@@ -34,12 +34,26 @@ export interface ClosedTradeAnalysis {
   readonly diagnosis: string;
 }
 
+export type EngineLedger = 'equity_paper' | 'equity_live' | 'fno_paper' | 'fno_live';
+
+/** Authoritative (engine, ledger) pair derived from trade segment and execution mode. */
+export function ledgerFor(segment: 'EQ' | 'FO', mode: string): { engine: 'equity' | 'fno'; ledger: EngineLedger } {
+  const engine = segment === 'FO' ? 'fno' : 'equity';
+  const live = mode === 'LIVE';
+  const ledger: EngineLedger = engine === 'fno'
+    ? (live ? 'fno_live' : 'fno_paper')
+    : (live ? 'equity_live' : 'equity_paper');
+  return { engine, ledger };
+}
+
 export interface TradeLogEntry {
   positionId: string;
   strategyId: string | null;
   strategyVersion: string | null;
   mode: string;
   segment: 'EQ' | 'FO';
+  engine?: 'equity' | 'fno';
+  ledger?: EngineLedger;
   style: string;
   symbol: string;
   side: 'BUY' | 'SELL';
@@ -207,16 +221,19 @@ export class TradeMemory {
     // Rejected / cancelled entries never held anything; nothing to learn from.
     if (p.filledQuantity <= 0) return null;
     const e = this.entryFor(p, mode);
+    const { engine, ledger } = ledgerFor(e.segment, e.mode);
+    e.engine = engine;
+    e.ledger = ledger;
     const analysis = analyzeClosedTrade(e);
     try {
       await this.sql`
         INSERT INTO trade_log (
-          position_id, strategy_id, strategy_version, mode, segment, style, symbol, instrument_key,
+          position_id, strategy_id, strategy_version, mode, segment, engine, ledger, style, symbol, instrument_key,
           side, quantity, entry_time, entry_price, planned_entry, stop_loss, target, exit_time,
           exit_price, exit_reason, slippage, charges, gross_pnl, net_pnl, r_multiple, mae_r, mfe_r,
           quality, metadata
         ) VALUES (
-          ${e.positionId}, ${e.strategyId}, ${e.strategyVersion}, ${e.mode}, ${e.segment}, ${e.style},
+          ${e.positionId}, ${e.strategyId}, ${e.strategyVersion}, ${e.mode}, ${e.segment}, ${engine}, ${ledger}, ${e.style},
           ${e.symbol}, ${p.instrumentKey}, ${e.side}, ${e.quantity},
           ${e.entryTime !== null ? new Date(e.entryTime) : null}, ${e.entryPrice}, ${e.plannedEntry},
           ${e.stopLoss}, ${e.target}, ${e.exitTime !== null ? new Date(e.exitTime) : null}, ${e.exitPrice},
@@ -244,12 +261,17 @@ export class TradeMemory {
       : await this.sql<Record<string, unknown>[]>`
           SELECT * FROM trade_log ORDER BY exit_time DESC NULLS LAST LIMIT ${limit}`;
     return rows.map((r) => {
+      const seg = r['segment'] as 'EQ' | 'FO';
+      const modeStr = String(r['mode']);
+      const derived = ledgerFor(seg, modeStr);
       const entry: TradeLogEntry = {
         positionId: String(r['position_id']),
         strategyId: (r['strategy_id'] as string | null) ?? null,
         strategyVersion: (r['strategy_version'] as string | null) ?? null,
-        mode: String(r['mode']),
-        segment: r['segment'] as 'EQ' | 'FO',
+        mode: modeStr,
+        segment: seg,
+        engine: (r['engine'] as 'equity' | 'fno' | undefined) ?? derived.engine,
+        ledger: (r['ledger'] as EngineLedger | undefined) ?? derived.ledger,
         style: String(r['style']),
         symbol: String(r['symbol']),
         side: r['side'] as 'BUY' | 'SELL',
