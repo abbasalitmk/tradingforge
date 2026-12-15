@@ -1,0 +1,26 @@
+# TradeForger — Shared Agent Instructions (All AI Models)
+
+Any AI assistant working on this repository (Antigravity, Claude, Gemini, Codex, Cursor, etc.) MUST read and follow these shared project documents before analyzing trades or modifying trading logic:
+
+## 1. Required Reading Order
+1. **[`docs/DAILY-IMPROVEMENT-LOG.md`](docs/DAILY-IMPROVEMENT-LOG.md)** — **START HERE for every daily trade review.** Contains the non-negotiable guardrails, "Do Not Repeat" failed-experiment registry, 5-step post-market audit commands, KPI scoreboard, and chronological daily improvement entries. **Every daily review MUST grade yesterday's hypotheses and append a new dated entry.**
+2. **[`docs/SYSTEM_CONTEXT.md`](docs/SYSTEM_CONTEXT.md)** — 2-Engine architecture (`Equity` + `F&O`), control-plane routes, shadow PAPER isolation, and persistence schema.
+3. **[`docs/TRADE-STUDY-2026-12.md`](docs/TRADE-STUDY-2026-12.md)** — Historical multi-day quantitative trade studies.
+
+## 2. Core Engineering Philosophy
+- **Daily Incremental Kaizen:** Improve the system step-by-step from verified previous-day failures (**max 1–3 focused changes per day**). Avoid sweeping rewrites.
+- **Data Over Intuition:** Back every parameter or strategy tweak with multi-day `trade_log` / `audit_log` evidence (and leave-one-day-out validation when possible).
+- **Respect Hard Policy Rules:**
+  - Keep `marketFilter: false` (never hard-block strong stocks moving against NIFTY).
+  - Keep `relativeStrength: false` unless new multi-week data overturns its proven `HURTS` verdict.
+  - Keep `PAPER` aggressive across all strategies so LIVE's automatic Top-10 ranking (`liveTopStrategies: 10`) continuously learns, while enforcing proven structural loss-trap guards (`MIN_VIABLE_STOP_PCT = 0.75%`, `DAILY_TREND`, `ENTRY_LOCATION`, `LATE_ENTRY`).
+  - Keep LIVE `minStopPct >= 0.85%` to preserve net R:R after Indian statutory charges on small accounts.
+
+## 3. Critical Operational Rules
+- **Persisted VPS Config Overrides `DEFAULT_AUTO`:** Whenever changing `AutoConfig` defaults in `apps/engine/src/live.ts`, also apply the change to the running Hostinger VPS (`189.72.158.175`) via `POST /engines/equity/auto/config` and/or `POST /engines/fno/auto/config` so PostgreSQL `engine_state` stays in sync.
+- **Immutable Audit Chain:** Never run `UPDATE` or `DELETE` on `audit_log`; verify integrity with `SELECT * FROM verify_audit_chain();`.
+- **Mandatory Pre-Deploy Checks:** Always pass ALL three before committing or deploying:
+  ```bash
+  npx tsc --noEmit && npx tsc --noEmit -p apps/web/tsconfig.json && npx vitest run
+  ```
+- **Safe Deploy Windows:** Deploy only before `09:15 IST` or after `15:35 IST` (never restart containers while LIVE positions are open).
