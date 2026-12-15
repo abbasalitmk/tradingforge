@@ -13,9 +13,9 @@
    - Never rewrite multiple subsystems at once; if 5 things change simultaneously, you cannot tell which one helped or hurt.
    - Give strategy/filter tweaks **3–5 trading sessions** of forward data before tuning the same knob again (unless fixing a clear bug).
 2. **Hard User & Data Policy Rules:**
-   - **`marketFilter: false` (No hard NIFTY block):** Do **not** enable hard index-direction blocking (`MARKET` tag). Individual high-momentum NSE stocks regularly trend cleanly against NIFTY.
+   - **Equity LIVE `marketFilter: true`, `marketStrongExempt: false` (owner-approved 2026-12-15):** LIVE skips trend entries against or without the NIFTY direction; aggressive PAPER still takes them tagged `MARKET`. Evidence: `MARKET`-tagged EQ trades `-0.37R` (152) vs `-0.08R` (243), worse on every leave-one-day-out split; stocks leading NIFTY inside that bucket did *worse* (`-0.37R`, 127), and quality ≥ 90 exemptions `-0.26R` (29). F&O keeps `marketFilter: false` (`MARKET`-tagged F&O `+0.02R`, 16). Do not switch off without multi-week data and the owner's OK.
    - **`relativeStrength: false`:** Empirically rated **`HURTS`** across 360 EQ trades (`blocked: -0.110R` vs `passed: -0.202R`) and starves LIVE strategy rankings. Do not re-enable without multi-week positive proof.
-   - **Keep PAPER Aggressive, Make Both Profitable:** PAPER (`paperAggressive: true`, `paperShadowWhenLive: true`) must scan all 100 stocks and run **all strategies** so LIVE's automatic Top-10 ranking (`liveTopStrategies: 10`) always has fresh forward evidence. Only enforce proven structural loss-trap guards in PAPER (`MIN_VIABLE_STOP_PCT = 0.75%`, `paperRespectFilters: ['DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']`).
+   - **Keep PAPER Aggressive, Make Both Profitable:** PAPER (`paperAggressive: true`, `paperShadowWhenLive: true`) must scan all 100 stocks and run **all strategies** so LIVE's automatic Top-10 ranking (`liveTopStrategies: 10`) always has fresh forward evidence. Only enforce proven structural loss-trap guards in PAPER (`MIN_VIABLE_STOP_PCT = 0.75%`, `paperRespectFilters: ['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']`).
    - **Respect Small-Account LIVE Economics (~₹6,000–₹20,000):** Keep LIVE `minStopPct >= 0.85%`, `maxCostPctOfRisk: 30–35%`, `minNetRewardRisk: 1.15`, and `liveEvidenceSizing: false` (while capital is small) so Upstox round-trip charges (~₹20–₹35) never crush net R:R or drop order tickets below ₹2,000.
 3. **Technical Safety Rules:**
    - **Persisted VPS Settings Override Code Defaults:** Editing `DEFAULT_AUTO` in `apps/engine/src/live.ts` alone does **NOT** update the running VPS because PostgreSQL `engine_state` (`settings:equity`, `settings:fno`) takes precedence. Always update BOTH code defaults AND live VPS config via `POST /engines/equity/auto/config` / `POST /engines/fno/auto/config`.
@@ -95,7 +95,7 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
 |---|---|---|---|
 | Lowering LIVE/PAPER `minStopPct` to `0.55%` | 2026-12-14 | Reopened `0.55–0.85%` losing band (`-0.32R` to `-0.33R`, `-₹80,768` across 72 trades) and caused ₹31 Upstox charges on ₹6k capital to crush `CYIENT` net R:R to `1.12 < 1.15`. | PAPER hard floor `0.75%`; LIVE floor `0.85%`. |
 | Enabling `relativeStrength: true` (`0.5%`) | 2026-12-14 | Rated **`HURTS`** (`blocked: -0.110R` vs `passed: -0.202R` across 360 EQ trades); starved LIVE down to 1–2 strategies. | `relativeStrength: false`. |
-| Hard `marketFilter: true` (NIFTY block) | 2026-12-04 | User explicitly excluded; strong individual stocks rally against NIFTY and hard block kills top movers. | `marketFilter: false`. |
+| Keeping `marketFilter: false` in equity LIVE | 2026-12-04 → 2026-12-15 | Off by owner's choice from Dec 4; by Dec 15 the `MARKET` bucket was `-46.5R` of the `-50.4R` EQ PAPER loss since Dec 7 (0/7 days positive). Owner re-enabled it for equity LIVE on the data. | Equity LIVE `marketFilter: true`, `marketStrongExempt: false`; PAPER tags only; F&O off. |
 | `retestEntry: true` on ALL strategies (incl. pullbacks) | 2026-12-11 | Pullback strategies (`VWAP_PULLBACK`, `HOLY_GRAIL_15M`, `GAP_PULLBACK_15M`) already enter on pullbacks; waiting for a second retest missed fills. | `retestEntry: true` with **`retestBreakoutsOnly: true`**. |
 | `blockMiddayChop: true` (hard `11:30–13:30` pause) | 2026-12-11 | Rated **`HURTS`** (`11:30–12:30` is positive `+0.18R` to `+0.50R`, `PF 1.47+`). | `blockMiddayChop: false` (use data-driven `slotFilter: true`). |
 | `liveEvidenceSizing: true` on ~₹6,000 LIVE capital | 2026-12-14 | `0.25×` / `0.5×` multiplier shrank small-account orders below ₹2,000 min ticket or inflated charge-to-risk ratio. | `liveEvidenceSizing: false` until LIVE capital grows ≥ ₹50,000. |
@@ -108,7 +108,8 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
 | Date (IST) | Reviewed By | EQ LIVE (`n` / WR / SumR / Net ₹) | EQ PAPER (`n` / WR / AvgR / PF / Net ₹) | F&O PAPER (`n` / WR / AvgR / Net ₹) | Key Changes (Commit) | Outcome / Status |
 |---|---|---|---|---|---|---|
 | **Baseline (Nov 23 – Dec 14)** | Antigravity | `16` / `44%` / `+1.67R` / `+₹107` | `374` / `46%` / `-0.174R` / `0.69` / `-₹2,42,497` | `77` / `38%` / `-0.08R` / `-₹19,953` | Historical baseline before `1c18eca` | Baseline recorded |
-| **2026-12-14** (audited 12-15 AM) | Antigravity | `1` / `0%` / `-0.27R` / `-₹32` (`AEROFLEX`) | `27` / `33%` / `-0.406R` / `0.38` / `-₹42,228` | `11` / `55%` / `+0.160R` / `+₹115` | Ledger isolation (`0016`), `RS=off`, `0.85%/0.75%` stops, breakout retest, 4 strategy fixes (`50a9ed0` + `1c18eca`) | **Pending Dec 15 live session** |
+| **2026-12-14** (audited 12-15 AM) | Antigravity | `1` / `0%` / `-0.27R` / `-₹32` (`AEROFLEX`) | `27` / `33%` / `-0.406R` / `0.38` / `-₹42,228` | `11` / `55%` / `+0.160R` / `+₹115` | Ledger isolation (`0016`), `RS=off`, `0.85%/0.75%` stops, breakout retest, 4 strategy fixes (`50a9ed0` + `1c18eca`) | Graded 12-15 midday (see entry) |
+| **2026-12-15** (to 12:05 IST) | Claude | `0` closed / `1` open (`MINDACORP`) | `6` / `0%` / `-0.817R` / `0.00` / `-₹19,590` | `0` closed | Equity LIVE `marketFilter: true` + no strong exemption; PAPER respects `HTF_BIAS` (EQ + F&O); applied to VPS 12:05 IST | Pending Dec 16 session |
 
 ---
 
@@ -150,3 +151,29 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
   2. **PAPER profitability + volume:** With `MIN_VIABLE_STOP_PCT = 0.75%` + `DAILY_TREND`/`ENTRY_LOCATION`/`LATE_ENTRY` + breakout-only retest, PAPER should stay aggressive (**10–25 trades/day**) while improving toward **≥ 50% WR and positive Avg R**.
   3. **Ledger & rejection auditability:** Every Dec 15 LIVE trade lands strictly in `equity_live` (or `fno_live`), and any post-AI LIVE skip is recorded cleanly in `audit_log`.
   4. **Hardened strategies:** Check whether `ORB_SUPERTREND`, `FAILED_BREAKOUT_TRAP`, `AFTERNOON_BOX_15M`, and `OI_WALL_REVERSAL` stop bleeding in PAPER (target `≥ 0R` or sharply reduced stop-outs).
+
+---
+
+### 2026-12-15 (Midday, 12:05 IST) — Dec 7–15 Study & NIFTY-Direction Decision (Model: Claude)
+- **Session KPIs so far (Dec 15, to 12:05 IST):** EQ LIVE: armed 09:07–10:44 and 11:31+; `0` closed, `1` open (`MINDACORP BUY`, `BB_SQUEEZE_BREAKOUT`). EQ PAPER: `6` trades, `0` wins, `-4.90R`, `-₹19,590` — **all 6 tagged `MARKET`, 5 of 6 `HTF_BIAS`**. F&O PAPER: `0` closed.
+- **Grading the Dec 15 pre-market hypotheses (partial session):**
+  - [MIXED] LIVE fill rate 2–5 — 1 so far. Not a fault: every shadow PAPER entry during 09:07–10:44 was a non-promoted strategy or tagged `HTF_BIAS`/`STOP_FLOOR`, and all of them lost. LIVE refusing them was correct.
+  - [REVERT-WATCH] PAPER ≥ 50% WR / positive — 0/6, all against or without the NIFTY direction.
+  - [CONFIRMED] Ledger isolation — `MINDACORP` audit rows carry `equity_live`; PAPER rows `equity_paper`.
+  - [TOO EARLY] Hardened strategies — `ORB_SUPERTREND` 2 trades today, both lost (both `HTF_BIAS`, now blocked in PAPER).
+- **Top verified failures (EQ intraday, Dec 7–15, 188 PAPER trades, `-50.4R`, 0/7 days positive):**
+  1. **Trading against or without the NIFTY direction (`MARKET` tag):** `120` trades, `-0.388R`, `-46.5R` (92% of the loss), lost on all 7 days; untagged `68` trades `-0.057R`. Full history: `-0.37R` (152) vs `-0.08R` (243), and the gap holds on every leave-one-day-out split (`-0.34`…`-0.42R` vs `-0.04`…`-0.10R`). Stocks *leading* NIFTY in that bucket: `-0.37R` (127) — the "strong stocks run against NIFTY" exemption does not show up in this data. Quality ≥ 90 exemptions after the structural guards: `-0.26R` (29).
+  2. **`HTF_BIAS` (against the stock's own 15-min trend):** after `STOP_FLOOR`/`DAILY_TREND`/`ENTRY_LOCATION`/`LATE_ENTRY`, `-0.306R` (43) vs `-0.073R` (217); F&O `-0.364R` (15). LIVE already enforced it; PAPER did not.
+  3. **10:30–11:00 entries:** `-0.40R` (87) vs `-0.12R` elsewhere, bad in both halves (`-0.32R` before Dec 7, `-0.48R` after). Not changed: the learned `slotFilter` is at 19/20 LIVE-eligible trades (`-0.242R`, PF 0.55) and should pause it on its own.
+  - Also seen, not acted on: stop-outs cost `-1.34R` avg (entry slip `0.08R` + `0.15R` past the stop + `0.07R` charges; worst under 0.75% stops, already floored today). Stops `1.10–1.50%` lose (`-0.33R`, 99, both periods, `-0.22R` without `ORB_SUPERTREND`) while `0.85–1.10%` and `> 1.50%` win — a middle band losing looks like a strategy-mix effect; watch, don't fit.
+- **Small changes applied:**
+  1. **Equity LIVE `marketFilter: true`, `marketStrongExempt: false`** (owner chose "LIVE skips" on the data above). `marketFlatRsPct`/`marketAgainstRsPct` stay `0`. PAPER keeps taking these trades tagged `MARKET`. F&O pinned to `marketFilter: false` in `engine-unit.ts`. Simulated LIVE ranking under the new eligibility still promotes 9 profitable strategies (`BB_SQUEEZE_BREAKOUT` out on 1 trade, `SMC_STRUCTURE` in).
+  2. **PAPER respects `HTF_BIAS`** (EQ + F&O): `paperRespectFilters: ['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']`.
+- **VPS config & verification:** `tsc` (engine + web) clean; `838/838` tests pass; both persisted configs updated via `POST /engines/{equity,fno}/auto/config` at 12:05 IST (no restart) and verified in `engine_state`. Code defaults match; deploy at the next safe window.
+- **Expected trade-off (told to owner):** on choppy NIFTY days LIVE may take **0–1** trades. Since Dec 4 the rule would have improved 6 of 7 days (`-11.9R` → `+1.6R` on guarded trades) and cost Dec 11 (`+3.33R` given up).
+- **Hypotheses to verify (Dec 16–18):**
+  1. LIVE: no entries tagged `MARKET`; LIVE trade count 0–3/day; LIVE-eligible shadow trades ≥ 0R average.
+  2. EQ PAPER: `HTF_BIAS` blocked → ~15% fewer PAPER trades, PAPER avg R improves by ≥ 0.05R vs the Dec 7–15 baseline (`-0.268R`).
+  3. `slotFilter` marks 10:30–11:00 weak within 1–2 sessions; if not by Dec 18, re-check its 20-trade minimum.
+  4. F&O PAPER: no `HTF_BIAS` trades; F&O avg R stays ≥ 0.
+

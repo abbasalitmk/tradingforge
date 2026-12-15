@@ -490,8 +490,8 @@ describe('portfolio limits and strategy gating', () => {
     // Cash equity intraday entries before 09:25 IST are blocked in both PAPER and LIVE; 09:25+ is allowed.
     expect(decide(setup(), equity, on, { ...paper, minutesIst: 560 }).blockers.join()).toMatch(/opening whip window \(09:15–09:24 IST\)/);
     expect(decide(setup(), equity, on, { ...paper, minutesIst: 565 }).blockers).toEqual([]);
-    // Default aggressive PAPER respects DAILY_TREND, ENTRY_LOCATION, and LATE_ENTRY while staying aggressive across all 36 strategies.
-    expect(DEFAULT_AUTO.paperRespectFilters).toEqual(['DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']);
+    // Default aggressive PAPER respects HTF_BIAS, DAILY_TREND, ENTRY_LOCATION, and LATE_ENTRY while staying aggressive across all 36 strategies.
+    expect(DEFAULT_AUTO.paperRespectFilters).toEqual(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']);
     // Breakout-only retest entry: breakout strategies rest for a retest, pullback strategies fill immediately.
     expect(shouldRetestEntry('ORB_SUPERTREND', DEFAULT_AUTO)).toBe(true);
     expect(shouldRetestEntry('BB_SQUEEZE_BREAKOUT', DEFAULT_AUTO)).toBe(true);
@@ -633,11 +633,15 @@ describe('session discipline', () => {
     expect(g.votes[0]!.signal!.stopLoss).toBe(Math.round(g.stopLoss * 100));
   });
 
-  it('defaults marketFilter and relativeStrength off so strong stocks are not blocked, and enforces them when enabled', () => {
-    expect(DEFAULT_AUTO.marketFilter).toBe(false);
+  it('defaults marketFilter on (no strong exemption) and relativeStrength off, and enforces them when enabled', () => {
+    expect(DEFAULT_AUTO.marketFilter).toBe(true);
+    expect(DEFAULT_AUTO.marketStrongExempt).toBe(false);
     expect(DEFAULT_AUTO.relativeStrength).toBe(false);
-    // Default (marketFilter & relativeStrength off): a stock moving up is allowed even while NIFTY is falling.
-    expect(decide(setup({ marketSide: 'SELL', relStrengthPct: -0.4 }), equity, on, paper).blockers).toEqual([]);
+    // Default: LIVE refuses a long while NIFTY is falling or has no direction, even on a quality-100 setup.
+    expect(decide(setup({ marketSide: 'SELL', quality: 100 }), equity, on, paper).blockers.join()).toContain('NIFTY is falling — no longs');
+    expect(decide(setup({ marketSide: null, quality: 100 }), equity, on, paper).blockers.join()).toContain('no clear direction');
+    // With marketFilter off, a stock moving up is allowed even while NIFTY is falling.
+    expect(decide(setup({ marketSide: 'SELL', relStrengthPct: -0.4 }), equity, { ...on, marketFilter: false }, paper).blockers).toEqual([]);
     const withMarket = { ...on, marketFilter: true, relativeStrength: true };
     expect(decide(setup({ marketSide: 'SELL' }), equity, withMarket, paper).blockers.join()).toContain('NIFTY is falling — no longs');
     expect(decide(setup({ marketSide: null }), equity, withMarket, paper).blockers.join()).toContain('no clear direction');

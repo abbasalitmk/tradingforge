@@ -107,10 +107,12 @@ export const AutoConfigSchema = z.object({
   stopClusterGuard: z.boolean().default(true),
   /**
    * Trend entries only with the market: buy when the NIFTY's 15-min EMAs
-   * point up and it trades above today's open, short on the mirror. Off by
-   * default (owner's choice, 6 Dec 2026): individual stocks frequently rally
-   * against a weak index, so relative strength handles index context without
-   * blocking counter-index stock leaders. Counter-trend strategies exempt.
+   * point up and it trades above today's open, short on the mirror.
+   * Counter-trend strategies exempt. Off from 6 Dec 2026 (owner's choice);
+   * back on for equity LIVE 15 Dec 2026 (owner approved on the data): EQ PAPER
+   * trades against or without the NIFTY direction lost −0.37R a trade (152)
+   * on every leave-one-day-out split vs −0.08R (243), and the ones whose stock
+   * led the NIFTY did no better. Aggressive PAPER still takes them, tagged.
    */
   marketFilter: z.boolean().default(false),
   /**
@@ -289,9 +291,10 @@ export const AutoConfigSchema = z.object({
    * too. Defaults to the 4 proven structural loss traps (`DAILY_TREND` PF 0.09,
    * `ENTRY_LOCATION` PF 0.03, `HTF_BIAS`, `LATE_ENTRY` PF 0.16) so aggressive PAPER
    * stays active across all 36 strategies while turning profitable and generating
-   * 3–4× more clean LIVE-eligible ranking trades.
+   * 3–4× more clean LIVE-eligible ranking trades. `HTF_BIAS` re-added 15 Dec 2026:
+   * EQ −0.31R a trade (43) vs −0.07R (217) after the other guards, F&O −0.36R (15).
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'])).default(['DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'])).default(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(40),
   /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (aggressive enough to build fast records without locking out strategies). */
   paperMaxPerStrategy: z.number().int().min(1).max(50).default(3),
@@ -421,6 +424,8 @@ export const AutoConfigSchema = z.object({
    * The trade study found entries against the NIFTY lost even when the stock
    * was strong, so such entries trade at `marketExemptSize` of normal size.
    * Every other LIVE rule (relative strength included) still applies.
+   * Off by default from 15 Dec 2026: quality ≥ 90 entries against the NIFTY
+   * lost −0.26R a trade (29) after the structural guards — no better than the rest.
    */
   marketStrongExempt: z.boolean().default(true),
   marketExemptSize: z.number().min(0.1).max(1).default(0.5),
@@ -468,7 +473,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   maxSetupAgeMin: 20,
   minStopPct: 0.85,
   stopClusterGuard: true,
-  marketFilter: false,
+  marketFilter: true,
   marketAboveOpen: true,
   marketFlatRsPct: MARKET_FLAT_RS_DEFAULT,
   marketAgainstRsPct: MARKET_AGAINST_RS_DEFAULT,
@@ -508,7 +513,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMaxPerSector: 8,
   lastIntradayEntryMin: 875,
   paperAggressive: true,
-  paperRespectFilters: ['DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY'],
+  paperRespectFilters: ['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY'],
   paperCapital: 200_000,
   liveTopStrategies: 10,
   liveMinPaperTrades: 30,
@@ -538,7 +543,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   minStopDailyAtr: 0.12,
   entryLocationFilter: true,
   rankLiveEligibleOnly: true,
-  marketStrongExempt: true,
+  marketStrongExempt: false,
   marketExemptSize: 0.5,
   marketExemptMinQuality: 90,
   marketExemptMinAgreeing: 0,

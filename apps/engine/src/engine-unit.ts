@@ -252,6 +252,8 @@ export class EngineUnit {
       minQuality: deps.cfg.TF_AUTO_MIN_QUALITY,
       minRewardRisk: deps.cfg.TF_AUTO_MIN_RR,
       tradeSide: isFno ? 'BOTH' : DEFAULT_AUTO.tradeSide,
+      // NIFTY direction is an equity rule: F&O trades tagged MARKET broke even (+0.02R, 16).
+      marketFilter: isFno ? false : DEFAULT_AUTO.marketFilter,
       segments: isFno
         ? { intraday: false, swing: false, fno: true }
         : {

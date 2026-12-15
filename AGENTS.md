@@ -11,9 +11,9 @@ Any AI assistant working on this repository (Antigravity, Claude, Gemini, Codex,
 - **Daily Incremental Kaizen:** Improve the system step-by-step from verified previous-day failures (**max 1–3 focused changes per day**). Avoid sweeping rewrites.
 - **Data Over Intuition:** Back every parameter or strategy tweak with multi-day `trade_log` / `audit_log` evidence (and leave-one-day-out validation when possible).
 - **Respect Hard Policy Rules:**
-  - Keep `marketFilter: false` (never hard-block strong stocks moving against NIFTY).
+  - Equity LIVE `marketFilter: true` with `marketStrongExempt: false` (owner-approved 2026-12-15 on data: trades against or without the NIFTY direction lost −0.37R/trade on every leave-one-day-out split, and stocks leading NIFTY did no better). PAPER keeps taking them (tag `MARKET`) so the filter study keeps measuring it; F&O keeps `marketFilter: false`. Do not turn it off without new multi-week data and the owner's OK.
   - Keep `relativeStrength: false` unless new multi-week data overturns its proven `HURTS` verdict.
-  - Keep `PAPER` aggressive across all strategies so LIVE's automatic Top-10 ranking (`liveTopStrategies: 10`) continuously learns, while enforcing proven structural loss-trap guards (`MIN_VIABLE_STOP_PCT = 0.75%`, `DAILY_TREND`, `ENTRY_LOCATION`, `LATE_ENTRY`).
+  - Keep `PAPER` aggressive across all strategies so LIVE's automatic Top-10 ranking (`liveTopStrategies: 10`) continuously learns, while enforcing proven structural loss-trap guards (`MIN_VIABLE_STOP_PCT = 0.75%`, `HTF_BIAS`, `DAILY_TREND`, `ENTRY_LOCATION`, `LATE_ENTRY`).
   - Keep LIVE `minStopPct >= 0.85%` to preserve net R:R after Indian statutory charges on small accounts.
 
 ## 3. Critical Operational Rules
