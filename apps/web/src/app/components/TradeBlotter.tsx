@@ -483,7 +483,7 @@ export default function TradeBlotter({
   return (
     <Panel
       title={engine === 'fno' ? 'F&O Trade Blotter' : engine === 'equity' ? 'Equity Trade Blotter' : 'Trade blotter'}
-      subtitle="Switch between LIVE (Real Money · Upstox) and PAPER (Simulated · Learning) ledgers — P&L, capital deployed, open positions, and closed trades are strictly isolated per ledger."
+      subtitle="LIVE (real money, Upstox) and PAPER (simulated) are kept separate."
       right={
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           <Pill color={ledgerTab === 'LIVE' ? 'var(--danger)' : ledgerTab === 'PAPER' ? 'var(--accent)' : 'var(--muted)'}>
@@ -534,54 +534,8 @@ export default function TradeBlotter({
         </div>
       </div>
 
-      {/* Clear Ledger Context Banner */}
-      {ledgerTab === 'LIVE' ? (
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 8,
-            padding: '7px 11px',
-            borderRadius: 8,
-            background: 'var(--danger-subtle)',
-            border: '1px solid var(--danger)',
-            fontSize: 11.5,
-          }}
-        >
-          <span>
-            <strong style={{ color: 'var(--danger-fg)' }}>LIVE LEDGER · REAL MONEY (UPSTOX)</strong>{' '}
-            <span style={{ color: 'var(--fg-secondary)' }}>— Real broker orders, real deployed ₹, and real P&amp;L only. Shadow PAPER trades are completely excluded.</span>
-          </span>
-          <span className="mono" style={{ fontWeight: 700, color: pnlColor(liveRealised + liveUnrealised) }}>
-            LIVE Total {signed(liveRealised + liveUnrealised)}
-          </span>
-        </div>
-      ) : ledgerTab === 'PAPER' ? (
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 8,
-            padding: '7px 11px',
-            borderRadius: 8,
-            background: 'var(--accent-subtle)',
-            border: '1px solid var(--accent)',
-            fontSize: 11.5,
-          }}
-        >
-          <span>
-            <strong style={{ color: 'var(--accent-fg)' }}>PAPER LEDGER · SIMULATED</strong>{' '}
-            <span style={{ color: 'var(--fg-secondary)' }}>— Virtual learning trades &amp; simulated P&amp;L only (zero real capital at risk).</span>
-          </span>
-          <span className="mono" style={{ fontWeight: 700, color: pnlColor(paperRealised + paperUnrealised) }}>
-            PAPER Total {signed(paperRealised + paperUnrealised)}
-          </span>
-        </div>
-      ) : (
+      {/* The combined tab splits the two ledgers; LIVE and PAPER are already marked by their tab. */}
+      {ledgerTab === 'ALL' && (
         <div
           style={{
             display: 'flex',
@@ -623,6 +577,7 @@ export default function TradeBlotter({
           label={ledgerTab === 'LIVE' ? 'Real Deployed' : ledgerTab === 'PAPER' ? 'Virtual Deployed' : 'Total Deployed'}
           value={rupees(deployed, 0)}
         />
+        <Stat label="Total P&L" value={signed(tabRealised + tabUnrealised)} color={pnlColor(tabRealised + tabUnrealised)} />
         <Stat label="Unrealised P&L" value={signed(tabUnrealised)} color={pnlColor(tabUnrealised)} />
         <Stat label="Realised today (gross)" value={signed(tabRealised)} color={pnlColor(tabRealised)} />
         <Stat label="Net today (after charges)" value={trades ? signed(netToday) : '—'} color={pnlColor(netToday)} />
