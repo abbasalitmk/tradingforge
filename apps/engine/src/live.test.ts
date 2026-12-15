@@ -464,7 +464,7 @@ describe('portfolio limits and strategy gating', () => {
       .toEqual([5, 2, 3, false, true, 1.15, true]);
     // A config saved before the direction filter existed trades buy only after the upgrade.
     const { tradeSide: _h, autoUniverse: _i, autoUniverseSize: _j, autoUniverseMinTurnoverCr: _k, ...older } = DEFAULT_AUTO;
-    expect(AutoConfigSchema.parse(older)).toMatchObject({ tradeSide: 'BUY', autoUniverse: true, autoUniverseSize: 250 });
+    expect(AutoConfigSchema.parse(older)).toMatchObject({ tradeSide: 'BUY', autoUniverse: true, autoUniverseSize: 350 });
   });
 
   it('includes every strategy in PAPER even if validation REJECTED, while LIVE enforces skipFailedStrategies', () => {

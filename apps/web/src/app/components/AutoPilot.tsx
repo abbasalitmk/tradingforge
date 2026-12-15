@@ -912,7 +912,7 @@ export default function AutoPilot({
                 ['reentryCooldownMin', 'Re-entry cooldown (min)', 0, 120, 1, 'after a position in the symbol closes'],
                 ['maxLeverage', 'Max intraday leverage (×)', 1, 5, 0.5, 'open MIS exposure ÷ capital; risk stays a % of capital'],
                 ...(!isFno ? ([
-                  ['autoUniverseSize', 'Auto-picked stocks', 1, 300, 1, "today's movers added to the watchlist (a wide list is analysed in turns, each stock every few seconds)"],
+                  ['autoUniverseSize', 'Auto-picked stocks', 1, 500, 1, "today's movers added to the watchlist (a wide list is analysed in turns, each stock every few seconds)"],
                   ['autoUniverseMinTurnoverCr', 'Pick min turnover (₹ Cr)', 1, 5000, 1, 'day turnover of an auto-picked stock'],
                   ['maxSpreadPct', 'Pick max spread (%)', 0, 2, 0.05, 'bid-ask spread of an auto-picked stock; 0 = off'],
                 ] as const) : []),

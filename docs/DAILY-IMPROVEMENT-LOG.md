@@ -189,6 +189,6 @@ Replayed 387 of 398 EQ intraday trades on Upstox 5-min candles (validated: 140/1
 #### 2026-12-15 (13:15 IST addendum) — Wider Equity Universe (owner request; Model: Claude)
 Owner asked the engine to consider every intraday opportunity, not 100 stocks (CUPID's 8% spike at 10:35 was never analysed: its day range was already 8.3%).
 Live count at 13:00: 255 stocks over ₹60 Cr turnover, 416 over ₹25 Cr; the universe held 100. 49 liquid stocks were excluded only for moving > 5% or ranging > 7.5% (SWIGGY ₹1,843 Cr, CUPID ₹1,355 Cr, SJVN, GAIL, GOLDIAM…).
-- **Config (applied on VPS 13:12, no restart):** `autoUniverseSize` 100 → 250, `autoUniverseMinTurnoverCr` 60 → 30 (DEFAULT_AUTO synced).
+- **Config (applied on VPS 13:12, no restart):** `autoUniverseSize` 100 → 250 → 350 (schema max 300 → 500; 316 stocks passed the new rules at 13:30), `autoUniverseMinTurnoverCr` 60 → 30 (DEFAULT_AUTO synced).
 - **Code (deploys after 15:35; LIVE MINDACORP was open):** `pickUniverse` takes `maxRangePct` and `fillLiquid`; the engine now admits moves/ranges up to 20% (circuit-room and narrow-band guards unchanged) and fills spare slots with every other liquid stock by turnover.
 - **LIVE guard `JUMPY_DAY`:** LIVE still refuses cash-intraday entries on stocks past ±5% or a 7.5% range (no LIVE record there; CUPID PAPER: 3 of 4 trades −1.2R). Aggressive PAPER trades them and tags `JUMPY_DAY`, so the filter study measures whether LIVE should open up. **Grade from Dec 22:** JUMPY_DAY-tagged PAPER expectancy vs untagged, LOO by day.

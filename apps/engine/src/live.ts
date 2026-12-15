@@ -228,7 +228,7 @@ export const AutoConfigSchema = z.object({
    * keeps up, and each new pick costs 3 history requests of Upstox's 2,000
    * per 30 minutes.
    */
-  autoUniverseSize: z.number().int().min(1).max(300).default(250),
+  autoUniverseSize: z.number().int().min(1).max(500).default(350),
   /**
    * Intraday exposure ceiling as a multiple of the account's capital: with
    * ₹4,000 and 3×, open MIS positions may total ₹12,000. Risk per trade is
@@ -494,7 +494,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   skipFailedStrategies: true,
   tradeSide: 'BUY',
   autoUniverse: true,
-  autoUniverseSize: 250,
+  autoUniverseSize: 350,
   autoUniverseMinTurnoverCr: 30,
   maxLeverage: 3,
   maxSpreadPct: 0.1,
