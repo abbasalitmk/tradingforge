@@ -228,7 +228,7 @@ export const AutoConfigSchema = z.object({
    * keeps up, and each new pick costs 3 history requests of Upstox's 2,000
    * per 30 minutes.
    */
-  autoUniverseSize: z.number().int().min(1).max(300).default(15),
+  autoUniverseSize: z.number().int().min(1).max(300).default(250),
   /**
    * Intraday exposure ceiling as a multiple of the account's capital: with
    * ₹4,000 and 3×, open MIS positions may total ₹12,000. Risk per trade is
@@ -237,7 +237,7 @@ export const AutoConfigSchema = z.object({
    */
   maxLeverage: z.number().min(1).max(5).default(3),
   /** Day turnover floor for an auto-picked stock, ₹ crore. */
-  autoUniverseMinTurnoverCr: z.number().min(1).max(5000).default(60),
+  autoUniverseMinTurnoverCr: z.number().min(1).max(5000).default(30),
   /**
    * Widest bid-ask spread an auto-picked stock may have, % of price (0 = off).
    * Auto-picks also skip 2%/5%-band stocks (surveillance, illiquid) and any
@@ -294,7 +294,7 @@ export const AutoConfigSchema = z.object({
    * 3–4× more clean LIVE-eligible ranking trades. `HTF_BIAS` re-added 15 Dec 2026:
    * EQ −0.31R a trade (43) vs −0.07R (217) after the other guards, F&O −0.36R (15).
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'])).default(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY'])).default(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(40),
   /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (aggressive enough to build fast records without locking out strategies). */
   paperMaxPerStrategy: z.number().int().min(1).max(50).default(3),
@@ -494,8 +494,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   skipFailedStrategies: true,
   tradeSide: 'BUY',
   autoUniverse: true,
-  autoUniverseSize: 15,
-  autoUniverseMinTurnoverCr: 60,
+  autoUniverseSize: 250,
+  autoUniverseMinTurnoverCr: 30,
   maxLeverage: 3,
   maxSpreadPct: 0.1,
   stallExit: true,
@@ -894,6 +894,7 @@ export function liveEnforcedSkips(
   if (cfg.onePerSymbolDay) on.add('REENTRY');
   if ((cfg.lastIntradayEntryMin ?? 0) > 0) on.add('LATE_ENTRY');
   if (cfg.aiReview ?? true) on.add('AI_REJECT');
+  on.add('JUMPY_DAY');
   // The option planner always enforces these in LIVE.
   on.add('OPTION_BIAS');
   on.add('OPTION_COST');
@@ -936,7 +937,7 @@ export function filterStudy(
 ): FilterStudyRow[] {
   const avg = (rs: number[]): number | null =>
     rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
-  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'];
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY'];
   return filters.map((filter) => {
     const blocked: number[] = [];
     const passed: number[] = [];
@@ -1099,6 +1100,8 @@ export interface LiveSetup extends HybridSetup {
  * the real charges-vs-risk check (`maxCostPctOfRisk`) still blocks in PAPER.
  */
 export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'DAILY_TREND' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'STOP_FLOOR' | 'LOW_RR' | 'MIDDAY_CHOP' | 'WEAK_SLOT' | 'REENTRY' | 'LATE_ENTRY' | 'AI_REJECT'
+  /** A stock already past ±5% or a 7.5% day range: LIVE refuses it, PAPER trades it to learn. */
+  | 'JUMPY_DAY'
   /** F&O option-planner vetoes aggressive PAPER records instead of obeying: chain bias against, IV/theta ceilings. */
   | 'OPTION_BIAS' | 'OPTION_COST';
 
@@ -1120,6 +1123,26 @@ export interface Target {
   readonly cashTradeable: boolean;
   /** NSE industry, for the per-sector cap; null when unknown (indices, outside the Nifty 500). */
   readonly sector?: string | null;
+  /** Today's move vs the previous close, and the day's high−low, both % of price. */
+  readonly dayMovePct?: number;
+  readonly dayRangePct?: number;
+}
+
+/**
+ * Before 15 Dec the universe skipped stocks past these (`pickUniverse` defaults),
+ * so LIVE has no record on them; CUPID lost −1.2R three times in four PAPER trades.
+ */
+export const LIVE_MAX_DAY_MOVE_PCT = 5;
+export const LIVE_MAX_DAY_RANGE_PCT = 7.5;
+
+/** Why a cash intraday entry is on a too-jumpy stock for LIVE, or null. */
+export function jumpyDayBlocker(style: 'INTRADAY' | 'SWING', route: Route | null, target: Pick<Target, 'dayMovePct' | 'dayRangePct'>): string | null {
+  if (style !== 'INTRADAY' || route === 'FNO') return null;
+  const move = target.dayMovePct ?? 0;
+  const range = target.dayRangePct ?? 0;
+  if (Math.abs(move) > LIVE_MAX_DAY_MOVE_PCT) return `jumpy day: ${move >= 0 ? '+' : ''}${move.toFixed(1)}% today (LIVE max ±${LIVE_MAX_DAY_MOVE_PCT}%)`;
+  if (range > LIVE_MAX_DAY_RANGE_PCT) return `jumpy day: ${range.toFixed(1)}% day range (LIVE max ${LIVE_MAX_DAY_RANGE_PCT}%)`;
+  return null;
 }
 
 export type RankCategory = 'INTRADAY' | 'SWING' | 'FNO';
@@ -1539,6 +1562,7 @@ export function decide(
   if (!marketExempt) context('MARKET', marketHit);
   context('REL_STRENGTH', marketBlockers(setup, target, { ...filterCfg, marketFilter: false }));
   context('ENTRY_LOCATION', [entryLocationBlocker(setup, filterCfg)]);
+  context('JUMPY_DAY', [jumpyDayBlocker(setup.style, route, target)]);
 
   if (setup.invalidReason) blockers.push(setup.invalidReason);
   if (!cfg.enabled) blockers.push('autonomous mode off');

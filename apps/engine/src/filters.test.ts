@@ -175,6 +175,34 @@ describe('production stock-picking filters', () => {
       q('FALLING', 500, { prevClose: 510, open: 505 }),
     ])).toEqual(['GOOD']);
   });
+
+  it('with fillLiquid and wider move caps, also takes flat liquid stocks and big movers', () => {
+    const wide = (quotes: QuoteLite[]) => pickUniverse(quotes, {
+      size: 10, minTurnoverCr: PRODUCTION.autoUniverseMinTurnoverCr, side: 'BOTH', multiBucket: true,
+      maxChangePct: 20, maxRangePct: 20, fillLiquid: true,
+    }).map((x) => x.symbol).sort();
+    expect(wide([
+      q('GOOD', 500),
+      q('FLAT', 500, { prevClose: 500, open: 500, high: 503, low: 494 }), // no move to hold: only the fill takes it
+      q('SPIKE', 435, { prevClose: 437.75, open: 439.3, high: 444.7, low: 408.6 }), // CUPID, 15 Dec: 8.3% range
+      q('THIN', 500, { volume: 100_000, prevClose: 500, open: 500 }),
+    ])).toEqual(['FLAT', 'GOOD', 'SPIKE']);
+  });
+});
+
+describe('jumpy-day guard', () => {
+  const jumpy: Target = { ...target, dayMovePct: -0.5, dayRangePct: 8.3 };
+  it('LIVE refuses a stock already past a 7.5% range or a ±5% move', () => {
+    const live = { ...ctx, mode: 'LIVE' as const, paperLive: () => true };
+    expect(decide(clean, jumpy, PRODUCTION, live).blockers.join()).toMatch(/jumpy day: 8.3% day range/);
+    expect(decide(clean, { ...target, dayMovePct: 6, dayRangePct: 6 }, PRODUCTION, live).blockers.join()).toMatch(/jumpy day: \+6.0% today/);
+    expect(decide(clean, { ...target, dayMovePct: 4, dayRangePct: 7 }, PRODUCTION, live).blockers.join()).not.toMatch(/jumpy/);
+  });
+  it('aggressive PAPER trades it and tags JUMPY_DAY for the filter study', () => {
+    const d = decide(clean, jumpy, { ...PRODUCTION, paperAggressive: true }, ctx);
+    expect(d.blockers.join()).not.toMatch(/jumpy/);
+    expect(d.paperSkipped).toContain('JUMPY_DAY');
+  });
 });
 
 describe('production loss limits', () => {

@@ -464,7 +464,7 @@ describe('portfolio limits and strategy gating', () => {
       .toEqual([5, 2, 3, false, true, 1.15, true]);
     // A config saved before the direction filter existed trades buy only after the upgrade.
     const { tradeSide: _h, autoUniverse: _i, autoUniverseSize: _j, autoUniverseMinTurnoverCr: _k, ...older } = DEFAULT_AUTO;
-    expect(AutoConfigSchema.parse(older)).toMatchObject({ tradeSide: 'BUY', autoUniverse: true, autoUniverseSize: 15 });
+    expect(AutoConfigSchema.parse(older)).toMatchObject({ tradeSide: 'BUY', autoUniverse: true, autoUniverseSize: 250 });
   });
 
   it('includes every strategy in PAPER even if validation REJECTED, while LIVE enforces skipFailedStrategies', () => {
@@ -857,7 +857,7 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
 
   it('ranks strategies for LIVE only on trades LIVE\'s own filters would have taken', () => {
     const cfg = { ...DEFAULT_AUTO, marketFilter: false, relativeStrength: true, htfBias: true, entryLocationFilter: true, blockMiddayChop: true };
-    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'LATE_ENTRY', 'LOW_RR', 'MIDDAY_CHOP', 'OPTION_BIAS', 'OPTION_COST', 'REENTRY', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH', 'WEAK_SLOT']);
+    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'JUMPY_DAY', 'LATE_ENTRY', 'LOW_RR', 'MIDDAY_CHOP', 'OPTION_BIAS', 'OPTION_COST', 'REENTRY', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH', 'WEAK_SLOT']);
     expect(rankEligible(['MIDDAY_CHOP'], cfg)).toBe(false);
     expect(rankEligible(['MIDDAY_CHOP'], { ...cfg, blockMiddayChop: false })).toBe(true);
     // Aggressive PAPER tags LOW_RR (1.25 <= R:R < 1.5) and LATE_ENTRY (>= 14:35 IST) instead of blocking, while LIVE blocks both and excludes them from LIVE ranking.

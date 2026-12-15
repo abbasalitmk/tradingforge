@@ -125,6 +125,13 @@ export interface UniversePickOptions {
    * so strategies see quality stocks BEFORE they spike to day highs.
    */
   readonly multiBucket?: boolean;
+  /** Widest day range (% of price) a pick may have; default max(7.5, 1.5 × maxChangePct). */
+  readonly maxRangePct?: number;
+  /**
+   * Fill leftover capacity with every other liquid stock, most turnover first,
+   * so the strategies see the whole liquid market, not only today's movers.
+   */
+  readonly fillLiquid?: boolean;
 }
 
 /**
@@ -230,7 +237,7 @@ export function pickUniverse(quotes: readonly QuoteLite[], o: UniversePickOption
     if (turnoverCr(q) < minTurnCr) return false;
     if (Math.abs(changePct(q)) > maxCh) return false;
     // Skip hyper-volatile news/circuit-whipsaw stocks whose intraday range already exceeded 7.5% (or 1.5x maxCh).
-    const maxRangePct = Math.max(7.5, maxCh * 1.5);
+    const maxRangePct = o.maxRangePct ?? Math.max(7.5, maxCh * 1.5);
     if (q.high > q.low && ((q.high - q.low) / q.ltp) * 100 > maxRangePct) return false;
     if (executionBlocker(q, o.side, o.maxSpreadPct ?? 0, { rejectEmptyBook: liveMarketHours && Boolean(o.multiBucket) })) return false;
     return true;
@@ -287,6 +294,9 @@ export function pickUniverse(quotes: readonly QuoteLite[], o: UniversePickOption
 
   // Fill any remaining capacity with additional fresh movers.
   if (picked.length < targetSize) add(movers, targetSize - picked.length);
+  if (o.fillLiquid && picked.length < targetSize) {
+    add([...baseEligible].sort((a, b) => turnoverCr(b) - turnoverCr(a)), targetSize - picked.length);
+  }
   return picked;
 }
 

@@ -137,14 +137,14 @@ interface SlotStudyRow {
 }
 
 /** Every filter aggressive PAPER can obey; it obeys one only while LIVE has it switched on. */
-const PAPER_LIVE_RULES = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT'] as const;
+const PAPER_LIVE_RULES = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY'] as const;
 
 const FILTER_LABEL: Record<string, string> = {
   MARKET: 'NIFTY direction', REL_STRENGTH: 'Relative strength', HTF_BIAS: '15-min trend',
   DAILY_TREND: 'Daily trend (EMA20/50)',
   VWAP_STRETCH: 'VWAP stretch', PRICE_RANGE: 'Price range', ENTRY_LOCATION: 'Entry vs VWAP / day range',
   STOP_FLOOR: 'Min stop (% / daily ATR)', LOW_RR: 'Min R:R floor', MIDDAY_CHOP: 'Midday chop (11:30–13:30)', WEAK_SLOT: 'Losing time of day (learned)', REENTRY: 'Second entry on a stock today', LATE_ENTRY: 'Late afternoon cutoff',
-  AI_REJECT: 'AI consensus reject',
+  AI_REJECT: 'AI consensus reject', JUMPY_DAY: 'Jumpy day (±5% / 7.5% range)',
 };
 
 interface ClosedTradeAnalysisView {
@@ -340,6 +340,7 @@ const OUTCOME_COLOR: Record<AutoLogEntry['outcome'], string> = { PLACED: 'var(--
 const BLOCKER_GROUPS: ReadonlyArray<readonly [string, RegExp]> = [
   ['Time', /IST|window|session|cutoff|cooldown|stale|stable \d+s|square-off/i],
   ['NIFTY', /NIFTY/],
+  ['Jumpy stock', /jumpy day/],
   ['Trend', /15-min|daily trend|VWAP|range|trend/i],
   ['Price / stop', /stop|R:R|chased|price|ATR|ADR|₹/i],
   ['Limits', /cap \d+ reached|positions open|open from|open in|\(max \d+/i],

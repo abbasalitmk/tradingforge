@@ -224,6 +224,8 @@ const MAX_WATCHLIST_EXTRA = 40;
 const autoPicks = new Map<string, { instrumentKey: string; symbol: string; name: string }>();
 const autoUniverse = { refreshedAt: null as number | null, attemptedAt: 0, scanned: 0, error: null as string | null, busy: false };
 const AUTO_UNIVERSE_REFRESH_MS = 5 * 60_000;
+/** Day move / range a pick may have; NSE circuits (and `executionBlocker`'s circuit room) cap the rest. */
+const UNIVERSE_MAX_MOVE_PCT = 20;
 
 /** Last traded price and last tick timestamp per instrument across WS and REST polling. */
 const lastLtp = new Map<string, number>();
@@ -1286,6 +1288,10 @@ function equityTargets(): Target[] {
     map.set(w.instrumentKey, {
       instrumentKey: w.instrumentKey, symbol: w.symbol, cashTradeable: true,
       fnoUnderlying: false, sector: sectorOf(w.symbol),
+      ...(w.ltp > 0 && w.close > 0 ? {
+        dayMovePct: ((w.ltp - w.close) / w.close) * 100,
+        dayRangePct: w.high > w.low && w.low > 0 ? ((w.high - w.low) / w.ltp) * 100 : 0,
+      } : {}),
     });
   }
   if (shared.focus && !map.has(shared.focus.instrumentKey)) {
@@ -1672,6 +1678,11 @@ async function refreshAutoUniverse(): Promise<void> {
       sessionMinutes: istMinutes(clock.now()),
       maxSpreadPct: equity.auto.maxSpreadPct,
       multiBucket: true,
+      // Big movers (CUPID, SWIGGY, SJVN on 15 Dec) come in too: PAPER trades them to
+      // learn, LIVE still refuses a jumpy day (JUMPY_DAY). Circuit-hugging stocks stay out.
+      maxChangePct: UNIVERSE_MAX_MOVE_PCT,
+      maxRangePct: UNIVERSE_MAX_MOVE_PCT,
+      fillLiquid: true,
     });
     const stay = ranked.filter((q) => autoPicks.has(q.instrumentKey)).slice(0, size);
     const picks = [...stay, ...ranked.filter((q) => !autoPicks.has(q.instrumentKey)).slice(0, size - stay.length)];
