@@ -177,3 +177,11 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
   3. `slotFilter` marks 10:30–11:00 weak within 1–2 sessions; if not by Dec 18, re-check its 20-trade minimum.
   4. F&O PAPER: no `HTF_BIAS` trades; F&O avg R stays ≥ 0.
 
+
+#### 2026-12-15 (13:00 IST addendum) — Exit / Stop / Target Replay (Model: Claude)
+Replayed 387 of 398 EQ intraday trades on Upstox 5-min candles (validated: 140/140 real stop-outs and 52/56 real targets reproduced; the 4 misses are same-bar SL+target touches, scored as SL). Net of charges:
+- **Exits are not the leak.** Engine now (SL + target + `TRAIL_R` 1.0/0.4 + stall exit) `-0.097R`; plain SL+target `-0.142R`; trail adds ~`+0.05R`. Stall exit (`NO_FOLLOW_THROUGH`) is neutral (`-0.091R` without it; it helps on 9 days, hurts on 6). On Dec 15 the 4 stall exits booked `-1.62R` vs `~-2.35R` if held (none reached target; PNB would have hit its full stop). **Keep.**
+- **Targets are not the leak.** Fixed 1.0R `-0.103R`, 1.5R `-0.144R`, 2.0R `-0.161R`, 2.5R `-0.175R` vs current `-0.097R`.
+- **Stops are not the leak.** 1.25×/1.5× wider (same ₹ risk) flip sign between periods (1.5×: `-0.013R` before Dec 7, `-0.174R` after). Only 17 of 176 stopped trades later reached target (no stop-hunting); 69 of 176 (39%) never went `+0.1R` — the entry was wrong from the start.
+- **Entries are the leak, and only with NIFTY context.** Entries at the day's extreme (≥ 90% of range in trade direction): with NIFTY `+0.134R` (58, PF 1.43) vs against/without `-0.269R` (51). Wrong half of range: `-0.268R` (46, positive 1/10 days) — `ENTRY_LOCATION` already covers it for trend strategies (misses were pre-Dec 3, counter-trend fades by design, or 0.46–0.50 borderline). Under today's full LIVE rules history is `+0.007R` (157); inside that, extreme-with-NIFTY entries `+0.283R` (39, PF 2.08, 7/12 days) vs the rest `-0.084R` (118).
+- **No change made** (2 changes already today; Kaizen limit). **Hypothesis to test Dec 18+:** with-NIFTY trend entries below 90% of the day's range are the remaining drag — check on forward LIVE-eligible shadow trades before adding any rule.
