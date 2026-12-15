@@ -256,6 +256,12 @@ describe('Two-Engine Concurrency & Isolation (Equity + F&O)', () => {
     fno.limits = { ...fno.limits, autoFromCapital: false };
     expect(fno.effectiveLimits(rupeesToPaise(400_000)).maxSpendPerTrade).toBe(fno.limits.maxSpendPerTrade);
 
+    // The LIVE per-trade breaker allows the risk a trade was sized with, never less than the 1% default.
+    equity.sizing = { ...equity.sizing, riskPct: 2 };
+    expect(equity.limitsNow('UPSTOX').perTradeLossPct).toBe(2);
+    equity.sizing = { ...equity.sizing, riskPct: 0.5 };
+    expect(equity.limitsNow('UPSTOX').perTradeLossPct).toBe(1);
+
     const healthyInputs = (divergence: boolean): SharedRiskInputs => ({
       ltpOf: () => 100,
       lastTickMs: clock.ms(),

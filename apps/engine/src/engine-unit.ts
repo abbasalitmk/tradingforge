@@ -451,6 +451,9 @@ export class EngineUnit {
     if (broker !== 'PAPER') {
       return {
         ...base,
+        // A trade sized to risk riskPct may lose that much before its stop; a 1% breaker under a
+        // 2% sizing froze every LIVE entry once one trade was halfway to its stop (MINDACORP, 15 Dec).
+        perTradeLossPct: Math.max(base.perTradeLossPct, this.sizing.riskPct),
         maxConcurrentPositions: this.auto.maxOpenPositions,
         qualityOffWindow: this.auto.offWindowQuality,
       };
