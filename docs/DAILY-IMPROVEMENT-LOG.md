@@ -15,7 +15,7 @@
 2. **Hard User & Data Policy Rules:**
    - **Equity LIVE `marketFilter: true`, `marketStrongExempt: false` (owner-approved 2026-12-15):** LIVE skips trend entries against or without the NIFTY direction; aggressive PAPER still takes them tagged `MARKET`. Evidence: `MARKET`-tagged EQ trades `-0.37R` (152) vs `-0.08R` (243), worse on every leave-one-day-out split; stocks leading NIFTY inside that bucket did *worse* (`-0.37R`, 127), and quality ≥ 90 exemptions `-0.26R` (29). F&O keeps `marketFilter: false` (`MARKET`-tagged F&O `+0.02R`, 16). Do not switch off without multi-week data and the owner's OK.
    - **`relativeStrength: false`:** Empirically rated **`HURTS`** across 360 EQ trades (`blocked: -0.110R` vs `passed: -0.202R`) and starves LIVE strategy rankings. Do not re-enable without multi-week positive proof.
-   - **Keep PAPER Aggressive, Make Both Profitable:** PAPER (`paperAggressive: true`, `paperShadowWhenLive: true`) must scan all 100 stocks and run **all strategies** so LIVE's automatic Top-10 ranking (`liveTopStrategies: 10`) always has fresh forward evidence. Only enforce proven structural loss-trap guards in PAPER (`MIN_VIABLE_STOP_PCT = 0.75%`, `paperRespectFilters: ['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']`).
+   - **Keep PAPER Aggressive, Make Both Profitable:** PAPER (`paperAggressive: true`, `paperShadowWhenLive: true`) must scan every liquid stock (`autoUniverseSize: 350`, ₹30 Cr turnover floor, owner request 2026-12-15; analysed 120 per 2 s cycle) and run **all strategies** so LIVE's automatic Top-10 ranking (`liveTopStrategies: 10`) always has fresh forward evidence. Only enforce proven structural loss-trap guards in PAPER (`MIN_VIABLE_STOP_PCT = 0.75%`, `paperRespectFilters: ['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']`).
    - **Respect Small-Account LIVE Economics (~₹6,000–₹20,000):** Keep LIVE `minStopPct >= 0.85%`, `maxCostPctOfRisk: 30–35%`, `minNetRewardRisk: 1.15`, and `liveEvidenceSizing: false` (while capital is small) so Upstox round-trip charges (~₹20–₹35) never crush net R:R or drop order tickets below ₹2,000.
 3. **Technical Safety Rules:**
    - **Persisted VPS Settings Override Code Defaults:** Editing `DEFAULT_AUTO` in `apps/engine/src/live.ts` alone does **NOT** update the running VPS because PostgreSQL `engine_state` (`settings:equity`, `settings:fno`) takes precedence. Always update BOTH code defaults AND live VPS config via `POST /engines/equity/auto/config` / `POST /engines/fno/auto/config`.
@@ -99,7 +99,8 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
 | `retestEntry: true` on ALL strategies (incl. pullbacks) | 2026-12-11 | Pullback strategies (`VWAP_PULLBACK`, `HOLY_GRAIL_15M`, `GAP_PULLBACK_15M`) already enter on pullbacks; waiting for a second retest missed fills. | `retestEntry: true` with **`retestBreakoutsOnly: true`**. |
 | `blockMiddayChop: true` (hard `11:30–13:30` pause) | 2026-12-11 | Rated **`HURTS`** (`11:30–12:30` is positive `+0.18R` to `+0.50R`, `PF 1.47+`). | `blockMiddayChop: false` (use data-driven `slotFilter: true`). |
 | `liveEvidenceSizing: true` on ~₹6,000 LIVE capital | 2026-12-14 | `0.25×` / `0.5×` multiplier shrank small-account orders below ₹2,000 min ticket or inflated charge-to-risk ratio. | `liveEvidenceSizing: false` until LIVE capital grows ≥ ₹50,000. |
-| Unbounded PAPER open positions (`50` max / `200` universe) | 2026-12-04 | Caused `-32.98R` (`-₹1,20,309`) tail-burst losses and 4-cycle scan lag. | `autoUniverseSize: 100`, `paperMaxOpenPositions: 40`, `paperMaxPerStrategy: 3`, `paperMaxPerSector: 8`. |
+| Unbounded PAPER open positions (`50` max / `200` universe) | 2026-12-04 | Caused `-32.98R` (`-₹1,20,309`) tail-burst losses and 4-cycle scan lag. | `paperMaxOpenPositions: 40`, `paperMaxPerStrategy: 3`, `paperMaxPerSector: 8`. Universe raised to `350` on 2026-12-15 (owner) with `ANALYZE_PER_CYCLE = 120` rotation: engine CPU ~13%, 170 MB at 316 stocks — keep checking for scan lag. |
+| Restarting the engine during market hours | 2026-12-15 | 4 restarts (12:38–13:45, 3 at owner request): LIVE came back disarmed each time; each restart re-fetched ~300 stocks' candles, the 30-min REST budget peaked at **167%** and the F&O option-chain sweep was deferred **~90 min**. | Engine deploys only `< 09:15` / `> 15:35`. Web-only changes: `docker compose up -d --build --no-deps web` (engine untouched). Warm-up is budget-capped since `335e944`. |
 
 ---
 
@@ -109,7 +110,8 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
 |---|---|---|---|---|---|---|
 | **Baseline (Nov 23 – Dec 14)** | Antigravity | `16` / `44%` / `+1.67R` / `+₹107` | `374` / `46%` / `-0.174R` / `0.69` / `-₹2,42,497` | `77` / `38%` / `-0.08R` / `-₹19,953` | Historical baseline before `1c18eca` | Baseline recorded |
 | **2026-12-14** (audited 12-15 AM) | Antigravity | `1` / `0%` / `-0.27R` / `-₹32` (`AEROFLEX`) | `27` / `33%` / `-0.406R` / `0.38` / `-₹42,228` | `11` / `55%` / `+0.160R` / `+₹115` | Ledger isolation (`0016`), `RS=off`, `0.85%/0.75%` stops, breakout retest, 4 strategy fixes (`50a9ed0` + `1c18eca`) | Graded 12-15 midday (see entry) |
-| **2026-12-15** (to 12:05 IST) | Claude | `0` closed / `1` open (`MINDACORP`) | `6` / `0%` / `-0.817R` / `0.00` / `-₹19,590` | `0` closed | Equity LIVE `marketFilter: true` + no strong exemption; PAPER respects `HTF_BIAS` (EQ + F&O); applied to VPS 12:05 IST | Pending Dec 16 session |
+| **2026-12-15** (full day, audited 12-16 AM) | Claude | `1` / `100%` / `+0.37R` / `+₹42` (`MINDACORP`, trail) | `10` / `20%` / `-0.455R` / `0.27` / `-₹18,197` (all 10 `MARKET`) | `1` / `100%` / `+0.96R` / `+₹2,112` | `84ca7a0` NIFTY filter + PAPER `HTF_BIAS`; `24e2500`/`d1f7f1a` universe 350 + `JUMPY_DAY`; `45c7c0b` LIVE breaker fix | Losses already blocked by Dec 15 rules (replay: `5` / `+0.03R`); graded 12-16 |
+| **2026-12-16** (pre-market) | Claude | — | — | — | `335e944` budget-capped candle warm-up | Pending Dec 16 session |
 
 ---
 
@@ -195,3 +197,30 @@ Live count at 13:00: 255 stocks over ₹60 Cr turnover, 416 over ₹25 Cr; the u
 
 #### 2026-12-15 (13:45 IST addendum) — LIVE per-trade breaker matched to risk sizing (bug fix; Model: Claude)
 LIVE froze all entries from ~13:30: `PER_TRADE_LOSS (open loss 5985 breached 5941)` paise. The breaker used `DEFAULT_LIMITS.perTradeLossPct` 1% (₹59 on ₹5,941 capital) while `RISK_BASED` sizing risks `riskPct` 2% — MINDACORP (19 × 801.90, SL 795.81) planned ₹116 risk and tripped it at −₹60, halfway to its own stop. The open-position backstop already used `max(perTradeLossPct, riskPct)`; `limitsNow` (LIVE) now does too. A trade beyond its planned risk (failed stop / gap) still trips it.
+
+---
+
+### 2026-12-16 (Pre-Market) — Dec 15 Audit (Model: Claude)
+- **Previous Session KPIs (Dec 15, full day):** EQ LIVE: `1` trade, `MINDACORP BUY` (`BB_SQUEEZE_BREAKOUT`), `TRAILING_STOP` `+0.37R`, `+₹42` net (₹69 gross − ₹27 charges; MFE `+1.10R`, price later 811 then 801.8 — target 813.34 never hit). EQ PAPER: `10` trades, `20%` WR, `-0.455R`, PF `0.27`, `-₹18,197` — **all 10 tagged `MARKET`**, 6 `HTF_BIAS`, 4 `STOP_FLOOR`; no PAPER entry after 11:30. F&O PAPER: `1` trade, `+0.96R`, `+₹2,112`.
+- **Grading previous hypotheses:**
+  - [MIXED] (Dec 15 AM #1) LIVE 2–5 trades → `1`. NIFTY filter from 12:05 (owner choice), `PER_TRADE_LOSS` breaker bug 13:30–13:45 (fixed `45c7c0b`), and LIVE disarmed by 4 mid-session restarts.
+  - [MIXED] (Dec 15 AM #2) PAPER 10–25/day, ≥ 50% WR → `10` trades but `20%` WR. Replayed through today's PAPER rules (`HTF_BIAS`/`DAILY_TREND`/`ENTRY_LOCATION`/`LATE_ENTRY` + stop ≥ 0.75%) Dec 15 is `5` trades `+0.032R`; Dec 7–15 under the same rules: `5–13` trades/day, positive on 4 of 6 days. Afternoons give `0–5` trades — Dec 15's empty afternoon is normal for these rules, not a fault.
+  - [CONFIRMED] (Dec 15 AM #3) Ledger isolation — `MINDACORP` in `equity_live`, PAPER in `equity_paper`, F&O in `fno_paper`.
+  - [ON TRACK] (Dec 15 AM #4) Hardened strategies — `ORB_SUPERTREND` 2 trades `-2.33R`, both `HTF_BIAS` (now blocked in PAPER); `FAILED_BREAKOUT_TRAP`, `AFTERNOON_BOX_15M`, `OI_WALL_REVERSAL` 0 trades.
+  - [ON TRACK, 1 session] (Dec 15 midday #1) No LIVE entry tagged `MARKET` after 12:05.
+  - [TOO EARLY] (midday #2) PAPER avg R +0.05R vs `-0.268R` — needs Dec 16–18.
+  - [PENDING → Dec 18] (midday #3) `slotFilter` 10:30–11:00: `14` LIVE-eligible trades `-0.192R`, below the 20-trade minimum.
+  - [ON TRACK] (midday #4) F&O PAPER: no `HTF_BIAS` trade, `+0.96R`.
+- **Top verified failures (Dec 15):**
+  1. **Infra — REST budget exhaustion after mid-session restarts:** each restart re-fetched ~300 stocks' candles (~1,000 calls); budget peaked at `167%` and stayed > `100%` ~14:00–15:00; the F&O option-chain sweep (runs only < 85%) was deferred **~90 min**. The market-data WebSocket stayed up all session (connected 13:44, first drop 05:00 IST Dec 16 = Upstox nightly maintenance / token expiry), so equity bars were unaffected. A key that kept coming back empty was re-fetched every sweep (`warmed 1/1` × 89 in 110 min).
+  2. **Entry quality — against/without NIFTY:** 10/10 PAPER trades `MARKET`-tagged, 8 losers. Already handled by `84ca7a0` (LIVE refuses; PAPER keeps measuring). `filterStudy` verdicts: `MARKET` HELPS (`-0.324` vs `-0.097`, 156t), `HTF_BIAS` HELPS, `DAILY_TREND` HELPS, `STOP_FLOOR` HELPS.
+  3. **Risk bug — `PER_TRADE_LOSS` at 1% vs 2% risk sizing:** froze LIVE 13:30–13:45; fixed and deployed `45c7c0b` (Dec 15).
+  - Checked, not changed: `LOW_RR` rated HURTS overall, but inside LIVE-eligible trades only `5` carry it (`+0.514R`, 2 days) — too thin, and `minRewardRisk 1.55` is 1 session old (3–5 session rule).
+- **Small surgical change applied (`335e944`):**
+  1. **Budget-capped candle warm-up** (`apps/engine/src/warmup.ts`): boot / 09:05 re-seed and the 30 s sweep load NIFTY, F&O underlyings, open positions and the focus stock first; other stocks stop at `WARM_BUDGET_PCT = 70%` of the 30-min budget (later sweeps finish them; re-seed drops their stale bars so yesterday's never pass for today's); a key that stays empty is retried at most every `5 min`.
+  - No trading-rule change today: Dec 15's losers are already blocked by Dec 15's rules, and those rules need 3–5 sessions of forward data.
+- **VPS Config & Verification:** `tsc` (engine + web) clean; `844/844` tests pass (3 new); engine deployed 07:2x IST pre-market (build, then engine-only swap; no positions open); boot warm-up clean. No `auto` config change. Upstox trading token expired overnight (daily) — owner must log in before 09:15 and re-arm LIVE.
+- **Hypotheses to verify (Dec 16):**
+  1. REST budget stays `< 85%` all session including the 09:05 re-seed of ~350 stocks; `[fno] deferring option-chain sweep` appears **0** times 09:15–15:30. Check `transport.restBudget` and logs.
+  2. Universe 350 runs without scan lag: engine CPU `< 40%`; PAPER entries under current rules `5–13`/day (Dec 7–15 replay range).
+  3. LIVE: no `PER_TRADE_LOSS` trip unless a trade's loss exceeds its planned risk; no LIVE entry tagged `MARKET`.
