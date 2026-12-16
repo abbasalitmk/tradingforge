@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { FixedClock, type Paise } from '@tradeforger/core';
 import { evaluate, DEFAULT_LIMITS, type RiskSnapshot } from '@tradeforger/safety';
 import { pickUniverse, type QuoteLite } from '@tradeforger/strategy';
-import { decide, AutoConfigSchema, type AutoConfig, type DecisionContext, type Target } from './live.ts';
+import { decide, morningRangeAtr, AutoConfigSchema, type AutoConfig, type DecisionContext, type Target } from './live.ts';
 
 /*
  * Acceptance check of every entry filter against the AutoPilot settings the
@@ -226,5 +226,37 @@ describe('production loss limits', () => {
   it('stops new entries after the losing streak and on a stale feed', () => {
     expect(trips({ consecutiveLosses: limits.maxConsecutiveLosses })).toContain('CONSECUTIVE_LOSSES');
     expect(trips({ lastTickMs: clock.ms() - 15_000 })).toContain('FEED_STALE');
+  });
+});
+
+describe('quiet first hour (NARROW_MORNING)', () => {
+  // 16 Dec 2026, 09:15 IST = 03:45 UTC; twelve 5-min bars span 09:15–10:15.
+  const bar = (i: number, hi: number, lo: number) => ({
+    ts: Date.UTC(2026, 11, 16, 3, 45 + 5 * i), open: lo, high: hi, low: lo, close: hi, volume: 1000,
+  });
+  const hour = (span: number) => Array.from({ length: 12 }, (_, i) => bar(i, 100 + (i === 5 ? span : 0.1), 100));
+
+  it('measures the 09:15–10:15 range against the daily ATR once the hour has closed', () => {
+    expect(morningRangeAtr(hour(2), '2026-12-16', 4)).toBeCloseTo(0.5);
+    expect(morningRangeAtr(hour(2).slice(0, 11), '2026-12-16', 4)).toBeNull(); // 10:10 bar not closed yet
+    expect(morningRangeAtr(hour(2), '2026-12-16', null)).toBeNull();
+  });
+
+  const quiet = { ...clean, morningRangeAtr: 0.45 };
+  const live = { ...ctx, mode: 'LIVE' as const, paperLive: () => true };
+  it('is off for LIVE by default', () => {
+    expect(PRODUCTION.narrowMorningFilter).toBe(false);
+    expect(decide(quiet, target, PRODUCTION, live).blockers.join()).not.toMatch(/quiet first hour/);
+  });
+  it('LIVE refuses an entry after a first hour under 0.6× daily ATR when switched on', () => {
+    const on = { ...PRODUCTION, narrowMorningFilter: true };
+    expect(decide(quiet, target, on, live).blockers.join()).toMatch(/quiet first hour: 09:15–10:15 range 0.45× daily ATR/);
+    expect(decide({ ...clean, morningRangeAtr: 0.8 }, target, on, live).blockers.join()).not.toMatch(/quiet first hour/);
+    expect(decide({ ...clean, morningRangeAtr: null }, target, on, live).blockers.join()).not.toMatch(/quiet first hour/);
+  });
+  it('aggressive PAPER trades it and tags NARROW_MORNING for the filter study', () => {
+    const d = decide(quiet, target, { ...PRODUCTION, paperAggressive: true }, ctx);
+    expect(d.blockers.join()).not.toMatch(/quiet first hour/);
+    expect(d.paperSkipped).toContain('NARROW_MORNING');
   });
 });

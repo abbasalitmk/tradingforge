@@ -294,7 +294,7 @@ export const AutoConfigSchema = z.object({
    * 3–4× more clean LIVE-eligible ranking trades. `HTF_BIAS` re-added 15 Dec 2026:
    * EQ −0.31R a trade (43) vs −0.07R (217) after the other guards, F&O −0.36R (15).
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY'])).default(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING'])).default(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(40),
   /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (aggressive enough to build fast records without locking out strategies). */
   paperMaxPerStrategy: z.number().int().min(1).max(50).default(3),
@@ -410,6 +410,17 @@ export const AutoConfigSchema = z.object({
    * PAPER trades them and tags `ENTRY_LOCATION` so the study keeps measuring.
    */
   entryLocationFilter: z.boolean().default(true),
+  /**
+   * "Morning range" (Gujral & Vaidya, *How to Make Money in Intraday Trading*):
+   * skip intraday cash entries after 10:15 when the first hour's high−low was
+   * under `narrowMorningAtr` × the prior daily ATR. Replay of 217 guarded EQ
+   * PAPER trades (Nov 20 – Dec 14): those entries `-0.191R` (56) vs `+0.008R`,
+   * worse on 9 days and better on 3, same sign at 0.4–0.8× ATR and in both
+   * halves. Off for LIVE until the forward filter study agrees; aggressive PAPER
+   * tags `NARROW_MORNING` either way.
+   */
+  narrowMorningFilter: z.boolean().default(false),
+  narrowMorningAtr: z.number().min(0.1).max(2).default(0.6),
   /**
    * Rank strategies for LIVE only on trades LIVE could have taken: a PAPER
    * trade tagged with a filter LIVE enforces (see `liveEnforcedSkips`) is left
@@ -542,6 +553,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   runnerTargetR: 0,
   minStopDailyAtr: 0.12,
   entryLocationFilter: true,
+  narrowMorningFilter: false,
+  narrowMorningAtr: 0.6,
   rankLiveEligibleOnly: true,
   marketStrongExempt: false,
   marketExemptSize: 0.5,
@@ -877,7 +890,7 @@ export interface FilterStudyRow {
 
 /** The PAPER-skip tags whose filter LIVE enforces under `cfg`: a trade carrying one LIVE would have refused. */
 export function liveEnforcedSkips(
-  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'dailyTrendFilter' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin'>>,
+  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'dailyTrendFilter' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin' | 'narrowMorningFilter'>>,
 ): Set<PaperSkip> {
   const on = new Set<PaperSkip>();
   if (cfg.marketFilter) on.add('MARKET');
@@ -895,6 +908,7 @@ export function liveEnforcedSkips(
   if ((cfg.lastIntradayEntryMin ?? 0) > 0) on.add('LATE_ENTRY');
   if (cfg.aiReview ?? true) on.add('AI_REJECT');
   on.add('JUMPY_DAY');
+  if (cfg.narrowMorningFilter) on.add('NARROW_MORNING');
   // The option planner always enforces these in LIVE.
   on.add('OPTION_BIAS');
   on.add('OPTION_COST');
@@ -937,7 +951,7 @@ export function filterStudy(
 ): FilterStudyRow[] {
   const avg = (rs: number[]): number | null =>
     rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
-  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY'];
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING'];
   return filters.map((filter) => {
     const blocked: number[] = [];
     const passed: number[] = [];
@@ -1079,6 +1093,8 @@ export interface LiveSetup extends HybridSetup {
   readonly dailyTrend?: Side | null;
   /** Where the price sits in today's range: 0 = day low, 1 = day high; null before today has a bar. */
   readonly dayRangePos?: number | null;
+  /** Today's 09:15–10:15 high−low over the prior daily ATR; null until that hour has closed. */
+  readonly morningRangeAtr?: number | null;
   /** Average daily range (ATR-14 of prior sessions), rupees. */
   readonly dailyAtr?: number | null;
   /** Set when the live price has already made the setup untradeable. */
@@ -1102,6 +1118,8 @@ export interface LiveSetup extends HybridSetup {
 export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'DAILY_TREND' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'STOP_FLOOR' | 'LOW_RR' | 'MIDDAY_CHOP' | 'WEAK_SLOT' | 'REENTRY' | 'LATE_ENTRY' | 'AI_REJECT'
   /** A stock already past ±5% or a 7.5% day range: LIVE refuses it, PAPER trades it to learn. */
   | 'JUMPY_DAY'
+  /** Entry after a first hour narrower than `narrowMorningAtr` × daily ATR. */
+  | 'NARROW_MORNING'
   /** F&O option-planner vetoes aggressive PAPER records instead of obeying: chain bias against, IV/theta ceilings. */
   | 'OPTION_BIAS' | 'OPTION_COST';
 
@@ -1392,6 +1410,17 @@ export function entryLocationBlocker(
   return null;
 }
 
+/** Why a cash intraday entry follows a too-quiet first hour, or null. */
+export function narrowMorningBlocker(
+  setup: Pick<LiveSetup, 'style' | 'morningRangeAtr'>, route: Route | null, cfg: Pick<AutoConfig, 'narrowMorningFilter' | 'narrowMorningAtr'>,
+): string | null {
+  if (!cfg.narrowMorningFilter || setup.style !== 'INTRADAY' || route === 'FNO') return null;
+  const r = setup.morningRangeAtr ?? null;
+  return r !== null && r < cfg.narrowMorningAtr
+    ? `quiet first hour: 09:15–10:15 range ${r.toFixed(2)}× daily ATR (min ${cfg.narrowMorningAtr}×) — moves after a narrow morning failed in the study`
+    : null;
+}
+
 /** Blockers that belong to the strategy itself, whatever the instrument. */
 function strategyBlockers(
   strategyId: string, style: RankCategory, cfg: AutoConfig, ctx: DecisionContext, strong = false,
@@ -1526,7 +1555,7 @@ export function decide(
   // filter study measures each one even while it is switched off for LIVE.
   const study = paper && cfg.paperAggressive;
   const filterCfg: AutoConfig = study
-    ? { ...cfg, htfBias: true, dailyTrendFilter: true, blockMiddayChop: true, slotFilter: true, onePerSymbolDay: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true }
+    ? { ...cfg, htfBias: true, dailyTrendFilter: true, blockMiddayChop: true, slotFilter: true, onePerSymbolDay: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true, narrowMorningFilter: true }
     : cfg;
   const liveEnforced = study ? liveEnforcedSkips(cfg) : null;
   /**
@@ -1563,6 +1592,7 @@ export function decide(
   context('REL_STRENGTH', marketBlockers(setup, target, { ...filterCfg, marketFilter: false }));
   context('ENTRY_LOCATION', [entryLocationBlocker(setup, filterCfg)]);
   context('JUMPY_DAY', [jumpyDayBlocker(setup.style, route, target)]);
+  context('NARROW_MORNING', [narrowMorningBlocker(setup, route, filterCfg)]);
 
   if (setup.invalidReason) blockers.push(setup.invalidReason);
   if (!cfg.enabled) blockers.push('autonomous mode off');
@@ -1879,6 +1909,18 @@ export function dayRangePosition(closed: readonly Candle[], todayKey: string, lt
   return hi > lo ? (price - lo) / (hi - lo) : null;
 }
 
+/** First hour (09:15–10:15 IST) high−low over `dailyAtr`, once all twelve 5-min bars have closed; null before or without ATR. */
+export function morningRangeAtr(closed: readonly Candle[], todayKey: string, dailyAtr: number | null): number | null {
+  if (dailyAtr === null || !(dailyAtr > 0)) return null;
+  const first = closed.filter((c) => {
+    if (istDateKey(new Date(c.ts)) !== todayKey) return false;
+    const m = istMinutes(new Date(c.ts));
+    return m >= SESSION.OPEN && m < SESSION.OPEN + 60;
+  });
+  if (first.length < 12) return null;
+  return (Math.max(...first.map((c) => c.high)) - Math.min(...first.map((c) => c.low))) / dailyAtr;
+}
+
 export function vwapStretchAtr(closed: readonly Candle[], ltp: number | null): number | null {
   const a = latest(atr(closed, 14));
   const vw = latest(vwap(closed));
@@ -2152,6 +2194,7 @@ export class LiveAnalyzer {
           vwapStretchAtr: s.style === 'INTRADAY' ? stretch : null,
           ...(marketSide !== undefined ? { marketSide } : {}),
           dayRangePos: s.style === 'INTRADAY' ? dayPos : null,
+          morningRangeAtr: s.style === 'INTRADAY' ? morningRangeAtr(closed, todayKey, dAtr) : null,
           dailyAtr: dAtr,
           dailyTrend: s.style === 'INTRADAY' ? dailyTrend : null,
           relStrengthPct,
