@@ -7,7 +7,7 @@ import {
   type EngineId, type Paise, type Candle, type Tick, type Side, type Signal, type SizingMode, type Mode, type Product, type PositionId, pctOf, computeIndianCharges,
 } from '@tradeforger/core';
 import { db, audit, closeDb, runMigrations } from '@tradeforger/db';
-import { TokenStore, UpstoxClient } from '@tradeforger/upstox';
+import { CANDLE_CHAIN_LIMITS, TokenStore, UpstoxClient } from '@tradeforger/upstox';
 import { type BrokerId } from '@tradeforger/broker';
 import {
   fire, type KillLevel,
@@ -28,7 +28,7 @@ import {
 import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, type ScanFilters, type QuoteLite, type OptionWalls } from '@tradeforger/strategy';
 import { loadConfig, LIVE_CONFIRMATION, MAX_RISK_PCT, type EngineConfig } from './config.ts';
 import { preflight } from './preflight.ts';
-import { WARM_BUDGET_PCT, warmQueue } from './warmup.ts';
+import { WARM_BUDGET_PCT, heavyBudgetPct, warmQueue } from './warmup.ts';
 import { isOperatorExit, type ManagedPosition } from './trader.ts';
 import { PositionStore, EngineStateStore } from './journal.ts';
 import { planRecovery, type UpstoxView } from './recovery.ts';
@@ -1397,10 +1397,7 @@ const fnoAutoUniverseView = () => ({
   error: fnoAutoUniverse.error,
 });
 
-const restBudgetPct = (): number => {
-  const st = client.http.limiterStats();
-  return Math.round(((st.standard.last30Min + st.candle.last30Min) / 1_400) * 1000) / 10;
-};
+const restBudgetPct = (): number => heavyBudgetPct(client.http.limiterStats(), CANDLE_CHAIN_LIMITS.per30Min);
 
 /** Active F&O underlyings = user-pinned + currently held open F&O positions + auto-picked trending F&O stocks (capped at 25). */
 function effectiveFnoSymbols(): string[] {
@@ -2649,7 +2646,7 @@ function startLoops(): void {
     const intervalMs = Math.max(15, fno.fnoConfig.chainRefreshSec) * 1000;
     if (clock.ms() - lastFnoChainRefreshMs < intervalMs) return;
     if (restBudgetPct() >= 85) {
-      console.warn(`[fno] deferring option-chain sweep — REST 30m budget at ${restBudgetPct()}%`);
+      console.warn(`[fno] deferring option-chain sweep — candle/chain 30m budget at ${restBudgetPct()}%`);
       return;
     }
     lastFnoChainRefreshMs = clock.ms();

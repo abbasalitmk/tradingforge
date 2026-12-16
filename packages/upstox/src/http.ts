@@ -47,7 +47,8 @@ interface RequestOptions {
  * so there is exactly one place to audit them. Nothing else in the codebase is
  * permitted to call fetch() against Upstox.
  */
-const CANDLE_CHAIN_LIMITS = { perSecond: 12, perMinute: 250, per30Min: 1200 } as const;
+/** Historical candles and option chains share this bucket, separate from quotes (`standard`). */
+export const CANDLE_CHAIN_LIMITS = { perSecond: 12, perMinute: 250, per30Min: 1200 } as const;
 
 export class UpstoxHttp {
   private readonly orderLimiter: RateLimiter;

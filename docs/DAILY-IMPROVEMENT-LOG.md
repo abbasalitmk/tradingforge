@@ -224,3 +224,9 @@ LIVE froze all entries from ~13:30: `PER_TRADE_LOSS (open loss 5985 breached 594
   1. REST budget stays `< 85%` all session including the 09:05 re-seed of ~350 stocks; `[fno] deferring option-chain sweep` appears **0** times 09:15–15:30. Check `transport.restBudget` and logs.
   2. Universe 350 runs without scan lag: engine CPU `< 40%`; PAPER entries under current rules `5–13`/day (Dec 7–15 replay range).
   3. LIVE: no `PER_TRADE_LOSS` trip unless a trade's loss exceeds its planned risk; no LIVE entry tagged `MARKET`.
+
+#### 2026-12-16 (13:15 IST addendum) — No F&O trades: market WebSocket refused + budget gate bug (Model: Claude)
+- **Market-data WebSocket refused all day (HTTP 403):** from 05:20 IST Upstox refused the feed ("2 WebSocket connections per account"); still 403 after the 07:27 login (re-tested by hand from the VPS at 13:10). The VPS holds only one Upstox socket (portfolio feed), so the other slot is held outside this server (another app/script/device on the same Upstox account). The engine fell back to REST quote polling every 2 s.
+- **Bug:** `restBudgetPct()` added the quotes bucket and the candle/option-chain bucket and divided by 1,400. Quote polling alone held it at 85–93%, so the F&O option-chain sweep (needs < 85%) was deferred all morning — although option chains draw from the separate candle/chain bucket (1,200/30 min), which was nearly empty. → **0 F&O trades.**
+- **Fix:** F&O sweep and candle warm-up now gate on the candle/chain bucket only (`heavyBudgetPct`). Deploy after 15:35 (no mid-session restart).
+- **Also:** equity LIVE was never armed today (no arm event in `audit_log`); EQ PAPER working (5 closed, 7 open by 13:07).

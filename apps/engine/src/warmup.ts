@@ -5,7 +5,18 @@
  * Warm-up now leaves that headroom and stops hammering keys that stay empty.
  */
 
-/** Warm-up stops at this share of the 30-minute REST budget; later sweeps finish the rest. */
+/**
+ * Share of the candle/option-chain bucket used in the last 30 minutes — the only
+ * bucket warm-up and the F&O chain sweep spend. Quotes have their own bucket: on
+ * 16 Dec the market WebSocket was refused all day, REST quote polling held the
+ * old combined figure at 85–93%, and the F&O sweep was deferred all morning
+ * while the chain bucket sat nearly empty.
+ */
+export function heavyBudgetPct(stats: { readonly candle: { readonly last30Min: number } }, per30Min: number): number {
+  return Math.round((stats.candle.last30Min / per30Min) * 1000) / 10;
+}
+
+/** Warm-up stops at this share of the 30-minute candle/chain budget; later sweeps finish the rest. */
 export const WARM_BUDGET_PCT = 70;
 /** A key whose candles came back empty is retried at most this often. */
 export const WARM_RETRY_MS = 5 * 60_000;
