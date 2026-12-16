@@ -294,7 +294,7 @@ export const AutoConfigSchema = z.object({
    * 3–4× more clean LIVE-eligible ranking trades. `HTF_BIAS` re-added 15 Dec 2026:
    * EQ −0.31R a trade (43) vs −0.07R (217) after the other guards, F&O −0.36R (15).
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING'])).default(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING'])).default(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY', 'STOP_FLOOR']),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(40),
   /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (aggressive enough to build fast records without locking out strategies). */
   paperMaxPerStrategy: z.number().int().min(1).max(50).default(3),
@@ -524,7 +524,9 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMaxPerSector: 8,
   lastIntradayEntryMin: 875,
   paperAggressive: true,
-  paperRespectFilters: ['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY'],
+  // STOP_FLOOR added 16 Dec: 0.75–0.85% stops lost -0.269R (19) vs +0.045R (117) in guarded EQ PAPER since
+  // Dec 3, worse on 4 of 6 days, and LIVE's ranking already ignores them — PAPER paid for trades LIVE can't learn from.
+  paperRespectFilters: ['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY', 'STOP_FLOOR'],
   paperCapital: 200_000,
   liveTopStrategies: 10,
   liveMinPaperTrades: 30,

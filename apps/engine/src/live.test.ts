@@ -490,8 +490,8 @@ describe('portfolio limits and strategy gating', () => {
     // Cash equity intraday entries before 09:25 IST are blocked in both PAPER and LIVE; 09:25+ is allowed.
     expect(decide(setup(), equity, on, { ...paper, minutesIst: 560 }).blockers.join()).toMatch(/opening whip window \(09:15–09:24 IST\)/);
     expect(decide(setup(), equity, on, { ...paper, minutesIst: 565 }).blockers).toEqual([]);
-    // Default aggressive PAPER respects HTF_BIAS, DAILY_TREND, ENTRY_LOCATION, and LATE_ENTRY while staying aggressive across all 36 strategies.
-    expect(DEFAULT_AUTO.paperRespectFilters).toEqual(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY']);
+    // Default aggressive PAPER respects HTF_BIAS, DAILY_TREND, ENTRY_LOCATION, LATE_ENTRY and STOP_FLOOR while staying aggressive across all 36 strategies.
+    expect(DEFAULT_AUTO.paperRespectFilters).toEqual(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY', 'STOP_FLOOR']);
     // Breakout-only retest entry: breakout strategies rest for a retest, pullback strategies fill immediately.
     expect(shouldRetestEntry('ORB_SUPERTREND', DEFAULT_AUTO)).toBe(true);
     expect(shouldRetestEntry('BB_SQUEEZE_BREAKOUT', DEFAULT_AUTO)).toBe(true);
