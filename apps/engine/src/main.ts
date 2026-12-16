@@ -28,6 +28,7 @@ import {
 import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, type ScanFilters, type QuoteLite, type OptionWalls } from '@tradeforger/strategy';
 import { loadConfig, LIVE_CONFIRMATION, MAX_RISK_PCT, type EngineConfig } from './config.ts';
 import { preflight } from './preflight.ts';
+import { WARM_BUDGET_PCT, warmQueue } from './warmup.ts';
 import { isOperatorExit, type ManagedPosition } from './trader.ts';
 import { PositionStore, EngineStateStore } from './journal.ts';
 import { planRecovery, type UpstoxView } from './recovery.ts';
@@ -2291,6 +2292,19 @@ async function refreshFocusAi(): Promise<void> {
 }
 
 let warmingCandles = false;
+/** When each key was last sent for warm-up, so a key that stays empty is not re-fetched every sweep. */
+const warmTriedAt = new Map<string, number>();
+
+/** Warmed first and never held back by the REST budget: NIFTY, F&O underlyings, open positions, the focus stock. */
+function warmPriorityKeys(): Set<string> {
+  return new Set([
+    MARKET_KEY, ...fnoDesk.feedKeys(),
+    ...[...fnoDesk.states.values()].map((d) => d.signalKey).filter((k): k is string => Boolean(k)),
+    ...allEngines().flatMap((e) => e.trader.live().map((p) => p.instrumentKey)),
+    ...(shared.focus ? [shared.focus.instrumentKey] : []),
+    ...(shared.singleTarget ? [shared.singleTarget.instrumentKey] : []),
+  ]);
+}
 
 /** Load prior-session, today's and daily bars for an instrument, optionally skipping already cached series. */
 async function loadCandles(key: string, opts: { onlyMissing?: boolean } = {}): Promise<{ rateLimited: boolean }> {
@@ -2352,16 +2366,28 @@ async function warmMissingCandles(): Promise<void> {
   );
   if (missing.length === 0) return;
 
+  const priority = warmPriorityKeys();
+  const queue = warmQueue(missing, { priority, triedAt: warmTriedAt, now: clock.ms() });
+  if (queue.length === 0) return;
+
   warmingCandles = true;
   try {
     let loaded = 0;
-    for (const key of missing) {
+    let deferred = 0;
+    for (const key of queue) {
       if (!watchlist.has(key) && !fnoSet.has(key)) continue;
+      if (!priority.has(key) && restBudgetPct() >= WARM_BUDGET_PCT) {
+        deferred++;
+        continue;
+      }
+      warmTriedAt.set(key, clock.ms());
       const { rateLimited } = await loadCandles(key, { onlyMissing: true });
       if (!rateLimited) loaded++;
       await new Promise((r) => setTimeout(r, rateLimited ? 2500 : 160));
     }
-    if (loaded > 0) console.log(`[candles] warmed ${loaded}/${missing.length} queued stocks`);
+    if (loaded > 0 || deferred > 0) {
+      console.log(`[candles] warmed ${loaded}/${queue.length} queued stocks${deferred ? ` (${deferred} wait: REST budget ${restBudgetPct()}%)` : ''}`);
+    }
   } finally {
     warmingCandles = false;
   }
@@ -2687,13 +2713,19 @@ let warmupDay = '';
 
 async function seedWarmupCandles(): Promise<void> {
   console.log('[warmup] fetching prior sessions, today and daily bars from Upstox REST...');
-  const keys = [...new Set([
-    MARKET_KEY, ...watchlist.keys(), ...fnoDesk.feedKeys(),
-    ...(shared.focus ? [shared.focus.instrumentKey] : []),
-    ...(shared.singleTarget ? [shared.singleTarget.instrumentKey] : []),
-  ])];
+  const priority = warmPriorityKeys();
+  const keys = [...new Set([...priority, ...watchlist.keys()])];
+  let deferred = 0;
   for (const key of keys) {
-    await loadCandles(key);
+    if (!priority.has(key) && restBudgetPct() >= WARM_BUDGET_PCT) {
+      // Yesterday's bars must not pass for today's: drop them and let warmMissingCandles refill.
+      historyCache.delete(key);
+      intradayCandlesCache.delete(key);
+      dailyCandlesCache.delete(key);
+      deferred++;
+    } else {
+      await loadCandles(key);
+    }
     const stock = watchlist.get(key);
     // The tick handler rebuilds today's range from 0; yesterday's must not leak in.
     if (stock) Object.assign(stock, { open: 0, high: 0, low: 0 });
@@ -2714,7 +2746,7 @@ async function seedWarmupCandles(): Promise<void> {
     }
   }
   if ((historyCache.get(MARKET_KEY)?.length ?? 0) > 0) warmupDay = istDateKey(clock.now());
-  console.log(`[warmup] ${keys.length} instruments: history ${historyCache.size}, today ${intradayCandlesCache.size}, daily ${dailyCandlesCache.size}`);
+  console.log(`[warmup] ${keys.length} instruments: history ${historyCache.size}, today ${intradayCandlesCache.size}, daily ${dailyCandlesCache.size}${deferred ? ` (${deferred} deferred: REST budget ${restBudgetPct()}%)` : ''}`);
 }
 
 // ─────────────────────────────── restart recovery ───────────────────────────────
