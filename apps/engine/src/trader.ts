@@ -142,6 +142,8 @@ export interface TraderDeps {
   readonly brokerId?: BrokerId;
   readonly machine: PositionMachine;
   readonly perTradeLossPaise: (broker?: BrokerId) => Paise;
+  /** Optional live config toggle for NO_FOLLOW_THROUGH exits (defaults to true when omitted). */
+  readonly stallEnabled?: () => boolean;
   readonly log?: (msg: string) => void;
   readonly onClosed?: (p: ManagedPosition) => void;
 }
@@ -740,7 +742,8 @@ export class Trader {
           continue;
         }
         const risk = Math.abs(p.entry - p.stopLoss);
-        if (p.stall && p.filledAt !== null && risk > 0 && now - p.filledAt >= p.stall.afterMin * 60_000
+        const stallOn = this.d.stallEnabled ? this.d.stallEnabled() : true;
+        if (stallOn && p.stall && p.filledAt !== null && risk > 0 && now - p.filledAt >= p.stall.afterMin * 60_000
           && p.mfePaise < p.stall.minMfeR * risk && pnl <= 0) {
           await this.exit(p.id, 'NO_FOLLOW_THROUGH');
         }

@@ -247,9 +247,13 @@ export const AutoConfigSchema = z.object({
   /**
    * No-follow-through exit: close an intraday trade that is flat or losing
    * after `stallBars` bars of its strategy's timeframe without having gone
-   * `stallMinR` of its risk in its favour. Cuts full stop-outs from ~32% to ~18%.
+   * `stallMinR` of its risk in its favour. Default OFF (2026-12-17): 1-min
+   * Upstox replay of all 9 live NO_FOLLOW_THROUGH exits (Dec 15–17) showed
+   * -3.78R actual vs -0.96R held (+2.82R better, 3/3 days, 5/5 SUPERTREND_MOMENTUM
+   * winners cut at pullback lows: -1.54R -> +3.24R), matching the 387-trade
+   * replay (-0.097R with stall vs -0.091R without).
    */
-  stallExit: z.boolean().default(true),
+  stallExit: z.boolean().default(false),
   stallBars: z.number().int().min(1).max(24).default(6),
   stallMinR: z.number().min(0).max(1.5).default(0.3),
   /**
@@ -524,7 +528,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   autoUniverseMinTurnoverCr: 30,
   maxLeverage: 3,
   maxSpreadPct: 0.1,
-  stallExit: true,
+  stallExit: false,
   stallBars: 6,
   stallMinR: 0.3,
   retestEntry: true,

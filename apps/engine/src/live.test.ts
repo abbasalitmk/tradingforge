@@ -980,8 +980,8 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
     expect(filterStudy([]).map((r) => r.filter)).toContain('DAILY_TREND');
   });
 
-  it('defaults intraday exits to the calibrated R trail (1.0R / 0.4R), stall exit, breakout retest, relativeStrength off, and 0.85% LIVE stop floor', () => {
-    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 1.0, trailGapR: 0.4, runnerTargetR: 0, minStopDailyAtr: 0.12, minStopPct: 0.85, relativeStrength: false, slotFilter: true, onePerSymbolDay: true, liveEvidenceSizing: false, entryLocationFilter: true, dailyTrendFilter: true, minRelStrengthPct: 0.5, offWindowQuality: true, blockMiddayChop: false, stallExit: true, stallBars: 6, stallMinR: 0.3, retestEntry: true, retestAtr: 0.2, retestBreakoutsOnly: true });
+  it('defaults intraday exits to the calibrated R trail (1.0R / 0.4R), stall exit off, breakout retest, relativeStrength off, and 0.85% LIVE stop floor', () => {
+    expect(DEFAULT_AUTO).toMatchObject({ exitMode: 'TRAIL_R', trailStartR: 1.0, trailGapR: 0.4, runnerTargetR: 0, minStopDailyAtr: 0.12, minStopPct: 0.85, relativeStrength: false, slotFilter: true, onePerSymbolDay: true, liveEvidenceSizing: false, entryLocationFilter: true, dailyTrendFilter: true, minRelStrengthPct: 0.5, offWindowQuality: true, blockMiddayChop: false, stallExit: false, stallBars: 6, stallMinR: 0.3, retestEntry: true, retestAtr: 0.2, retestBreakoutsOnly: true });
     expect(AutoConfigSchema.parse({ ...DEFAULT_AUTO, exitMode: undefined }).exitMode).toBe('TRAIL_R');
   });
 

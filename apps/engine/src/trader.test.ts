@@ -9,12 +9,12 @@ const KEY = 'NSE_FO|50978';
 // 10:00 IST
 const at = (hhmm: string) => new Date(`2026-11-18T${hhmm}:00+05:30`);
 
-function setup(time = '10:00') {
+function setup(time = '10:00', stallEnabled?: () => boolean) {
   const clock = new FixedClock(at(time));
   const broker = new PaperBroker(clock, { ...DEFAULT_PAPER_CONFIG, latencyMs: 0, slippageBps: 0 });
   const transitions: string[] = [];
   const machine = new PositionMachine(async (_p, from, to) => { transitions.push(`${from}>${to}`); });
-  const trader = new Trader({ clock, broker, machine, perTradeLossPaise: () => P(100_000), log: () => {} });
+  const trader = new Trader({ clock, broker, machine, perTradeLossPaise: () => P(100_000), ...(stallEnabled ? { stallEnabled } : {}), log: () => {} });
   const tick = (ltp: number) => broker.onTick({ instrumentKey: KEY, ltp, ts: clock.ms() });
   const settle = () => new Promise((r) => setTimeout(r, 0));
   return { clock, broker, trader, transitions, tick, settle };
@@ -356,6 +356,17 @@ describe('exits outside the bracket', () => {
     t.clock.advance(21 * 60_000);
     await t.trader.manage(() => 99);
     expect(moved.ok && moved.position.state).toBe('MANAGING');
+
+    // Disabling stallEnabled at runtime immediately protects already-open positions too.
+    const u = setup('10:00', () => false);
+    u.tick(100);
+    const kept = await u.trader.open(intent({ stall }));
+    await u.settle();
+    u.clock.advance(25 * 60_000);
+    u.tick(99);
+    await u.trader.manage(() => 99);
+    await u.settle();
+    expect(kept.ok && kept.position.state).toBe('MANAGING');
   });
 
   it('a retest entry waits for the pullback, and is cancelled if it never comes', async () => {

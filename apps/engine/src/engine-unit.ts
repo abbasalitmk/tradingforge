@@ -308,6 +308,7 @@ export class EngineUnit {
       perTradeLossPaise: (b) => (b ?? this.trader.activeBroker) === 'PAPER'
         ? UNBOUNDED_PAISE
         : pctOf(this.liveCapitalPaise(deps.accountCapitalPaise()), Math.max(deps.cfg.limits.perTradeLossPct, this.sizing.riskPct)),
+      stallEnabled: () => this.auto.stallExit,
       onClosed: (p) => deps.onPositionClosed(this.id, p),
       ...(deps.log ? { log: deps.log } : {}),
     });
