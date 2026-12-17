@@ -536,14 +536,28 @@ function applyTick(t: Tick): void {
 
 feed.on('tick', applyTick);
 
+/**
+ * Market-data WebSocket window (08:55–15:40 IST, Mon–Fri). Keeping the market WS
+ * closed overnight avoids Upstox's 00:00–05:30 IST feeder-gateway maintenance restarts
+ * (1006/502) that leak both account WS slots and trigger all-day HTTP 403 refusals.
+ */
+function isMarketFeedWindow(now: Date): boolean {
+  const ist = new Date(now.getTime() + 330 * 60_000);
+  const dow = ist.getUTCDay();
+  if (dow === 0 || dow === 6) return false;
+  const mins = istMinutes(now);
+  return mins >= SESSION.OPEN - 20 && mins <= SESSION.CLOSE + 10;
+}
+
 /** Why the market-data WebSocket is not delivering, for the dashboard. Null while connected. */
 let feedIssue: string | null = null;
 feed.on('error', (e) => {
   transport.onWsCloseOrError(e.message);
   if (/\b403\b/.test(e.message)) {
     // Upstox answers 403 with an empty body when the account's WebSocket slots
-    // are taken; say so once instead of logging the same line every reconnect.
+    // are taken; enter HTTP_POLLING immediately instead of staying stuck on WS_CONNECTING.
     const retryMin = Math.max(1, Math.round(feed.refusalWaitMs() / 60_000));
+    transport.enterFallback(`Upstox refused WS (HTTP 403) — polling HTTP (retry in ${retryMin}m)`);
     if (!feedIssue?.startsWith('Upstox refused')) {
       console.error('[feed] Upstox refused the market-data WebSocket (HTTP 403, empty body). Upstox allows 2 WebSocket '
         + 'connections per account across every app and device; another session using this account or API key holds '
@@ -2371,15 +2385,21 @@ async function warmMissingCandles(): Promise<void> {
   try {
     let loaded = 0;
     let deferred = 0;
+    let nonPriorityLoaded = 0;
+    // Pace at most 30 non-priority stocks per pass so large universes never spike the 30-min candle budget.
+    const MAX_NON_PRIORITY_PER_PASS = 30;
     for (const key of queue) {
       if (!watchlist.has(key) && !fnoSet.has(key)) continue;
-      if (!priority.has(key) && restBudgetPct() >= WARM_BUDGET_PCT) {
+      if (!priority.has(key) && (restBudgetPct() >= WARM_BUDGET_PCT || nonPriorityLoaded >= MAX_NON_PRIORITY_PER_PASS)) {
         deferred++;
         continue;
       }
       warmTriedAt.set(key, clock.ms());
       const { rateLimited } = await loadCandles(key, { onlyMissing: true });
-      if (!rateLimited) loaded++;
+      if (!rateLimited) {
+        loaded++;
+        if (!priority.has(key)) nonPriorityLoaded++;
+      }
       await new Promise((r) => setTimeout(r, rateLimited ? 2500 : 160));
     }
     if (loaded > 0 || deferred > 0) {
@@ -2493,16 +2513,23 @@ function startLoops(): void {
     const now = clock.ms();
     const staleness = shared.lastTickMs === null ? Infinity : now - shared.lastTickMs;
 
-    if (transport.shouldProbeWsRecovery()) {
+    if (feed.refusalWaitMs() === 0 && transport.shouldProbeWsRecovery()) {
       console.log('[transport] probing WebSocket recovery...');
       void feed.reconnect().catch((e) => console.warn('[transport] WS recovery probe failed:', e instanceof Error ? e.message : e));
     }
+
+    const limStats = client.http.limiterStats();
+    const totalUsed30m = limStats.standard.last30Min + limStats.candle.last30Min;
+    const pollOpts = {
+      hasLivePositions: allLivePositions().some((p) => p.broker === 'UPSTOX'),
+      budgetPct30m: Math.round((totalUsed30m / 1400) * 100),
+    };
 
     if (transport.isForcedHttp || transport.isHttpFallback || !feed.isConnected || staleness >= 2500) {
       if (feed.isConnected && staleness >= 10_000 && mins >= SESSION.OPEN && mins < SESSION.CLOSE) {
         transport.onStaleMarketFeed(staleness);
       }
-      if (transport.canPollNow()) {
+      if (transport.canPollNow(pollOpts)) {
         void pollQuotesOnce();
       }
       return;
@@ -2610,15 +2637,32 @@ function startLoops(): void {
   }, 5_000);
   setInterval(() => void persistExcursions(), 5_000);
 
+  // Market-hours WebSocket lifecycle: close cleanly (code 1000) after 15:40 IST so Upstox's
+  // 00:00–05:30 IST nightly feeder maintenance never causes 1006/502 slot leaks, and reconnect at 08:55 IST.
+  setInterval(() => {
+    const inFeedWin = isMarketFeedWindow(clock.now());
+    if (!inFeedWin) {
+      if (feed.isConnected) {
+        console.log('[feed] market closed (outside 08:55–15:40 IST) — closing WebSocket cleanly until next session');
+        void feed.closeGracefully();
+      }
+      return;
+    }
+    if (!feed.isConnected && !transport.isForcedHttp && feed.refusalWaitMs() === 0) {
+      console.log('[feed] market window open (08:55–15:40 IST) — connecting WebSocket');
+      void feed.connect().catch((e) => console.warn('[feed] market-open connect failed:', e instanceof Error ? e.message : e));
+    }
+  }, 60_000);
+
   // Morning re-seed of daily + prior-session warmup candles.
   setInterval(() => {
     const mins = istMinutes(clock.now());
     const today = istDateKey(clock.now());
     const needsNifty = (historyCache.get(MARKET_KEY)?.length ?? 0) === 0;
     if (mins < SESSION.OPEN - 10 || mins > SESSION.CLOSE) return;
-    if (warmupDay !== today) {
+    if (warmupDay !== today && !seedingWarmup) {
       void seedWarmupCandles().catch((e) => console.error('[warmup] daily reseed', e));
-    } else if (needsNifty) {
+    } else if (needsNifty && !seedingWarmup) {
       void loadCandles(MARKET_KEY, { onlyMissing: true }).catch((e) => console.error('[warmup] nifty retry', e));
     }
   }, 60_000);
@@ -2707,43 +2751,54 @@ function startLoops(): void {
 
 /** IST date the candle caches were last seeded for. */
 let warmupDay = '';
+/** Prevents overlapping 60s morning re-seed loops from burning the 30-min candle REST budget. */
+let seedingWarmup = false;
 
 async function seedWarmupCandles(): Promise<void> {
-  console.log('[warmup] fetching prior sessions, today and daily bars from Upstox REST...');
-  const priority = warmPriorityKeys();
-  const keys = [...new Set([...priority, ...watchlist.keys()])];
-  let deferred = 0;
-  for (const key of keys) {
-    if (!priority.has(key) && restBudgetPct() >= WARM_BUDGET_PCT) {
-      // Yesterday's bars must not pass for today's: drop them and let warmMissingCandles refill.
-      historyCache.delete(key);
-      intradayCandlesCache.delete(key);
-      dailyCandlesCache.delete(key);
-      deferred++;
-    } else {
-      await loadCandles(key);
-    }
-    const stock = watchlist.get(key);
-    // The tick handler rebuilds today's range from 0; yesterday's must not leak in.
-    if (stock) Object.assign(stock, { open: 0, high: 0, low: 0 });
-    const intra = intradayCandlesCache.get(key);
-    const daily = dailyCandlesCache.get(key);
+  if (seedingWarmup) return;
+  seedingWarmup = true;
+  try {
+    console.log('[warmup] fetching prior sessions, today and daily bars from Upstox REST...');
+    const priority = warmPriorityKeys();
+    const keys = [...new Set([...priority, ...watchlist.keys()])];
     const todayKey = istDateKey(clock.now());
-    const priorDaily = daily ? [...daily].reverse().find((b) => istDateKey(new Date(b.ts)) < todayKey) : undefined;
-    if (stock && priorDaily && priorDaily.close > 0) {
-      stock.close = priorDaily.close;
+    let deferred = 0;
+    for (const key of keys) {
+      if (!priority.has(key) && restBudgetPct() >= WARM_BUDGET_PCT) {
+        // Yesterday's bars must not pass for today's: drop them and let warmMissingCandles refill.
+        historyCache.delete(key);
+        intradayCandlesCache.delete(key);
+        dailyCandlesCache.delete(key);
+        deferred++;
+      } else {
+        await loadCandles(key);
+        if (key === MARKET_KEY && (historyCache.get(MARKET_KEY)?.length ?? 0) > 0) {
+          warmupDay = todayKey;
+        }
+      }
+      const stock = watchlist.get(key);
+      // The tick handler rebuilds today's range from 0; yesterday's must not leak in.
+      if (stock) Object.assign(stock, { open: 0, high: 0, low: 0 });
+      const intra = intradayCandlesCache.get(key);
+      const daily = dailyCandlesCache.get(key);
+      const priorDaily = daily ? [...daily].reverse().find((b) => istDateKey(new Date(b.ts)) < todayKey) : undefined;
+      if (stock && priorDaily && priorDaily.close > 0) {
+        stock.close = priorDaily.close;
+      }
+      if (stock && intra && intra.length > 0) {
+        const last = intra[intra.length - 1]!;
+        stock.ltp = last.close;
+        stock.open = intra[0]!.open;
+        stock.high = Math.max(...intra.map((b) => b.high));
+        stock.low = Math.min(...intra.map((b) => b.low));
+        if (stock.close > 0) stock.changePct = ((last.close - stock.close) / stock.close) * 100;
+      }
     }
-    if (stock && intra && intra.length > 0) {
-      const last = intra[intra.length - 1]!;
-      stock.ltp = last.close;
-      stock.open = intra[0]!.open;
-      stock.high = Math.max(...intra.map((b) => b.high));
-      stock.low = Math.min(...intra.map((b) => b.low));
-      if (stock.close > 0) stock.changePct = ((last.close - stock.close) / stock.close) * 100;
-    }
+    if ((historyCache.get(MARKET_KEY)?.length ?? 0) > 0) warmupDay = todayKey;
+    console.log(`[warmup] ${keys.length} instruments: history ${historyCache.size}, today ${intradayCandlesCache.size}, daily ${dailyCandlesCache.size}${deferred ? ` (${deferred} deferred: REST budget ${restBudgetPct()}%)` : ''}`);
+  } finally {
+    seedingWarmup = false;
   }
-  if ((historyCache.get(MARKET_KEY)?.length ?? 0) > 0) warmupDay = istDateKey(clock.now());
-  console.log(`[warmup] ${keys.length} instruments: history ${historyCache.size}, today ${intradayCandlesCache.size}, daily ${dailyCandlesCache.size}${deferred ? ` (${deferred} deferred: REST budget ${restBudgetPct()}%)` : ''}`);
 }
 
 // ─────────────────────────────── restart recovery ───────────────────────────────
@@ -4150,10 +4205,14 @@ async function main(): Promise<void> {
   await pollQuotesOnce();
   startLoops();
 
-  try {
-    await feed.connect();
-  } catch (err) {
-    console.error('[feed connect failed]', err);
+  if (isMarketFeedWindow(clock.now())) {
+    try {
+      await feed.connect();
+    } catch (err) {
+      console.error('[feed connect failed]', err);
+    }
+  } else {
+    console.log('[feed] outside market hours (08:55–15:40 IST) — deferring WebSocket until 08:55 IST');
   }
   void startPortfolioFeed();
 

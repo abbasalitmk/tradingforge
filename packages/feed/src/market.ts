@@ -94,6 +94,7 @@ export class MarketFeed extends EventEmitter {
   private readonly getUrl: () => Promise<string>;
   private readonly autoReconnect: boolean;
   private lastTickMs: number | null = null;
+  private lastCloseAbnormal = false;
   /** Consecutive refusals by Upstox (401/403/429); reset when a socket opens. */
   private refusals = 0;
   private refusedUntilMs: number | null = null;
@@ -180,6 +181,7 @@ export class MarketFeed extends EventEmitter {
         this.reconnects = 0;
         this.refusals = 0;
         this.refusedUntilMs = null;
+        this.lastCloseAbnormal = false;
         this.emit('open');
         if (this.subscriptions.size > 0) this.resubscribe();
       });
@@ -199,6 +201,7 @@ export class MarketFeed extends EventEmitter {
       ws.on('close', (code: number, reason: Buffer) => {
         if (this.ws !== ws || myEpoch !== this.epoch) return;
         this.ws = null;
+        if (code === 1006 || code === 1011 || code === 1012 || code === 1013) this.lastCloseAbnormal = true;
         this.emit('close', code, reason.toString());
         if (!this.closing && this.autoReconnect) void this.scheduleReconnect();
       });
@@ -207,6 +210,7 @@ export class MarketFeed extends EventEmitter {
         if (this.ws !== ws || myEpoch !== this.epoch) return;
         // The handshake error arrives before 'close', so the reconnect it schedules already waits.
         if (isRefusal(e)) this.noteRefusal();
+        if (/Unexpected server response: (502|503|504)\b/.test(e.message)) this.lastCloseAbnormal = true;
         this.emit('error', e);
       });
     })().finally(() => {
@@ -339,7 +343,10 @@ export class MarketFeed extends EventEmitter {
     const myEpoch = this.epoch;
     this.reconnecting = true;
     this.reconnects += 1;
-    const delay = Math.max(Math.min(1000 * 2 ** this.reconnects, 30_000), this.refusalWaitMs());
+    // After an abnormal drop (1006) or gateway restart (502/503/504), wait at least 10s so Upstox's
+    // feeder gateway releases the dropped slot instead of leaking both slots during rolling restarts.
+    const floorMs = this.lastCloseAbnormal ? 10_000 : 0;
+    const delay = Math.max(floorMs, Math.min(1000 * 2 ** this.reconnects, 30_000), this.refusalWaitMs());
     await new Promise<void>((r) => {
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null;

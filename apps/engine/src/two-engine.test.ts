@@ -430,6 +430,12 @@ describe('Two-Engine Concurrency & Isolation (Equity + F&O)', () => {
     expect(diag.restBudget.used30m).toBe(560);
     expect(diag.restBudget.utilizationPct30m).toBe(40);
 
+    // Adaptive HTTP polling slows under high REST budget and tightens when LIVE positions are open
+    expect(guard.effectivePollIntervalMs({ hasLivePositions: false, budgetPct30m: 30 })).toBe(5_000);
+    expect(guard.effectivePollIntervalMs({ hasLivePositions: true, budgetPct30m: 30 })).toBe(3_500);
+    expect(guard.effectivePollIntervalMs({ hasLivePositions: true, budgetPct30m: 70 })).toBe(8_000);
+    expect(guard.effectivePollIntervalMs({ hasLivePositions: true, budgetPct30m: 90 })).toBe(12_000);
+
     // Manual Force HTTP disables WS probes until released
     guard.setForceHttp(true);
     expect(guard.isForcedHttp).toBe(true);

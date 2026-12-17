@@ -67,7 +67,7 @@ export class TransportGuard {
   private failoverCount = 0;
   private recoveryCount = 0;
   private failoverReason: string | null = null;
-  private pollIntervalMs = 2_000;
+  private pollIntervalMs = 5_000;
   private cooldownUntilMs = 0;
   private lastPollAtMs = 0;
   private recoveryAttempt = 0;
@@ -95,7 +95,7 @@ export class TransportGuard {
     this.failoverReason = null;
     this.recoveryAttempt = 0;
     this.nextRecoveryAtMs = 0;
-    this.pollIntervalMs = 2_000;
+    this.pollIntervalMs = 5_000;
     if (wasFallback) this.recoveryCount += 1;
   }
 
@@ -140,21 +140,33 @@ export class TransportGuard {
   onHttpPoll(): void {
     this.httpPollCount += 1;
     this.lastPollAtMs = this.clock.ms();
-    if (this.pollIntervalMs > 2_500 && this.clock.ms() >= this.cooldownUntilMs) {
-      this.pollIntervalMs = Math.max(2_500, Math.round(this.pollIntervalMs * 0.75));
+    if (this.pollIntervalMs > 5_000 && this.clock.ms() >= this.cooldownUntilMs) {
+      this.pollIntervalMs = Math.max(5_000, Math.round(this.pollIntervalMs * 0.75));
     }
   }
 
   onRateLimit(delayMs: number): void {
     this.http429Count += 1;
     this.cooldownUntilMs = Math.max(this.cooldownUntilMs, this.clock.ms() + Math.max(delayMs, 5_000));
-    this.pollIntervalMs = Math.min(30_000, Math.max(4_000, this.pollIntervalMs * 2));
+    this.pollIntervalMs = Math.min(30_000, Math.max(6_000, this.pollIntervalMs * 2));
   }
 
-  canPollNow(): boolean {
+  /**
+   * Adaptive HTTP fallback cadence: keeps 30-min REST budget well below 100% even if
+   * Upstox WS is unavailable all session, while staying responsive when LIVE positions are open.
+   */
+  effectivePollIntervalMs(opts?: { readonly hasLivePositions?: boolean; readonly budgetPct30m?: number }): number {
+    const pct = opts?.budgetPct30m ?? 0;
+    let base = opts?.hasLivePositions ? 3_500 : 5_000;
+    if (pct >= 85) base = 12_000;
+    else if (pct >= 65) base = 8_000;
+    return Math.max(this.pollIntervalMs > 5_000 ? this.pollIntervalMs : 0, base);
+  }
+
+  canPollNow(opts?: { readonly hasLivePositions?: boolean; readonly budgetPct30m?: number }): boolean {
     const now = this.clock.ms();
     if (now < this.cooldownUntilMs) return false;
-    return now - this.lastPollAtMs >= this.pollIntervalMs;
+    return now - this.lastPollAtMs >= this.effectivePollIntervalMs(opts);
   }
 
   shouldProbeWsRecovery(): boolean {
