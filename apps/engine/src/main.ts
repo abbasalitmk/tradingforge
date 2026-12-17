@@ -36,8 +36,8 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, repriceToMarket, shouldRetestEntry,
-  type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, repriceToMarket, shouldRetestEntry, computeSectorBreadth,
+  type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
 import { ResearchLab } from './research.ts';
@@ -762,6 +762,10 @@ async function enterEquity(
   const adv20 = dailyBars.length > 0
     ? Math.round(dailyBars.slice(-20).reduce((s, c) => s + c.volume, 0) / Math.min(20, dailyBars.length))
     : 0;
+  // Cost-inclusive RISK_BASED sizing (Gujral & Vaidya §K): include estimated 6 bps round-trip slippage
+  // plus ₹25 fixed round-trip charges so actual stop-outs stay within configured riskPct (2.44% -> 1.91% on ₹6k).
+  const estSlipPaise = Math.round(signal.entry * 0.0006) as Paise;
+  const estFixedCostPaise = (signal.style === 'INTRADAY' ? 2_500 : 1_500) as Paise;
   const sized = sizePosition({
     mode: engine.sizing.mode,
     entry: signal.entry,
@@ -774,6 +778,8 @@ async function enterEquity(
     lotSize: 1,
     avgDailyVolume: adv20 > 0 ? adv20 : Math.max(watchlist.get(key)?.volume ?? 0, 50_000),
     deployedCapital: deployed,
+    extraRiskPerUnit: estSlipPaise,
+    fixedCostPaise: estFixedCostPaise,
   }, engine.limitsNow(broker));
   if (!sized.ok) return { ok: false, reason: `sizing: ${sized.reason} — ${sized.detail}` };
 
@@ -1198,6 +1204,9 @@ function mergedIntradayFor(key: string): Candle[] {
   return merged;
 }
 
+/** Live NSE sector peer breadth (% green) updated from every `refreshAutoUniverse` batch-quote pass. */
+let sectorBreadthMap = new Map<string, SectorBreadthReading>();
+
 const candleSource = {
   intraday: mergedIntradayFor,
   partial: (key: string): Candle | null => aggregator5m.peek(key),
@@ -1205,6 +1214,7 @@ const candleSource = {
   ltp: ltpOf,
   options: optionWallsFor,
   market: (): Candle[] => mergedIntradayFor(MARKET_KEY),
+  sectorBreadth: (sector: string): SectorBreadthReading | null => sectorBreadthMap.get(sector) ?? null,
 };
 // Equity cash analysis must never receive F&O option chains (prevents F&O-native strategies from leaking into cash).
 const equityCandleSource = { ...candleSource, options: () => null };
@@ -1675,6 +1685,9 @@ async function refreshAutoUniverse(): Promise<void> {
         });
       }
     }
+
+    // Refresh live NSE sector peer breadth for zero extra API calls from the 2,440+ quotes just fetched.
+    sectorBreadthMap = computeSectorBreadth(quotes, sectorOf);
 
     // A stock whose one share the per-trade ceiling (or the budget) cannot buy is not a candidate; PAPER has no spend cap.
     const affordable = equity.isLive()

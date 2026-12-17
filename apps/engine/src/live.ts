@@ -294,7 +294,7 @@ export const AutoConfigSchema = z.object({
    * 3–4× more clean LIVE-eligible ranking trades. `HTF_BIAS` re-added 15 Dec 2026:
    * EQ −0.31R a trade (43) vs −0.07R (217) after the other guards, F&O −0.36R (15).
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING'])).default(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY', 'STOP_FLOOR']),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING', 'TWO_SIDED_CHOP', 'SECTOR_AGAINST'])).default(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY', 'STOP_FLOOR']),
   paperMaxOpenPositions: z.number().int().min(1).max(50).default(40),
   /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (aggressive enough to build fast records without locking out strategies). */
   paperMaxPerStrategy: z.number().int().min(1).max(50).default(3),
@@ -421,6 +421,21 @@ export const AutoConfigSchema = z.object({
    */
   narrowMorningFilter: z.boolean().default(false),
   narrowMorningAtr: z.number().min(0.1).max(2).default(0.6),
+  /**
+   * "Two-sided chop" (Gujral & Vaidya §1/§11/§13): skip cash intraday entries when today's
+   * 5-min bars crossed session VWAP >= 4× in the last 12 bars or closed beyond BOTH sides of
+   * today's 15-min opening range. Default OFF for LIVE; aggressive PAPER tags `TWO_SIDED_CHOP`
+   * so `filterStudy` proves whether it helps on forward data first.
+   */
+  chopFilter: z.boolean().default(false),
+  /**
+   * "Sector / peer alignment" (Gujral & Vaidya §2/§14): skip cash intraday trend entries
+   * when the stock's NSE sector breadth strongly opposes the trade (< `minSectorBreadthPct`%
+   * green peers for BUY, or > `100 - minSectorBreadthPct`% green peers for SELL). Default OFF
+   * for LIVE; aggressive PAPER tags `SECTOR_AGAINST` for `filterStudy`.
+   */
+  sectorBreadthFilter: z.boolean().default(false),
+  minSectorBreadthPct: z.number().min(0).max(50).default(35),
   /**
    * Rank strategies for LIVE only on trades LIVE could have taken: a PAPER
    * trade tagged with a filter LIVE enforces (see `liveEnforcedSkips`) is left
@@ -557,6 +572,9 @@ export const DEFAULT_AUTO: AutoConfig = {
   entryLocationFilter: true,
   narrowMorningFilter: false,
   narrowMorningAtr: 0.6,
+  chopFilter: false,
+  sectorBreadthFilter: false,
+  minSectorBreadthPct: 35,
   rankLiveEligibleOnly: true,
   marketStrongExempt: false,
   marketExemptSize: 0.5,
@@ -892,7 +910,7 @@ export interface FilterStudyRow {
 
 /** The PAPER-skip tags whose filter LIVE enforces under `cfg`: a trade carrying one LIVE would have refused. */
 export function liveEnforcedSkips(
-  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'dailyTrendFilter' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin' | 'narrowMorningFilter'>>,
+  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'dailyTrendFilter' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter'>>,
 ): Set<PaperSkip> {
   const on = new Set<PaperSkip>();
   if (cfg.marketFilter) on.add('MARKET');
@@ -911,6 +929,8 @@ export function liveEnforcedSkips(
   if (cfg.aiReview ?? true) on.add('AI_REJECT');
   on.add('JUMPY_DAY');
   if (cfg.narrowMorningFilter) on.add('NARROW_MORNING');
+  if (cfg.chopFilter) on.add('TWO_SIDED_CHOP');
+  if (cfg.sectorBreadthFilter) on.add('SECTOR_AGAINST');
   // The option planner always enforces these in LIVE.
   on.add('OPTION_BIAS');
   on.add('OPTION_COST');
@@ -953,7 +973,7 @@ export function filterStudy(
 ): FilterStudyRow[] {
   const avg = (rs: number[]): number | null =>
     rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
-  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING'];
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING', 'TWO_SIDED_CHOP', 'SECTOR_AGAINST'];
   return filters.map((filter) => {
     const blocked: number[] = [];
     const passed: number[] = [];
@@ -1097,6 +1117,10 @@ export interface LiveSetup extends HybridSetup {
   readonly dayRangePos?: number | null;
   /** Today's 09:15–10:15 high−low over the prior daily ATR; null until that hour has closed. */
   readonly morningRangeAtr?: number | null;
+  /** Reason string when today's bars show two-sided chop (repeated VWAP whipsaw or dual ORB failure); null otherwise. */
+  readonly twoSidedChopReason?: string | null;
+  /** % of liquid same-sector NSE peers trading green today (0–100); null when sector/breadth unknown. */
+  readonly sectorGreenPct?: number | null;
   /** Average daily range (ATR-14 of prior sessions), rupees. */
   readonly dailyAtr?: number | null;
   /** Set when the live price has already made the setup untradeable. */
@@ -1122,6 +1146,10 @@ export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'DAILY_TREND' |
   | 'JUMPY_DAY'
   /** Entry after a first hour narrower than `narrowMorningAtr` × daily ATR. */
   | 'NARROW_MORNING'
+  /** Repeated VWAP whipsaw (>= 4 crosses in 12 bars) or dual ORH+ORL failure today. */
+  | 'TWO_SIDED_CHOP'
+  /** Trend entry opposing same-sector peer breadth (< minSectorBreadthPct% green for BUY, > 100-min for SELL). */
+  | 'SECTOR_AGAINST'
   /** F&O option-planner vetoes aggressive PAPER records instead of obeying: chain bias against, IV/theta ceilings. */
   | 'OPTION_BIAS' | 'OPTION_COST';
 
@@ -1423,6 +1451,34 @@ export function narrowMorningBlocker(
     : null;
 }
 
+/** Why a cash intraday entry sits inside two-sided chop (repeated VWAP crosses or dual ORB break), or null. */
+export function twoSidedChopBlocker(
+  setup: Pick<LiveSetup, 'style' | 'twoSidedChopReason'>, route: Route | null, cfg: Pick<AutoConfig, 'chopFilter'>,
+): string | null {
+  if (!cfg.chopFilter || setup.style !== 'INTRADAY' || route === 'FNO') return null;
+  return setup.twoSidedChopReason ? `two-sided chop: ${setup.twoSidedChopReason}` : null;
+}
+
+/** Why a cash intraday trend entry fights its own NSE sector's peer breadth, or null. Counter-trend fades are exempt. */
+export function sectorBreadthBlocker(
+  setup: Pick<LiveSetup, 'style' | 'side' | 'primaryStrategyId' | 'sectorGreenPct'>,
+  route: Route | null,
+  cfg: Pick<AutoConfig, 'sectorBreadthFilter' | 'minSectorBreadthPct'>,
+): string | null {
+  if (!cfg.sectorBreadthFilter || setup.style !== 'INTRADAY' || route === 'FNO') return null;
+  if (getStrategy(setup.primaryStrategyId)?.counterTrend) return null;
+  const green = setup.sectorGreenPct ?? null;
+  if (green === null) return null;
+  const minPct = cfg.minSectorBreadthPct ?? 35;
+  if (setup.side === 'BUY' && green < minPct) {
+    return `sector weak: only ${Math.round(green)}% of sector peers are green (min ${minPct}%)`;
+  }
+  if (setup.side === 'SELL' && green > 100 - minPct) {
+    return `sector strong: ${Math.round(green)}% of sector peers are green (max ${100 - minPct}% for shorts)`;
+  }
+  return null;
+}
+
 /** Blockers that belong to the strategy itself, whatever the instrument. */
 function strategyBlockers(
   strategyId: string, style: RankCategory, cfg: AutoConfig, ctx: DecisionContext, strong = false,
@@ -1557,7 +1613,7 @@ export function decide(
   // filter study measures each one even while it is switched off for LIVE.
   const study = paper && cfg.paperAggressive;
   const filterCfg: AutoConfig = study
-    ? { ...cfg, htfBias: true, dailyTrendFilter: true, blockMiddayChop: true, slotFilter: true, onePerSymbolDay: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true, narrowMorningFilter: true }
+    ? { ...cfg, htfBias: true, dailyTrendFilter: true, blockMiddayChop: true, slotFilter: true, onePerSymbolDay: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true, narrowMorningFilter: true, chopFilter: true, sectorBreadthFilter: true }
     : cfg;
   const liveEnforced = study ? liveEnforcedSkips(cfg) : null;
   /**
@@ -1595,6 +1651,8 @@ export function decide(
   context('ENTRY_LOCATION', [entryLocationBlocker(setup, filterCfg)]);
   context('JUMPY_DAY', [jumpyDayBlocker(setup.style, route, target)]);
   context('NARROW_MORNING', [narrowMorningBlocker(setup, route, filterCfg)]);
+  context('TWO_SIDED_CHOP', [twoSidedChopBlocker(setup, route, filterCfg)]);
+  context('SECTOR_AGAINST', [sectorBreadthBlocker(setup, route, filterCfg)]);
 
   if (setup.invalidReason) blockers.push(setup.invalidReason);
   if (!cfg.enabled) blockers.push('autonomous mode off');
@@ -1923,6 +1981,81 @@ export function morningRangeAtr(closed: readonly Candle[], todayKey: string, dai
   return (Math.max(...first.map((c) => c.high)) - Math.min(...first.map((c) => c.low))) / dailyAtr;
 }
 
+/**
+ * Detects two-sided intraday chop on today's closed 5-min bars (Gujral & Vaidya §1/§11/§13):
+ *  1) Price closed on opposite sides of session VWAP >= 4 times within the last 12 bars; OR
+ *  2) After the 15-min opening range closed, price closed BOTH above ORH and below ORL today.
+ * Returns a human-readable reason string when chopped, or null.
+ */
+export function twoSidedChopReason(closed: readonly Candle[], todayKey: string): string | null {
+  const today = closed.filter((c) => istDateKey(new Date(c.ts)) === todayKey);
+  if (today.length < 6) return null;
+  const vw = vwap(today);
+  const start = Math.max(0, today.length - 12);
+  let crosses = 0;
+  let prevSign = 0;
+  for (let i = start; i < today.length; i++) {
+    const v = vw[i];
+    if (v == null || !(v > 0)) continue;
+    const diff = today[i]!.close - v;
+    const sign = diff > 0 ? 1 : diff < 0 ? -1 : 0;
+    if (sign !== 0) {
+      if (prevSign !== 0 && sign !== prevSign) crosses++;
+      prevSign = sign;
+    }
+  }
+  if (crosses >= 4) return `${crosses} VWAP crosses in last ${today.length - start} bars`;
+
+  // Dual opening-range failure: closed both above 15-min ORH and below 15-min ORL.
+  const orb = today.filter((c) => {
+    const m = istMinutes(new Date(c.ts));
+    return m >= SESSION.OPEN && m < SESSION.OPEN + 15;
+  });
+  if (orb.length >= 3) {
+    const orh = Math.max(...orb.map((c) => c.high));
+    const orl = Math.min(...orb.map((c) => c.low));
+    const after = today.filter((c) => istMinutes(new Date(c.ts)) >= SESSION.OPEN + 15);
+    const brokeUp = after.some((c) => c.close > orh);
+    const brokeDown = after.some((c) => c.close < orl);
+    if (brokeUp && brokeDown) return 'broke both 15m ORH and ORL today';
+  }
+  return null;
+}
+
+export interface SectorBreadthReading {
+  readonly greenPct: number;
+  readonly count: number;
+}
+
+/**
+ * Compute live NSE sector breadth (% of liquid peers trading green) from a batch-quote pass.
+ * Zero extra API calls: piggybacks on the ~2,440 equity quotes already fetched by `refreshAutoUniverse`.
+ */
+export function computeSectorBreadth(
+  quotes: ReadonlyArray<{ readonly symbol: string; readonly ltp: number; readonly prevClose: number; readonly volume: number }>,
+  sectorLookup: (symbol: string) => string | null,
+  minTurnoverCr = 5,
+  minPeers = 3,
+): Map<string, SectorBreadthReading> {
+  const agg = new Map<string, { green: number; total: number }>();
+  for (const q of quotes) {
+    if (!(q.ltp > 0) || !(q.prevClose > 0)) continue;
+    if ((q.ltp * q.volume) / 1e7 < minTurnoverCr) continue;
+    const sec = sectorLookup(q.symbol);
+    if (!sec) continue;
+    const cur = agg.get(sec) ?? { green: 0, total: 0 };
+    cur.total += 1;
+    if (q.ltp > q.prevClose) cur.green += 1;
+    agg.set(sec, cur);
+  }
+  const out = new Map<string, SectorBreadthReading>();
+  for (const [sec, { green, total }] of agg) {
+    if (total < minPeers) continue;
+    out.set(sec, { greenPct: Math.round((green / total) * 1000) / 10, count: total });
+  }
+  return out;
+}
+
 export function vwapStretchAtr(closed: readonly Candle[], ltp: number | null): number | null {
   const a = latest(atr(closed, 14));
   const vw = latest(vwap(closed));
@@ -1942,6 +2075,8 @@ export interface CandleSource {
   options?(key: string): OptionWalls | null;
   /** The NIFTY 50's 5-min bars (prior sessions + today), for market direction and relative strength. */
   market?(): readonly Candle[];
+  /** Live sector peer breadth (% green peers in `sector`) from the latest universe quote pass. */
+  sectorBreadth?(sector: string): SectorBreadthReading | null;
 }
 
 /** Cached closed-bar strategy votes + derived bar stats for one instrument. */
@@ -2197,6 +2332,8 @@ export class LiveAnalyzer {
           ...(marketSide !== undefined ? { marketSide } : {}),
           dayRangePos: s.style === 'INTRADAY' ? dayPos : null,
           morningRangeAtr: s.style === 'INTRADAY' ? morningRangeAtr(closed, todayKey, dAtr) : null,
+          twoSidedChopReason: s.style === 'INTRADAY' ? twoSidedChopReason(closed, todayKey) : null,
+          sectorGreenPct: s.style === 'INTRADAY' && t.sector ? (this.src.sectorBreadth?.(t.sector)?.greenPct ?? null) : null,
           dailyAtr: dAtr,
           dailyTrend: s.style === 'INTRADAY' ? dailyTrend : null,
           relStrengthPct,

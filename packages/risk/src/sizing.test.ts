@@ -88,6 +88,29 @@ describe('RISK_BASED', () => {
       expect(tight.result.caps.mode).toBeGreaterThan(wide.result.caps.mode);
     }
   });
+
+  it('includes estimated slippage and fixed charges inside RISK_BASED sizing so real stop-outs stay within riskPct', () => {
+    // ₹6,000 capital, 2% risk = ₹120 budget, ₹500 stock, ₹5 stop (1%)
+    // Raw: floor(120 / 5) = 24 shares (actual SL loss with ₹25 charges + ₹0.30/sh slip = ₹152 = 2.54% > 2%)
+    // Cost-inclusive: floor((120 - 25) / 5.30) = 17 shares (actual SL loss = ₹115.10 = 1.92% <= 2%)
+    const smallLimits = { ...DEFAULT_LIMITS, maxSpendPerTradePaise: P(50_000), maxDeployedCapitalPaise: P(50_000) };
+    const raw = size(input({
+      mode: 'RISK_BASED', riskPct: 2, capital: P(6_000), availableMargin: P(30_000),
+      entry: P(500), stopLoss: P(495),
+    }), smallLimits);
+    const costAware = size(input({
+      mode: 'RISK_BASED', riskPct: 2, capital: P(6_000), availableMargin: P(30_000),
+      entry: P(500), stopLoss: P(495),
+      extraRiskPerUnit: P(0.30),
+      fixedCostPaise: P(25),
+    }), smallLimits);
+    expect(raw.ok && costAware.ok).toBe(true);
+    if (raw.ok && costAware.ok) {
+      expect(raw.result.quantity).toBe(24);
+      expect(costAware.result.quantity).toBe(17);
+      expect(costAware.result.costPaise).toBeGreaterThanOrEqual(P(2_000));
+    }
+  });
 });
 
 describe('hard caps apply in every mode', () => {

@@ -26,6 +26,17 @@ export interface SizingInput {
   readonly costPerUnit?: Paise | undefined;
   /** Exchange ceiling on a single order — the F&O freeze quantity. */
   readonly maxQuantity?: number | undefined;
+  /**
+   * Optional estimated round-trip slippage per unit (paise), added to `|entry - stop|`
+   * in `RISK_BASED` mode so actual stop-outs stay within `riskPct` (Gujral & Vaidya §K).
+   */
+  readonly extraRiskPerUnit?: Paise | undefined;
+  /**
+   * Optional estimated fixed round-trip charges (paise, e.g. ₹25 brokerage/statutory),
+   * subtracted from the `RISK_BASED` budget (capped at 25% of risk budget so small accounts
+   * remain tradeable) so actual stop-out risk stays ≤ `riskPct`.
+   */
+  readonly fixedCostPaise?: Paise | undefined;
 }
 
 export type RejectReason =
@@ -113,7 +124,11 @@ export function size(input: SizingInput, limits: Limits): Sizing {
       if (input.riskPct === undefined) {
         return { ok: false, reason: 'MISSING_MODE_INPUT', detail: 'riskPct required for RISK_BASED' };
       }
-      candidate = Math.floor(pctOf(capital, input.riskPct) / riskPerShare);
+      const riskBudget = pctOf(capital, input.riskPct);
+      const fixedCost = Math.max(0, Math.min(input.fixedCostPaise ?? 0, Math.floor(riskBudget * 0.25)));
+      const effectiveBudget = Math.max(0, riskBudget - fixedCost);
+      const effectiveRiskPerShare = riskPerShare + Math.max(0, input.extraRiskPerUnit ?? 0);
+      candidate = Math.floor(effectiveBudget / effectiveRiskPerShare);
       break;
     }
   }

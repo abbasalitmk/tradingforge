@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { FixedClock, type Paise } from '@tradeforger/core';
 import { evaluate, DEFAULT_LIMITS, type RiskSnapshot } from '@tradeforger/safety';
 import { pickUniverse, type QuoteLite } from '@tradeforger/strategy';
-import { decide, morningRangeAtr, AutoConfigSchema, type AutoConfig, type DecisionContext, type Target } from './live.ts';
+import { decide, morningRangeAtr, twoSidedChopReason, computeSectorBreadth, AutoConfigSchema, type AutoConfig, type DecisionContext, type Target } from './live.ts';
 
 /*
  * Acceptance check of every entry filter against the AutoPilot settings the
@@ -258,5 +258,62 @@ describe('quiet first hour (NARROW_MORNING)', () => {
     const d = decide(quiet, target, { ...PRODUCTION, paperAggressive: true }, ctx);
     expect(d.blockers.join()).not.toMatch(/quiet first hour/);
     expect(d.paperSkipped).toContain('NARROW_MORNING');
+  });
+});
+
+describe('two-sided chop (TWO_SIDED_CHOP) & sector peer breadth (SECTOR_AGAINST)', () => {
+  const bar = (i: number, o: number, h: number, l: number, c: number) => ({
+    ts: Date.UTC(2026, 11, 16, 3, 45 + 5 * i), open: o, high: h, low: l, close: c, volume: 1000,
+  });
+
+  it('detects repeated VWAP whipsaws and dual 15m ORB failures', () => {
+    // 6 alternating closes crossing VWAP repeatedly (>= 4 crosses)
+    const whip = [101, 99, 101, 99, 101, 99].map((c, i) => bar(i, 100, Math.max(c, 100.2), Math.min(c, 99.8), c));
+    expect(twoSidedChopReason(whip, '2026-12-16')).toMatch(/VWAP crosses/);
+
+    // Clean uptrend above VWAP and ORH — no chop
+    const trend = Array.from({ length: 8 }, (_, i) => bar(i, 100 + i * 0.5, 100.6 + i * 0.5, 99.9 + i * 0.5, 100.5 + i * 0.5));
+    expect(twoSidedChopReason(trend, '2026-12-16')).toBeNull();
+
+    // Dual ORB failure: 15m OR = 99..101, then closes above 101 AND below 99
+    const dualOrb = [
+      bar(0, 100, 101, 99, 100),
+      bar(1, 100, 100.8, 99.2, 100.2),
+      bar(2, 100.2, 100.9, 99.1, 100.1),
+      bar(3, 100.5, 102, 100.4, 101.6), // broke ORH
+      bar(4, 101.4, 101.5, 99.5, 99.8),
+      bar(5, 99.7, 99.8, 98.2, 98.4), // broke ORL too
+    ];
+    expect(twoSidedChopReason(dualOrb, '2026-12-16')).toMatch(/broke both 15m ORH and ORL/);
+  });
+
+  it('computes live sector breadth from batch quotes and enforces / tags cleanly', () => {
+    const quotes = [
+      { symbol: 'A', ltp: 102, prevClose: 100, volume: 1_000_000 }, // ₹10.2 Cr green
+      { symbol: 'B', ltp: 98, prevClose: 100, volume: 1_000_000 },  // ₹9.8 Cr red
+      { symbol: 'C', ltp: 97, prevClose: 100, volume: 1_000_000 },  // ₹9.7 Cr red
+      { symbol: 'D', ltp: 96, prevClose: 100, volume: 1_000_000 },  // ₹9.6 Cr red
+    ];
+    const map = computeSectorBreadth(quotes, () => 'Banking', 5, 3);
+    expect(map.get('Banking')).toEqual({ greenPct: 25, count: 4 });
+
+    const live = { ...ctx, mode: 'LIVE' as const, paperLive: () => true };
+    const chopped = { ...clean, twoSidedChopReason: '4 VWAP crosses in last 6 bars', sectorGreenPct: 25 };
+
+    // Both default OFF for LIVE
+    expect(PRODUCTION.chopFilter).toBe(false);
+    expect(PRODUCTION.sectorBreadthFilter).toBe(false);
+    expect(decide(chopped, target, PRODUCTION, live).blockers).toEqual([]);
+
+    // Enforced in LIVE when toggled ON
+    const onBoth = { ...PRODUCTION, chopFilter: true, sectorBreadthFilter: true };
+    const blk = decide(chopped, target, onBoth, live).blockers.join(' | ');
+    expect(blk).toMatch(/two-sided chop/);
+    expect(blk).toMatch(/sector weak: only 25%/);
+
+    // Aggressive PAPER trades both and tags TWO_SIDED_CHOP & SECTOR_AGAINST for filterStudy
+    const p = decide(chopped, target, { ...PRODUCTION, paperAggressive: true }, ctx);
+    expect(p.blockers).toEqual([]);
+    expect(p.paperSkipped).toEqual(expect.arrayContaining(['TWO_SIDED_CHOP', 'SECTOR_AGAINST']));
   });
 });
