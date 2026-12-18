@@ -858,6 +858,8 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
   it('ranks strategies for LIVE only on trades LIVE\'s own filters would have taken', () => {
     const cfg = { ...DEFAULT_AUTO, marketFilter: false, relativeStrength: true, htfBias: true, entryLocationFilter: true, blockMiddayChop: true };
     expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'JUMPY_DAY', 'LATE_ENTRY', 'LOW_RR', 'MIDDAY_CHOP', 'OPTION_BIAS', 'OPTION_COST', 'REENTRY', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH', 'WEAK_SLOT']);
+    expect(liveEnforcedSkips({ ...cfg, claudeMode: 'BOTH' }).has('CLAUDE_REJECT')).toBe(true);
+    expect(liveEnforcedSkips({ ...cfg, claudeMode: 'PAPER' }).has('CLAUDE_REJECT')).toBe(false);
     expect(rankEligible(['MIDDAY_CHOP'], cfg)).toBe(false);
     expect(rankEligible(['MIDDAY_CHOP'], { ...cfg, blockMiddayChop: false })).toBe(true);
     // Aggressive PAPER tags LOW_RR (1.25 <= R:R < 1.5) and LATE_ENTRY (>= 14:35 IST) instead of blocking, while LIVE blocks both and excludes them from LIVE ranking.

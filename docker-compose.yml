@@ -66,6 +66,11 @@ services:
       - XAI_API_KEY=${XAI_API_KEY:-}
       - GROK_MODEL=${GROK_MODEL:-grok-2-latest}
       - GROK_BASE_URL=${GROK_BASE_URL:-https://api.x.ai/v1}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - CLAUDE_EFFORT=${CLAUDE_EFFORT:-low}
+      - CLAUDE_THINKING=${CLAUDE_THINKING:-adaptive}
+      - CLAUDE_TIMEOUT_MS=${CLAUDE_TIMEOUT_MS:-10000}
+      - CLAUDE_MAX_CALLS_PER_DAY=${CLAUDE_MAX_CALLS_PER_DAY:-600}
       # The position journal lives here; the engine migrates it at boot and will
       # not start without it. Never the host's DATABASE_URL: inside this
       # container, localhost is the container itself.

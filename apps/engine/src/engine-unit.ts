@@ -72,6 +72,38 @@ export interface AiReviewLogEntry {
   readonly latencyMs: number;
 }
 
+/**
+ * One Claude Haiku verification of an equity entry, and what then happened to
+ * the entry. `verdict: null` means Claude gave no answer (`why` says why).
+ */
+export interface ClaudeLogEntry {
+  readonly at: number;
+  readonly mode: 'PAPER' | 'LIVE';
+  readonly symbol: string;
+  readonly strategyId: string;
+  readonly side: Side;
+  /** The levels Claude checked, rupees, at the live price. */
+  readonly entry: number;
+  readonly stop: number;
+  readonly target: number;
+  readonly rewardRisk: number;
+  readonly verdict: 'CONFIRM' | 'CAUTION' | 'REJECT' | null;
+  readonly entryGrade: string | null;
+  readonly stopGrade: string | null;
+  readonly targetGrade: string | null;
+  readonly codes: readonly string[];
+  readonly why: string;
+  readonly confidence: number;
+  readonly enforced: boolean;
+  readonly reused: boolean;
+  readonly latencyMs: number;
+  /** Filled in when the entry finishes: placed, blocked, or rejected by a later check. */
+  outcome: AutoLogEntry['outcome'] | null;
+  detail: string | null;
+  /** PAPER traded a Claude REJECT anyway, tagged CLAUDE_REJECT (`claudeEnforcePaper` off). */
+  tagged: boolean;
+}
+
 export interface SignalWithAi {
   readonly id: string;
   readonly instrumentKey: string;
@@ -217,6 +249,8 @@ export class EngineUnit {
   readonly lastExitAt = new Map<string, { at: number; loss: boolean }>();
   readonly autoLog: AutoLogEntry[] = [];
   readonly aiReviewLog: AiReviewLogEntry[] = [];
+  /** Claude Haiku verifications, newest first (equity only). */
+  readonly claudeLog: ClaudeLogEntry[] = [];
   readonly recentSignals: SignalWithAi[] = [];
   signalsCount = 0;
 
@@ -527,6 +561,11 @@ export class EngineUnit {
   logAiReview(entry: AiReviewLogEntry): void {
     this.aiReviewLog.unshift(entry);
     if (this.aiReviewLog.length > 40) this.aiReviewLog.pop();
+  }
+
+  logClaude(entry: ClaudeLogEntry): void {
+    this.claudeLog.unshift(entry);
+    if (this.claudeLog.length > 100) this.claudeLog.pop();
   }
 
   recordRecentSignal(sig: SignalWithAi): void {

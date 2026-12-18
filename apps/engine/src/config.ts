@@ -35,6 +35,13 @@ const schema = z.object({
   GROQ_MODEL: z.string().default('qwen/qwen3.8-27b'),
   GROQ_BASE_URL: z.string().url().default('https://api.groq.com/openai/v1'),
 
+  /** Claude Haiku 5.5 equity entry verification; off unless an engine's `claudeMode` turns it on. */
+  ANTHROPIC_API_KEY: z.string().optional(),
+  CLAUDE_EFFORT: z.enum(['low', 'medium', 'high']).default('low'),
+  CLAUDE_THINKING: z.enum(['off', 'adaptive']).default('adaptive'),
+  CLAUDE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30_000).default(10_000),
+  CLAUDE_MAX_CALLS_PER_DAY: z.coerce.number().int().min(0).max(20_000).default(600),
+
   XAI_API_KEY: z.string().optional(),
   GROK_MODEL: z.string().default('grok-2-latest'),
   GROK_BASE_URL: z.string().url().default('https://api.x.ai/v1'),

@@ -1,0 +1,295 @@
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import { Panel, Pill, Chip, Note, buttonStyle, api, rupees, sideColor, type Side } from './ui.tsx';
+
+export type ClaudeMode = 'OFF' | 'PAPER' | 'LIVE' | 'BOTH';
+
+/** The equity engine's Claude settings (part of its AutoConfig). */
+export interface ClaudeSettings {
+  claudeMode: ClaudeMode;
+  claudeEnforcePaper: boolean;
+  claudeOnError: 'BLOCK' | 'ALLOW';
+}
+
+/** Today's Claude Haiku usage, from the engine's `ClaudeVerifier.stats()`. */
+export interface ClaudeStatsView {
+  configured: boolean;
+  model: string;
+  calls: number;
+  reused: number;
+  errors: number;
+  maxCallsPerDay: number;
+  verdicts: Record<'CONFIRM' | 'CAUTION' | 'REJECT', number>;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  costUsd: number;
+  avgLatencyMs: number | null;
+  lastError: string | null;
+}
+
+/** One verification, from the engine's `ClaudeLogEntry`. */
+export interface ClaudeLogEntry {
+  at: number;
+  mode: 'PAPER' | 'LIVE';
+  symbol: string;
+  strategyId: string;
+  side: Side;
+  entry: number;
+  stop: number;
+  target: number;
+  rewardRisk: number;
+  verdict: 'CONFIRM' | 'CAUTION' | 'REJECT' | null;
+  entryGrade: string | null;
+  stopGrade: string | null;
+  targetGrade: string | null;
+  codes: string[];
+  why: string;
+  confidence: number;
+  enforced: boolean;
+  reused: boolean;
+  latencyMs: number;
+  outcome: 'PLACED' | 'AI_BLOCKED' | 'REJECTED' | null;
+  detail: string | null;
+  tagged: boolean;
+}
+
+type ModeFilter = 'LIVE' | 'PAPER' | 'ALL';
+
+const VERDICT_COLOR: Record<NonNullable<ClaudeLogEntry['verdict']>, string> = {
+  CONFIRM: 'var(--ok)',
+  CAUTION: 'var(--warn)',
+  REJECT: 'var(--danger)',
+};
+
+const gradeColor = (g: string | null): string =>
+  g === null ? 'var(--muted)' : g === 'OK' ? 'var(--ok)' : g === 'BAD' ? 'var(--danger)' : 'var(--warn)';
+
+const MODE_LABEL: Record<ClaudeMode, string> = { OFF: 'Off', PAPER: 'PAPER only', LIVE: 'LIVE only', BOTH: 'PAPER + LIVE' };
+
+const th: React.CSSProperties = {
+  padding: '7px 10px', textAlign: 'left', fontSize: 10.5, fontWeight: 700, color: 'var(--muted)',
+  textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap',
+};
+const td: React.CSSProperties = { padding: '7px 10px', fontSize: 12, verticalAlign: 'top' };
+const mono: React.CSSProperties = { fontFamily: 'ui-monospace, monospace', fontSize: 11 };
+
+const tabStyle = (active: boolean): React.CSSProperties => ({
+  fontSize: 11, fontWeight: 700, padding: '3px 9px', borderRadius: 999, cursor: 'pointer',
+  border: `1px solid ${active ? 'var(--accent)' : 'var(--line)'}`,
+  background: active ? 'var(--accent)' : 'transparent',
+  color: active ? '#ffffff' : 'var(--muted)',
+});
+
+function Level({ price, grade }: { price: number; grade: string | null }) {
+  return (
+    <div style={{ whiteSpace: 'nowrap' }}>
+      <span style={mono}>{rupees(price)}</span>{' '}
+      <span style={{ fontSize: 10.5, fontWeight: 800, color: gradeColor(grade) }}>{grade ?? '—'}</span>
+    </div>
+  );
+}
+
+/** How the entry ended after Claude looked at it. */
+function Result({ e }: { e: ClaudeLogEntry }) {
+  const [label, color] = e.outcome === null
+    ? ['Checking…', 'var(--muted)']
+    : e.outcome === 'PLACED'
+      ? (e.tagged ? ['Placed · tagged CLAUDE_REJECT', 'var(--warn)'] : ['Placed', 'var(--ok)'])
+      : e.outcome === 'AI_BLOCKED'
+        ? (e.verdict === null ? ['Blocked · no answer', 'var(--danger)'] : ['Blocked by Claude', 'var(--danger)'])
+        : ['Rejected by a later check', 'var(--warn)'];
+  return (
+    <div title={e.detail ?? undefined}>
+      <span style={{ fontSize: 11.5, fontWeight: 700, color }}>{label}</span>
+      {e.outcome === 'REJECTED' && e.detail && (
+        <div style={{ fontSize: 10.5, color: 'var(--muted)', maxWidth: 200 }}>{e.detail}</div>
+      )}
+    </div>
+  );
+}
+
+const sameSettings = (a: ClaudeSettings, b: ClaudeSettings): boolean =>
+  a.claudeMode === b.claudeMode && a.claudeEnforcePaper === b.claudeEnforcePaper && a.claudeOnError === b.claudeOnError;
+
+/**
+ * Claude Haiku 5.5 entry verification for the Equity engine: its own on/off
+ * settings (saved on their own, apart from the entry rules) and every entry it
+ * checked, with its verdict on the entry, stop and target and how the entry ended.
+ */
+export default function ClaudePanel({
+  settings,
+  stats,
+  entries,
+  engineMode,
+  onSaved,
+  onToast,
+}: {
+  settings: ClaudeSettings | null;
+  stats?: ClaudeStatsView;
+  entries: ClaudeLogEntry[];
+  engineMode?: string;
+  onSaved: () => void;
+  onToast: (msg: string, kind?: 'ok' | 'error') => void;
+}) {
+  const [form, setForm] = useState<ClaudeSettings | null>(settings);
+  const server = useRef<ClaudeSettings | null>(settings);
+  const [saving, setSaving] = useState(false);
+  const [filter, setFilter] = useState<ModeFilter>(engineMode === 'LIVE' ? 'LIVE' : 'ALL');
+
+  // Follow the engine until the user starts editing; never clobber an unsaved edit.
+  useEffect(() => {
+    if (!settings) return;
+    setForm((f) => (f === null || (server.current && sameSettings(f, server.current)) ? settings : f));
+    server.current = settings;
+  }, [settings?.claudeMode, settings?.claudeEnforcePaper, settings?.claudeOnError]);
+
+  const dirty = form !== null && server.current !== null && !sameSettings(form, server.current);
+
+  const save = async () => {
+    if (!form) return;
+    setSaving(true);
+    const r = await api<ClaudeSettings>('/api/proxy/engines/equity/auto/config', {
+      claudeMode: form.claudeMode,
+      claudeEnforcePaper: form.claudeEnforcePaper,
+      claudeOnError: form.claudeOnError,
+    });
+    setSaving(false);
+    if (!r.ok) return onToast(`Claude settings NOT saved: ${r.error}`, 'error');
+    server.current = { claudeMode: r.data.claudeMode, claudeEnforcePaper: r.data.claudeEnforcePaper, claudeOnError: r.data.claudeOnError };
+    setForm(server.current);
+    onSaved();
+    onToast(`✓ Claude verification: ${MODE_LABEL[r.data.claudeMode]} — applied from the next entry`);
+  };
+
+  const shown = filter === 'ALL' ? entries : entries.filter((e) => e.mode === filter);
+  const count = (v: ClaudeLogEntry['verdict']) => shown.filter((e) => e.verdict === v).length;
+  const active = server.current?.claudeMode ?? 'OFF';
+
+  return (
+    <Panel
+      title="Claude Haiku 5.5 Verification"
+      subtitle="Checks every equity entry's entry price, stop loss and target against the last hour of 5-min bars and the market before the order. REJECT blocks, CAUTION halves size; the consensus models keep running alongside. F&O is never checked."
+      right={
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          {(['LIVE', 'PAPER', 'ALL'] as const).map((m) => (
+            <button key={m} type="button" onClick={() => setFilter(m)} style={tabStyle(filter === m)}>
+              {m === 'ALL' ? `All (${entries.length})` : `${m} (${entries.filter((e) => e.mode === m).length})`}
+            </button>
+          ))}
+        </div>
+      }
+    >
+      {form && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+          <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Verify entries:</span>
+          {(['OFF', 'PAPER', 'LIVE', 'BOTH'] as const).map((m) => (
+            <Chip key={m} on={form.claudeMode === m} onClick={() => setForm({ ...form, claudeMode: m })}
+              title={m === 'OFF' ? 'Claude is never called' : `Claude verifies every ${m === 'BOTH' ? 'PAPER and LIVE' : m} equity entry before the order`}>
+              {MODE_LABEL[m]}
+            </Chip>
+          ))}
+          <Chip on={form.claudeEnforcePaper} onClick={() => setForm({ ...form, claudeEnforcePaper: !form.claudeEnforcePaper })}
+            title="On: Claude's REJECT/CAUTION blocks or halves PAPER trades too. Off: PAPER trades anyway, tagged CLAUDE_REJECT, so the filter study measures whether Claude's rejects really lose. LIVE always obeys Claude">
+            Enforce in PAPER {form.claudeEnforcePaper ? 'on' : 'off'}
+          </Chip>
+          <Chip on={form.claudeOnError === 'BLOCK'} onClick={() => setForm({ ...form, claudeOnError: form.claudeOnError === 'BLOCK' ? 'ALLOW' : 'BLOCK' })}
+            title="When Claude cannot answer (timeout, outage, daily call cap). Block: no verification, no trade. Allow: trade on the other models">
+            If Claude unavailable: {form.claudeOnError === 'BLOCK' ? 'block' : 'allow'}
+          </Chip>
+          <button type="button" disabled={!dirty || saving} onClick={() => void save()}
+            style={{ ...buttonStyle, padding: '6px 14px', opacity: !dirty || saving ? 0.5 : 1, cursor: !dirty || saving ? 'default' : 'pointer' }}>
+            {saving ? 'Saving…' : dirty ? 'Save Claude settings' : 'Saved'}
+          </button>
+        </div>
+      )}
+
+      {stats && !stats.configured ? (
+        <Note kind="danger">ANTHROPIC_API_KEY is not set on the engine, so Claude cannot verify entries.</Note>
+      ) : (
+        <Note kind={stats?.errors ? 'warn' : 'muted'}>
+          {active === 'OFF' ? 'Off — no entries are sent to Claude.' : `Verifying ${MODE_LABEL[active]} equity entries.`}
+          {stats && ` Today: ${stats.calls}/${stats.maxCallsPerDay} calls${stats.reused ? ` (+${stats.reused} reused)` : ''} · $${stats.costUsd.toFixed(4)}${stats.avgLatencyMs !== null ? ` · avg ${(stats.avgLatencyMs / 1000).toFixed(1)}s` : ''}${stats.errors ? ` · ${stats.errors} without an answer (last: ${stats.lastError})` : ''}`}
+        </Note>
+      )}
+
+      {shown.length > 0 && (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <Pill color="var(--ok)">{count('CONFIRM')} confirm</Pill>
+          <Pill color="var(--warn)">{count('CAUTION')} caution</Pill>
+          <Pill color="var(--danger)">{count('REJECT')} reject</Pill>
+          {count(null) > 0 && <Pill color="var(--muted)">{count(null)} no answer</Pill>}
+        </div>
+      )}
+
+      {shown.length === 0 ? (
+        <Note>No {filter === 'ALL' ? '' : `${filter} `}entries verified by Claude since the engine started.</Note>
+      ) : (
+        <div style={{ overflowX: 'auto', maxHeight: 420 }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 980 }}>
+            <thead>
+              <tr style={{ borderBottom: '1px solid var(--line)' }}>
+                <th style={th}>Time</th>
+                <th style={th}>Symbol</th>
+                <th style={th}>Ledger</th>
+                <th style={th}>Claude</th>
+                <th style={th}>Entry</th>
+                <th style={th}>Stop loss</th>
+                <th style={th}>Target</th>
+                <th style={th}>Reasons</th>
+                <th style={th}>Result</th>
+                <th style={th}>Time taken</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((e, i) => (
+                <tr key={`${e.at}-${e.symbol}-${i}`} style={{ borderBottom: '1px solid var(--line-subtle)' }}>
+                  <td style={{ ...td, ...mono, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
+                    {new Date(e.at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })}
+                  </td>
+                  <td style={{ ...td, whiteSpace: 'nowrap' }}>
+                    <strong>{e.symbol}</strong>{' '}
+                    <span style={{ color: sideColor(e.side), fontWeight: 700, fontSize: 11 }}>{e.side}</span>
+                    <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>{e.strategyId}</div>
+                  </td>
+                  <td style={{ ...td, whiteSpace: 'nowrap' }}>
+                    <Pill color={e.mode === 'LIVE' ? 'var(--danger)' : 'var(--accent)'}>{e.mode}</Pill>
+                  </td>
+                  <td style={{ ...td, whiteSpace: 'nowrap' }}>
+                    {e.verdict
+                      ? <Pill color={VERDICT_COLOR[e.verdict]}>{e.verdict}</Pill>
+                      : <Pill color="var(--muted)">NO ANSWER</Pill>}
+                    <div style={{ fontSize: 10.5, color: 'var(--muted)', marginTop: 2 }}>
+                      {e.verdict ? `${e.confidence}% · ` : ''}{e.enforced ? 'enforced' : 'recorded'}{e.reused ? ' · reused' : ''}
+                    </div>
+                  </td>
+                  <td style={td}><Level price={e.entry} grade={e.entryGrade} /></td>
+                  <td style={td}><Level price={e.stop} grade={e.stopGrade} /></td>
+                  <td style={td}>
+                    <Level price={e.target} grade={e.targetGrade} />
+                    <div style={{ ...mono, fontSize: 10.5, color: 'var(--muted)' }}>R:R {e.rewardRisk.toFixed(2)}</div>
+                  </td>
+                  <td style={{ ...td, fontSize: 11.5, color: 'var(--fg-secondary)', maxWidth: 300 }}>
+                    {e.codes.length > 0 && (
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 3 }}>
+                        {e.codes.map((c) => (
+                          <span key={c} style={{ ...mono, fontSize: 10, padding: '1px 5px', borderRadius: 4, border: '1px solid var(--line)', color: 'var(--muted)' }}>{c}</span>
+                        ))}
+                      </div>
+                    )}
+                    {e.why}
+                  </td>
+                  <td style={td}><Result e={e} /></td>
+                  <td style={{ ...td, ...mono, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
+                    {e.reused ? '—' : `${(e.latencyMs / 1000).toFixed(1)}s`}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Panel>
+  );
+}

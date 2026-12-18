@@ -1,0 +1,442 @@
+import Anthropic from '@anthropic-ai/sdk';
+import { z } from 'zod';
+import { istDateKey, SystemClock, type Clock, type Side } from '@tradeforger/core';
+
+/**
+ * Claude Haiku 5.5 entry verification for the equity engine.
+ *
+ * The consensus (3 local models + Gemini/Groq) votes on a trade; Claude
+ * verifies it: is the entry still a good fill, is the stop outside the noise
+ * and on the right side of structure, can the target be reached today. It sees
+ * what the other models never get — the last hour of 5-min bars, VWAP
+ * distance, where price sits in the day's range, NIFTY/sector context and the
+ * strategy's own record.
+ *
+ * Same asymmetry as `applyVerdict`: REJECT blocks, CAUTION halves size,
+ * CONFIRM changes nothing. Claude can never raise size or move a level.
+ *
+ * Only Haiku 5.5, only the synchronous Messages API: the Batch API answers in
+ * minutes to 24 h, far too late for an intraday entry.
+ */
+export const CLAUDE_MODEL = 'claude-haiku-5-5';
+
+/** Which order paths Claude verifies. Equity only; F&O never calls it. */
+export type ClaudeMode = 'OFF' | 'PAPER' | 'LIVE' | 'BOTH';
+export const CLAUDE_MODES: readonly ClaudeMode[] = ['OFF', 'PAPER', 'LIVE', 'BOTH'];
+
+export function claudeAppliesTo(mode: ClaudeMode, orderMode: 'PAPER' | 'LIVE'): boolean {
+  return mode === 'BOTH' || mode === orderMode;
+}
+
+export interface ClaudeBar {
+  readonly open: number;
+  readonly high: number;
+  readonly low: number;
+  readonly close: number;
+  readonly volume: number;
+}
+
+/** Everything Claude sees about one entry. Prices in rupees; unknown context is left out. */
+export interface ClaudeEntryInput {
+  readonly symbol: string;
+  readonly side: Side;
+  readonly strategyId: string;
+  /** IST minutes since midnight. */
+  readonly minutesIst: number;
+  readonly entry: number;
+  readonly stop: number;
+  readonly target: number;
+  readonly rewardRisk: number;
+  readonly quality: number;
+  readonly agreeing: number;
+  readonly conflicting: number;
+  readonly atr5m?: number | null;
+  readonly dailyAtr?: number | null;
+  readonly vwapStretchAtr?: number | null;
+  readonly dayRangePos?: number | null;
+  /** Today's open, high, low. */
+  readonly day?: { readonly open: number; readonly high: number; readonly low: number } | null;
+  readonly htfSide?: Side | null;
+  readonly marketSide?: Side | null;
+  readonly dailyTrend?: Side | null;
+  readonly relStrengthPct?: number | null;
+  readonly sectorGreenPct?: number | null;
+  readonly morningRangeAtr?: number | null;
+  readonly chop?: string | null;
+  /** LIVE filters this setup fails (aggressive PAPER only). */
+  readonly tags?: readonly string[];
+  /** The other models' consensus, e.g. "CONFIRM A 4/5". */
+  readonly consensus?: string | null;
+  /** The strategy's closed-trade record. */
+  readonly record?: { readonly trades: number; readonly expectancyR: number; readonly profitFactor: number | null } | null;
+  /** Recent 5-min bars, oldest first; the last may still be forming. */
+  readonly bars: readonly ClaudeBar[];
+}
+
+/** Bars sent per entry: one hour of 5-min candles is enough to judge structure and costs ~150 tokens. */
+export const CLAUDE_BARS = 12;
+
+const r2 = (n: number): number => Math.round(n * 100) / 100;
+
+const hhmm = (min: number): string =>
+  `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+
+/**
+ * Short keys, rounded numbers, nulls dropped: the legend lives in the cached
+ * system prompt, so each call pays only for the numbers (~350-450 tokens).
+ */
+export function claudeEntryPayload(x: ClaudeEntryInput): string {
+  const out: Record<string, unknown> = {
+    s: x.symbol,
+    d: x.side,
+    st: x.strategyId,
+    t: hhmm(x.minutesIst),
+    e: r2(x.entry),
+    sl: r2(x.stop),
+    tg: r2(x.target),
+    rr: r2(x.rewardRisk),
+    rk: x.entry > 0 ? r2((Math.abs(x.entry - x.stop) / x.entry) * 100) : null,
+    q: x.quality,
+    ag: x.agreeing,
+    cf: x.conflicting,
+    a5: x.atr5m != null ? r2(x.atr5m) : null,
+    da: x.dailyAtr != null ? r2(x.dailyAtr) : null,
+    vw: x.vwapStretchAtr != null ? r2(x.vwapStretchAtr) : null,
+    dr: x.dayRangePos != null ? r2(x.dayRangePos) : null,
+    dy: x.day ? [r2(x.day.open), r2(x.day.high), r2(x.day.low)] : null,
+    htf: x.htfSide ?? null,
+    mkt: x.marketSide ?? null,
+    dt: x.dailyTrend ?? null,
+    rs: x.relStrengthPct != null ? r2(x.relStrengthPct) : null,
+    sec: x.sectorGreenPct != null ? Math.round(x.sectorGreenPct) : null,
+    mr: x.morningRangeAtr != null ? r2(x.morningRangeAtr) : null,
+    chop: x.chop ?? null,
+    tags: x.tags && x.tags.length > 0 ? x.tags : null,
+    ens: x.consensus ?? null,
+    rec: x.record ? [x.record.trades, r2(x.record.expectancyR), x.record.profitFactor != null ? r2(x.record.profitFactor) : null] : null,
+    b: x.bars.slice(-CLAUDE_BARS).map((b) => [r2(b.open), r2(b.high), r2(b.low), r2(b.close), Math.round(b.volume / 100) / 10]),
+  };
+  for (const k of Object.keys(out)) if (out[k] === null) delete out[k];
+  return JSON.stringify(out);
+}
+
+export const CLAUDE_CODES = [
+  'LATE_CHASE', 'EXHAUSTED_MOVE', 'STOP_IN_NOISE', 'STOP_TOO_WIDE', 'STOP_WRONG_SIDE',
+  'TARGET_PAST_RESISTANCE', 'TARGET_TOO_CLOSE', 'TARGET_UNREALISTIC', 'POOR_RR',
+  'AGAINST_MARKET', 'AGAINST_DAILY_TREND', 'AGAINST_HTF', 'AGAINST_SECTOR',
+  'CHOPPY', 'THIN_VOLUME', 'WEAK_TIME', 'WEAK_STRATEGY', 'JUMPY_STOCK', 'CLEAN_SETUP',
+] as const;
+
+/**
+ * The reply contract, enforced by structured outputs so a reply can never be
+ * malformed. Enums keep it to ~40 output tokens and make it countable in the
+ * filter study.
+ */
+const OUTPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    v: { type: 'string', enum: ['CONFIRM', 'CAUTION', 'REJECT'] },
+    e: { type: 'string', enum: ['OK', 'LATE', 'BAD'] },
+    sl: { type: 'string', enum: ['OK', 'TIGHT', 'WIDE', 'BAD'] },
+    tg: { type: 'string', enum: ['OK', 'NEAR', 'FAR', 'BAD'] },
+    c: { type: 'array', items: { type: 'string', enum: [...CLAUDE_CODES] } },
+    conf: { type: 'integer' },
+    why: { type: 'string' },
+  },
+  required: ['v', 'e', 'sl', 'tg', 'c', 'conf', 'why'],
+  additionalProperties: false,
+} as const;
+
+const replySchema = z.object({
+  v: z.enum(['CONFIRM', 'CAUTION', 'REJECT']),
+  e: z.enum(['OK', 'LATE', 'BAD']),
+  sl: z.enum(['OK', 'TIGHT', 'WIDE', 'BAD']),
+  tg: z.enum(['OK', 'NEAR', 'FAR', 'BAD']),
+  c: z.array(z.enum(CLAUDE_CODES)).max(6),
+  conf: z.number().int(),
+  why: z.string().max(400),
+});
+type ClaudeReply = z.infer<typeof replySchema>;
+
+/**
+ * Stable, cached prefix (Haiku 5.5 caches from 512 tokens; this is ~800), so
+ * after the first call each entry pays 10% for it. Never put per-call data
+ * here — one changed byte re-writes the cache.
+ */
+export const CLAUDE_SYSTEM_PROMPT = `You verify intraday equity entries for an automated NSE trading engine before an order is placed. A deterministic engine already generated the setup and enforced its hard rules; other models already voted. Your job is to check the three price levels against the recent bars and the market context, catch what fixed rules miss, and answer in the required JSON only.
+
+Input keys (prices in rupees; missing keys mean unknown, ignore them):
+s symbol; d side (BUY = long, SELL = short); st strategy id; t time IST; e entry (live executable price); sl stop loss; tg target; rr reward:risk; rk stop distance as % of entry; q setup quality 0-100; ag/cf strategies agreeing/conflicting; a5 5-min ATR; da daily ATR (average day range); vw (price - session VWAP) / 5-min ATR, signed; dr position in today's range (0 = day low, 1 = day high); dy today's [open, high, low]; htf 15-min trend side; mkt NIFTY direction now; dt stock's daily trend; rs stock day % minus NIFTY day %; sec % of same-sector peers green today; mr first-hour range / daily ATR; chop two-sided chop reason; tags LIVE filters this setup fails (PAPER trades only); ens other models' consensus "VERDICT grade agree/total"; rec strategy record [closed trades, average R, profit factor]; b last 5-min bars [open, high, low, close, volume in thousands], oldest first, the last bar may still be forming.
+
+Checks:
+1. Entry (e): OK when the fill is at or shortly after the trigger with room left. LATE when the move is spent: the last 2-3 bars already spiked about 1x a5 or more each into the entry, or the entry sits at the extreme of a stretched run with wicks against it. BAD when the entry is on the wrong side of the stop, or the target is already hit.
+2. Stop (sl): for BUY it must be below entry and below the nearest swing low in the bars; for SELL above entry and above the nearest swing high. TIGHT when it sits inside normal noise: under about 1x a5 from entry, rk under 0.85, or under 0.15x da. WIDE when it is more than about 3x a5 away so the target becomes unrealistic. BAD when on the wrong side of entry.
+3. Target (tg): OK when reachable within today's remaining typical range. FAR when it needs more than the daily ATR from today's extreme, or sits clearly beyond today's high (BUY) / low (SELL) or another obvious level in the bars. NEAR when rr is under 1.3. BAD when on the wrong side of entry.
+
+Evidence from this engine's own trades, net of charges: stops under 0.85% of price lost -0.32R a trade; stops under 0.15x daily ATR lost -0.59R; fills at reward:risk under 1.7 lost -0.18R while 1.7-1.9 earned +0.44R; trend trades against the NIFTY direction lost -0.37R; tags ENTRY_LOCATION (-1.02R) and LATE_ENTRY (-0.55R) predicted losers; 10:00-11:00 IST was the weakest hour. Distance from VWAP alone did NOT predict losers: never reject for that alone.
+
+Verdict (v):
+REJECT when any level is BAD, when two or more serious problems combine (for example a stop in noise and a trade against the market), or when the bars show a concrete reason the trade is likely to fail.
+CAUTION for one moderate concern; the engine halves the size.
+CONFIRM when the levels are sound and the context is supportive or neutral.
+Be decisive: CAUTION is not a default. Do not invent data. conf is your confidence 0-100.
+c lists at most 3 codes, most important first; CLEAN_SETUP only with CONFIRM; STOP_WRONG_SIDE and BAD only when a level is on the wrong side of the entry price, not merely badly placed. why is at most 15 words.`;
+
+export interface ClaudeVerifierConfig {
+  readonly apiKey: string;
+  /** Hard deadline per call. The engine re-checks the live price after the answer. */
+  readonly timeoutMs: number;
+  /** Lower effort = less thinking = faster, cheaper. */
+  readonly effort: 'low' | 'medium' | 'high';
+  /**
+   * `adaptive` lets Haiku reason first: measured 2026-12-18 at effort low,
+   * ~650 output tokens and 2.6-5.3 s a call. `off` answers in ~2.9 s but
+   * called a stop above a long entry merely TIGHT, so it is not the default.
+   */
+  readonly thinking: 'off' | 'adaptive';
+  /** Spend cap: calls per IST day; past it the call fails and `claudeOnError` decides. */
+  readonly maxCallsPerDay: number;
+}
+
+/** What the Claude SDK client needs to provide; injectable for tests. */
+export interface ClaudeMessagesClient {
+  readonly messages: {
+    create(
+      body: Anthropic.MessageCreateParamsNonStreaming,
+      options?: { timeout?: number; maxRetries?: number },
+    ): PromiseLike<Anthropic.Message>;
+  };
+}
+
+export interface ClaudeDecision {
+  /** False when Claude gave no usable answer; `error` says why and the engine's `claudeOnError` decides. */
+  readonly ok: boolean;
+  readonly verdict: 'CONFIRM' | 'CAUTION' | 'REJECT';
+  readonly sizeMultiplier: number;
+  readonly blocked: boolean;
+  readonly entry: ClaudeReply['e'] | null;
+  readonly stop: ClaudeReply['sl'] | null;
+  readonly target: ClaudeReply['tg'] | null;
+  readonly codes: readonly string[];
+  readonly confidence: number;
+  readonly why: string;
+  readonly latencyMs: number;
+  /** Answer reused from a call for the same setup within `CLAUDE_REUSE_MS`. */
+  readonly reused: boolean;
+  readonly error?: string;
+}
+
+export interface ClaudeStats {
+  readonly configured: boolean;
+  readonly model: string;
+  readonly day: string;
+  readonly calls: number;
+  readonly reused: number;
+  readonly errors: number;
+  readonly maxCallsPerDay: number;
+  readonly verdicts: Readonly<Record<'CONFIRM' | 'CAUTION' | 'REJECT', number>>;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly costUsd: number;
+  readonly avgLatencyMs: number | null;
+  readonly lastError: string | null;
+}
+
+/** Haiku 5.5 list prices per token, prompts up to 100K tokens (every call here is ~1.5K). */
+const PRICE = { input: 0.10e-6, output: 0.50e-6, cacheRead: 0.01e-6, cacheWrite: 0.125e-6 };
+
+/**
+ * A blocked setup is re-offered every 2 s cycle until it changes; reusing the
+ * answer for 5 minutes stops that from re-buying the same verdict.
+ */
+export const CLAUDE_REUSE_MS = 5 * 60_000;
+
+/** One answer per setup: same symbol, side, strategy, stop and target, entry within ~0.25%. */
+export function claudeSetupKey(x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId' | 'entry' | 'stop' | 'target'>): string {
+  const bucket = x.entry > 0 ? Math.round(Math.log(x.entry) / Math.log(1.0025)) : 0;
+  return `${x.symbol}|${x.side}|${x.strategyId}|${r2(x.stop)}|${r2(x.target)}|${bucket}`;
+}
+
+/** A level Claude calls BAD is a REJECT whatever verdict it gave. */
+export function decisionOf(reply: ClaudeReply, latencyMs: number): ClaudeDecision {
+  const badLevel = reply.e === 'BAD' || reply.sl === 'BAD' || reply.tg === 'BAD';
+  const verdict = badLevel ? 'REJECT' : reply.v;
+  return {
+    ok: true,
+    verdict,
+    sizeMultiplier: verdict === 'REJECT' ? 0 : verdict === 'CAUTION' ? 0.5 : 1,
+    blocked: verdict === 'REJECT',
+    entry: reply.e,
+    stop: reply.sl,
+    target: reply.tg,
+    codes: reply.c.slice(0, 3),
+    confidence: Math.max(0, Math.min(100, reply.conf)),
+    why: reply.why.slice(0, 160),
+    latencyMs,
+    reused: false,
+  };
+}
+
+function failed(error: string, latencyMs: number): ClaudeDecision {
+  return {
+    ok: false, verdict: 'CONFIRM', sizeMultiplier: 1, blocked: false,
+    entry: null, stop: null, target: null, codes: [], confidence: 0,
+    why: `Claude unavailable: ${error}`, latencyMs, reused: false, error,
+  };
+}
+
+export class ClaudeVerifier {
+  private readonly cfg: ClaudeVerifierConfig | null;
+  private readonly client: ClaudeMessagesClient | null;
+  private readonly clock: Clock;
+  private readonly recent = new Map<string, { at: number; decision: ClaudeDecision }>();
+  private readonly inFlight = new Map<string, Promise<ClaudeDecision>>();
+  private day = '';
+  private calls = 0;
+  private reusedCount = 0;
+  private errors = 0;
+  private verdicts = { CONFIRM: 0, CAUTION: 0, REJECT: 0 };
+  private tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  private latencyTotal = 0;
+  private lastError: string | null = null;
+
+  /** `cfg: null` (no ANTHROPIC_API_KEY) makes every call fail fast with "not configured". */
+  constructor(cfg: ClaudeVerifierConfig | null, opts: { readonly client?: ClaudeMessagesClient; readonly clock?: Clock } = {}) {
+    this.cfg = cfg;
+    this.clock = opts.clock ?? SystemClock;
+    this.client = cfg ? (opts.client ?? new Anthropic({ apiKey: cfg.apiKey })) : null;
+  }
+
+  get configured(): boolean {
+    return this.cfg !== null;
+  }
+
+  async verify(input: ClaudeEntryInput): Promise<ClaudeDecision> {
+    this.rollDay();
+    if (!this.cfg || !this.client) return failed('ANTHROPIC_API_KEY not set', 0);
+
+    const key = claudeSetupKey(input);
+    const now = this.clock.ms();
+    const hit = this.recent.get(key);
+    if (hit && now - hit.at < CLAUDE_REUSE_MS) {
+      this.reusedCount++;
+      return { ...hit.decision, reused: true, latencyMs: 0 };
+    }
+    const pending = this.inFlight.get(key);
+    if (pending) return pending;
+
+    if (this.calls >= this.cfg.maxCallsPerDay) {
+      return this.fail(`daily cap of ${this.cfg.maxCallsPerDay} calls reached`, 0);
+    }
+    const call = this.ask(this.cfg, this.client, input).finally(() => this.inFlight.delete(key));
+    this.inFlight.set(key, call);
+    const decision = await call;
+    // Only real answers are reused; a timeout is retried on the next cycle.
+    if (decision.ok) this.recent.set(key, { at: this.clock.ms(), decision });
+    if (this.recent.size > 500) {
+      for (const [k, v] of this.recent) if (this.clock.ms() - v.at >= CLAUDE_REUSE_MS) this.recent.delete(k);
+    }
+    return decision;
+  }
+
+  private async ask(cfg: ClaudeVerifierConfig, client: ClaudeMessagesClient, input: ClaudeEntryInput): Promise<ClaudeDecision> {
+    this.calls++;
+    const started = this.clock.ms();
+    try {
+      const res = await client.messages.create(
+        {
+          model: CLAUDE_MODEL,
+          // A ~60-token JSON answer, plus room for thinking when it is on.
+          max_tokens: cfg.thinking === 'off' ? 400 : 2048,
+          ...(cfg.thinking === 'off' ? { thinking: { type: 'disabled' as const } } : {}),
+          system: [{ type: 'text', text: CLAUDE_SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
+          messages: [{ role: 'user', content: claudeEntryPayload(input) }],
+          output_config: { effort: cfg.effort, format: { type: 'json_schema', schema: OUTPUT_SCHEMA } },
+        },
+        // No SDK retries: a retried call would arrive after the setup is stale.
+        { timeout: cfg.timeoutMs, maxRetries: 0 },
+      );
+      const latency = Math.max(1, this.clock.ms() - started);
+      this.latencyTotal += latency;
+      this.addUsage(res.usage);
+
+      if (res.stop_reason === 'refusal') return this.fail('refused', latency);
+      if (res.stop_reason === 'max_tokens') return this.fail('answer cut off at max_tokens', latency);
+      const text = res.content.find((b): b is Anthropic.TextBlock => b.type === 'text')?.text;
+      if (!text) return this.fail('empty answer', latency);
+      let raw: unknown;
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        return this.fail('non-JSON answer', latency);
+      }
+      const parsed = replySchema.safeParse(raw);
+      if (!parsed.success) return this.fail('schema mismatch', latency);
+      const decision = decisionOf(parsed.data, latency);
+      this.verdicts[decision.verdict]++;
+      return decision;
+    } catch (e) {
+      const latency = Math.max(1, this.clock.ms() - started);
+      this.latencyTotal += latency;
+      if (e instanceof Anthropic.APIConnectionTimeoutError) return this.fail(`timeout after ${cfg.timeoutMs}ms`, latency);
+      if (e instanceof Anthropic.AuthenticationError) return this.fail('invalid ANTHROPIC_API_KEY', latency);
+      if (e instanceof Anthropic.RateLimitError) return this.fail('rate limited', latency);
+      if (e instanceof Anthropic.APIError) return this.fail(`http ${e.status ?? '?'}`, latency);
+      return this.fail(e instanceof Error ? e.message : String(e), latency);
+    }
+  }
+
+  private fail(error: string, latencyMs: number): ClaudeDecision {
+    this.errors++;
+    this.lastError = error;
+    console.warn(`[claude] ${CLAUDE_MODEL} no verdict: ${error} (${latencyMs}ms)`);
+    return failed(error, latencyMs);
+  }
+
+  private addUsage(u: Anthropic.Usage | undefined): void {
+    if (!u) return;
+    this.tokens.input += u.input_tokens ?? 0;
+    this.tokens.output += u.output_tokens ?? 0;
+    this.tokens.cacheRead += u.cache_read_input_tokens ?? 0;
+    this.tokens.cacheWrite += u.cache_creation_input_tokens ?? 0;
+  }
+
+  private rollDay(): void {
+    const day = istDateKey(this.clock.now());
+    if (day === this.day) return;
+    this.day = day;
+    this.calls = 0;
+    this.reusedCount = 0;
+    this.errors = 0;
+    this.verdicts = { CONFIRM: 0, CAUTION: 0, REJECT: 0 };
+    this.tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    this.latencyTotal = 0;
+    this.lastError = null;
+  }
+
+  /** Today's (IST) usage and spend, for the dashboard. */
+  stats(): ClaudeStats {
+    this.rollDay();
+    const t = this.tokens;
+    const cost = t.input * PRICE.input + t.output * PRICE.output + t.cacheRead * PRICE.cacheRead + t.cacheWrite * PRICE.cacheWrite;
+    return {
+      configured: this.configured,
+      model: CLAUDE_MODEL,
+      day: this.day,
+      calls: this.calls,
+      reused: this.reusedCount,
+      errors: this.errors,
+      maxCallsPerDay: this.cfg?.maxCallsPerDay ?? 0,
+      verdicts: { ...this.verdicts },
+      inputTokens: t.input,
+      outputTokens: t.output,
+      cacheReadTokens: t.cacheRead,
+      cacheWriteTokens: t.cacheWrite,
+      costUsd: Math.round(cost * 10_000) / 10_000,
+      avgLatencyMs: this.calls > 0 ? Math.round(this.latencyTotal / this.calls) : null,
+      lastError: this.lastError,
+    };
+  }
+}

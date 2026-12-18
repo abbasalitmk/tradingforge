@@ -19,7 +19,7 @@ import { PositionMachine, reconcile } from '@tradeforger/execution';
 import {
   StrategyManager, type AutoTradingStrategyMode, IntradayProfile, SwingProfile, StockScanner, DEFAULT_UNIVERSE,
 } from '@tradeforger/strategy';
-import { AiReviewer, type AiDecision } from '@tradeforger/ai';
+import { AiReviewer, ClaudeVerifier, claudeAppliesTo, CLAUDE_MODEL, type AiDecision, type ClaudeEntryInput } from '@tradeforger/ai';
 import {
   DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseMaster, parseEquities, FnoDesk, reanchorOptionPlan,
   pickFnoAutoUnderlyings, daysToExpiry, optionTimeStopMinutes,
@@ -43,7 +43,7 @@ import { MarketScanner } from './scan.ts';
 import { ResearchLab } from './research.ts';
 import {
   EngineUnit, EngineLimitsSchema, FnoEngineConfigSchema,
-  type AutoLogEntry, type PersistedEngineUnitSettings, type SharedRiskInputs, type SignalWithAi,
+  type AutoLogEntry, type ClaudeLogEntry, type PersistedEngineUnitSettings, type SharedRiskInputs, type SignalWithAi,
 } from './engine-unit.ts';
 import { TransportGuard } from './transport-guard.ts';
 
@@ -159,11 +159,20 @@ const aiReviewer = new AiReviewer({
     : null,
 });
 
+/** Claude Haiku 5.5 equity entry verification; idle until the equity engine's `claudeMode` enables it. */
+const claudeVerifier = new ClaudeVerifier(
+  cfg.ANTHROPIC_API_KEY
+    ? { apiKey: cfg.ANTHROPIC_API_KEY, effort: cfg.CLAUDE_EFFORT, thinking: cfg.CLAUDE_THINKING, timeoutMs: cfg.CLAUDE_TIMEOUT_MS, maxCallsPerDay: cfg.CLAUDE_MAX_CALLS_PER_DAY }
+    : null,
+  { clock },
+);
+
 const activeAiEngines = [
   '3 Quantitative Models (Geometry, Pattern, ML Expectancy)',
   cfg.GEMINI_API_KEY ? `Google Gemini (${cfg.GEMINI_MODEL})` : null,
   cfg.XAI_API_KEY ? `xAI Grok (${cfg.GROK_MODEL})` : null,
   cfg.GROQ_API_KEY ? `Groq Cloud (${cfg.GROQ_MODEL})` : null,
+  cfg.ANTHROPIC_API_KEY ? `Claude (${CLAUDE_MODEL}, equity entry verification)` : null,
 ].filter(Boolean);
 console.log(`✓ AI Consensus Engine active: ${activeAiEngines.join(' + ')}`);
 
@@ -1988,14 +1997,61 @@ function decisionContext(engine: EngineUnit, broker: BrokerId = engine.trader.ac
 const strategyVersionFor = (strategyId: string): string | undefined =>
   registry.approved(strategyId)?.id ?? registry.list(strategyId)[0]?.id;
 
+/** What Claude verifies an equity entry against: the setup at the live price, today's bars and context. */
+function claudeInputFor(engine: EngineUnit, s: LiveSetup, consensus: string | null): ClaudeEntryInput {
+  const ltp = lastLtp.get(s.instrumentKey);
+  const priced = ltp !== undefined && ltp > 0 ? repriceToMarket(s, ltp).setup : s;
+  const bars = liveBars([s.instrumentKey]).get(s.instrumentKey) ?? [];
+  const today = istDateKey(clock.now());
+  const todays = bars.filter((b) => istDateKey(new Date(b.ts)) === today);
+  const rank = rankingFor(engine, s.style).find((r) => r.strategyId === s.primaryStrategyId);
+  return {
+    symbol: s.symbol,
+    side: s.side,
+    strategyId: s.primaryStrategyId,
+    minutesIst: istMinutes(clock.now()),
+    entry: priced.entry,
+    stop: priced.stopLoss,
+    target: priced.target,
+    rewardRisk: priced.rewardRisk,
+    quality: s.quality,
+    agreeing: s.agreeing.length,
+    conflicting: s.conflicting.length,
+    atr5m: s.atr ?? null,
+    dailyAtr: s.dailyAtr ?? null,
+    vwapStretchAtr: s.vwapStretchAtr ?? null,
+    dayRangePos: s.dayRangePos ?? null,
+    day: todays.length > 0
+      ? { open: todays[0]!.open, high: Math.max(...todays.map((b) => b.high)), low: Math.min(...todays.map((b) => b.low)) }
+      : null,
+    htfSide: s.bias?.side ?? null,
+    marketSide: s.marketSide ?? null,
+    dailyTrend: s.dailyTrend ?? null,
+    relStrengthPct: s.relStrengthPct ?? null,
+    sectorGreenPct: s.sectorGreenPct ?? null,
+    morningRangeAtr: s.morningRangeAtr ?? null,
+    chop: s.twoSidedChopReason ?? null,
+    tags: s.paperSkipped ?? [],
+    consensus,
+    record: rank && rank.trades > 0 ? { trades: rank.trades, expectancyR: rank.expectancyR, profitFactor: Number.isFinite(rank.profitFactor) ? rank.profitFactor : null } : null,
+    bars,
+  };
+}
+
 async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: BrokerId): Promise<void> {
   const lead = s.votes.find((v) => v.strategyId === s.primaryStrategyId)?.signal;
   if (!lead) return;
   const isLiveOrder = broker === 'UPSTOX';
   const orderMode: Mode = isLiveOrder ? 'LIVE' : 'PAPER';
   const route = engine.id === 'fno' ? 'FNO' : (s.route ?? '-');
+  /** This entry's Claude verification row; `log` records how the entry ended. */
+  let claudeEntry: ClaudeLogEntry | null = null;
 
   const log = (outcome: AutoLogEntry['outcome'], detail: string): void => {
+    if (claudeEntry) {
+      claudeEntry.outcome = outcome;
+      claudeEntry.detail = detail;
+    }
     engine.logAuto({
       at: clock.ms(), symbol: a.symbol, style: s.style, side: s.side, route,
       quality: s.quality, strategyId: s.primaryStrategyId, broker, outcome, detail,
@@ -2030,12 +2086,14 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   let effectiveMultiplier = 1;
   let aiMeta: ManagedPosition['aiMeta'];
   let aiSkippedReject = false;
+  let consensusLabel: string | null = null;
 
   if (engine.auto.aiReview) {
     // LIVE uses full LLM + quantitative consensus; PAPER defaults to free local models unless aiLlmInPaper is on.
     const useRemote = isLiveOrder ? true : engine.auto.aiLlmInPaper;
     const consensus = await aiReviewer.review(lead, { remote: useRemote });
     ai = consensus;
+    consensusLabel = `${consensus.verdict} ${consensus.consensusGrade} ${consensus.agreeCount}/${consensus.totalModels}`;
     const enforced = isLiveOrder ? true : engine.auto.aiEnforcePaper;
     engine.logAiReview({
       at: clock.ms(),
@@ -2084,27 +2142,86 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
 
   // Post-AI live-LTP re-check: LLM review can take several seconds, during which
   // LTP may have bolted past chase limits, fallen back inside ORB / across VWAP, crossed the stop, or compressed R:R below minRewardRisk.
+  // Runs again after Claude, which adds its own seconds.
   let postAiLowRr = false;
-  const liveRupees = lastLtp.get(lead.instrumentKey);
-  if (liveRupees !== undefined && liveRupees > 0) {
+  const postAiBlocker = (stage: string): string | null => {
+    const liveRupees = lastLtp.get(lead.instrumentKey);
+    if (liveRupees === undefined || liveRupees <= 0) return null;
     const postAiReprice = repriceToMarket(s, liveRupees);
-    if (postAiReprice.invalid) {
-      return log('REJECTED', `post-AI ${postAiReprice.invalid}`);
-    }
+    if (postAiReprice.invalid) return `${stage} ${postAiReprice.invalid}`;
     const postAiChase = chaseBlocker({ ...s, entry: liveRupees }, engine.auto);
-    if (postAiChase) return log('REJECTED', `post-AI ${postAiChase}`);
+    if (postAiChase) return `${stage} ${postAiChase}`;
     if (s.route !== 'FNO') {
       const postRr = postAiReprice.setup.rewardRisk;
       if (postRr < Math.min(1.25, engine.auto.minRewardRisk)) {
-        return log('REJECTED', `post-AI R:R ${postRr.toFixed(2)} < ${engine.auto.minRewardRisk}`);
+        return `${stage} R:R ${postRr.toFixed(2)} < ${engine.auto.minRewardRisk}`;
       }
       if (postRr < engine.auto.minRewardRisk) {
         const enforceLowRr = isLiveOrder || !engine.auto.paperAggressive || (engine.auto.paperRespectFilters as readonly string[]).includes('LOW_RR');
-        if (enforceLowRr) {
-          return log('REJECTED', `post-AI R:R ${postRr.toFixed(2)} < ${engine.auto.minRewardRisk}`);
-        }
+        if (enforceLowRr) return `${stage} R:R ${postRr.toFixed(2)} < ${engine.auto.minRewardRisk}`;
         postAiLowRr = true;
       }
+    }
+    return null;
+  };
+  const postAi = postAiBlocker('post-AI');
+  if (postAi) return log('REJECTED', postAi);
+
+  // Claude Haiku verification (equity only): with the consensus voted and the live
+  // price re-checked, Claude checks entry, stop and target against today's bars.
+  // REJECT blocks and CAUTION halves size when enforced; un-enforced PAPER tags CLAUDE_REJECT.
+  let claudeSkippedReject = false;
+  let claudeTag = '';
+  if (engine.id === 'equity' && claudeAppliesTo(engine.auto.claudeMode, orderMode)) {
+    const checked = claudeInputFor(engine, s, consensusLabel);
+    const cd = await claudeVerifier.verify(checked);
+    const enforced = isLiveOrder || engine.auto.claudeEnforcePaper;
+    claudeEntry = {
+      at: clock.ms(),
+      mode: orderMode,
+      symbol: a.symbol,
+      strategyId: s.primaryStrategyId,
+      side: s.side,
+      entry: checked.entry,
+      stop: checked.stop,
+      target: checked.target,
+      rewardRisk: checked.rewardRisk,
+      verdict: cd.ok ? cd.verdict : null,
+      entryGrade: cd.entry,
+      stopGrade: cd.stop,
+      targetGrade: cd.target,
+      codes: cd.codes,
+      why: cd.why,
+      confidence: cd.confidence,
+      enforced,
+      reused: cd.reused,
+      latencyMs: cd.latencyMs,
+      outcome: null,
+      detail: null,
+      tagged: false,
+    };
+    engine.logClaude(claudeEntry);
+    if (!cd.ok) {
+      if (enforced && engine.auto.claudeOnError === 'BLOCK') return log('AI_BLOCKED', `${cd.why} — no Claude verification, no trade`);
+      claudeTag = ' · Claude n/a';
+    } else {
+      const levels = `entry ${cd.entry} · SL ${cd.stop} · target ${cd.target}`;
+      const claude = { verdict: cd.verdict, entry: cd.entry, stop: cd.stop, target: cd.target, codes: cd.codes, confidence: cd.confidence, enforced };
+      aiMeta = aiMeta
+        ? { ...aiMeta, models: { ...(aiMeta.models ?? {}), [CLAUDE_MODEL]: cd.verdict }, claude }
+        : { verdict: cd.verdict, grade: null, confidence: cd.confidence, enforced, models: { [CLAUDE_MODEL]: cd.verdict }, claude };
+      if (enforced) {
+        if (cd.blocked) return log('AI_BLOCKED', `Claude REJECT (${levels}${cd.codes.length ? ` · ${cd.codes.join(', ')}` : ''}): ${cd.why}`);
+        effectiveMultiplier = Math.min(effectiveMultiplier, cd.sizeMultiplier);
+      } else if (cd.blocked) {
+        claudeSkippedReject = true;
+        claudeEntry.tagged = true;
+      }
+      claudeTag = ` · Claude ${cd.verdict}`;
+    }
+    if (!cd.reused && cd.latencyMs > 0) {
+      const postClaude = postAiBlocker('post-Claude');
+      if (postClaude) return log('REJECTED', postClaude);
     }
   }
 
@@ -2126,6 +2243,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
 
   const extraSkips: string[] = [];
   if (aiSkippedReject) extraSkips.push('AI_REJECT');
+  if (claudeSkippedReject) extraSkips.push('CLAUDE_REJECT');
   if (postAiLowRr) extraSkips.push('LOW_RR');
   const combinedPaperSkipped = extraSkips.length > 0
     ? [...new Set([...(s.paperSkipped ?? []), ...extraSkips])]
@@ -2147,7 +2265,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     if (session) tally.bySession[session]++;
     const shadowTag = isLiveOrder ? '' : engine.isLive() ? ' [SHADOW PAPER]' : '';
     const exemptTag = s.marketExempt ? ' · strong entry against NIFTY' : '';
-    log('PLACED', `${ai.verdict} · size ×${effectiveMultiplier}${exemptTag}${evidenceTag}${shadowTag}${r.detail ? ` · ${r.detail}` : ''}`);
+    log('PLACED', `${ai.verdict}${claudeTag} · size ×${effectiveMultiplier}${exemptTag}${evidenceTag}${shadowTag}${r.detail ? ` · ${r.detail}` : ''}`);
   } else {
     log('REJECTED', r.reason);
   }
@@ -3243,6 +3361,7 @@ function engineAnalysisView(eng: EngineUnit): Record<string, unknown> {
     autoUniverse: autoUniverseView(),
     autoLog: eng.autoLog,
     aiReviewLog: eng.aiReviewLog,
+    ...(eng.id === 'equity' ? { claude: claudeVerifier.stats(), claudeLog: eng.claudeLog } : {}),
     priceSource: priceSource(),
     feedIssue,
     breakers: eng.verdict(inputs).trips.map((t) => ({ id: t.id, detail: t.detail })),
@@ -3447,6 +3566,7 @@ const server = createServer(async (req, res) => {
       ai: {
         localModels: 3,
         remoteModels: aiReviewer.remoteModels(),
+        claude: claudeVerifier.stats(),
       },
     });
   }

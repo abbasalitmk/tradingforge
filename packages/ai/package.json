@@ -5,5 +5,5 @@
   "type": "module",
   "main": "./src/index.ts",
   "exports": { ".": "./src/index.ts" },
-  "dependencies": { "@tradeforger/core": "*", "zod": "^3.25.76" }
+  "dependencies": { "@anthropic-ai/sdk": "^1.22.0", "@tradeforger/core": "*", "zod": "^3.25.76" }
 }

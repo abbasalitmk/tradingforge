@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Panel, Chip, Pill, Stat, Note, inputStyle, buttonStyle, api, rupees, num, sideColor, qualityColor, useNarrow, type Side } from './ui.tsx';
 import StrategyLab from './StrategyLab.tsx';
 import AiReviewPanel, { type AiReviewLogEntry } from './AiReviewPanel.tsx';
+import ClaudePanel, { type ClaudeMode, type ClaudeStatsView, type ClaudeLogEntry } from './ClaudePanel.tsx';
 
 interface AutoConfig {
   enabled: boolean;
@@ -93,8 +94,12 @@ interface AutoConfig {
   aiReview: boolean;
   aiEnforcePaper: boolean;
   aiLlmInPaper: boolean;
+  claudeMode: ClaudeMode;
+  claudeEnforcePaper: boolean;
+  claudeOnError: 'BLOCK' | 'ALLOW';
   paperRespectFilters: string[];
 }
+
 
 interface PaperRank {
   strategyId: string;
@@ -242,6 +247,8 @@ interface LiveAnalysisResponse {
   autoUniverse?: AutoUniverseView;
   autoLog: AutoLogEntry[];
   aiReviewLog?: AiReviewLogEntry[];
+  claude?: ClaudeStatsView;
+  claudeLog?: ClaudeLogEntry[];
   priceSource?: 'WEBSOCKET' | 'REST_POLL' | 'NONE';
   feedIssue?: string | null;
   breakers?: Array<{ id: string; detail: string }>;
@@ -907,6 +914,7 @@ export default function AutoPilot({
                 Remote LLMs in PAPER {draft.aiLlmInPaper ? 'on' : 'off'}
               </Chip>
             </div>
+
           </>
         )}
 
@@ -1202,6 +1210,17 @@ export default function AutoPilot({
           <AiReviewPanel engineLabel="F&O" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} />
         )}
       </div>
+
+      {!isFno && (
+        <ClaudePanel
+          settings={live.auto ? { claudeMode: live.auto.claudeMode ?? 'OFF', claudeEnforcePaper: live.auto.claudeEnforcePaper ?? true, claudeOnError: live.auto.claudeOnError ?? 'BLOCK' } : null}
+          stats={live.claude}
+          entries={live.claudeLog ?? []}
+          engineMode={live.mode}
+          onSaved={() => void loadLive()}
+          onToast={onToast}
+        />
+      )}
 
       {!isFno && (
         <AiReviewPanel engineLabel="Equity" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} />

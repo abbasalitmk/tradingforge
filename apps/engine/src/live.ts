@@ -386,6 +386,16 @@ export const AutoConfigSchema = z.object({
   /** Consult external LLMs (Gemini/Grok/Groq) on PAPER entries too (otherwise local models only in PAPER). */
   aiLlmInPaper: z.boolean().default(false),
   /**
+   * Claude Haiku 5.5 verifies every entry's entry price, stop and target (equity
+   * engine only; F&O ignores it). OFF, PAPER, LIVE or BOTH. REJECT blocks,
+   * CAUTION halves size; the consensus models keep running alongside.
+   */
+  claudeMode: z.enum(['OFF', 'PAPER', 'LIVE', 'BOTH']).default('OFF'),
+  /** PAPER obeys Claude's REJECT/CAUTION. Off: PAPER trades anyway, tagged CLAUDE_REJECT, so the filter study measures Claude. */
+  claudeEnforcePaper: z.boolean().default(true),
+  /** No answer from Claude (timeout, outage, daily cap): BLOCK = no verification, no trade; ALLOW = proceed on the other models. */
+  claudeOnError: z.enum(['BLOCK', 'ALLOW']).default('BLOCK'),
+  /**
    * Intraday cash exits. TRAIL_R (trade study, 20 Nov – 3 Dec 2026): once a
    * trade reaches +`trailStartR` the stop trails `trailGapR` behind its best
    * price, protecting the run toward the target; on 120 trades and real
@@ -568,6 +578,9 @@ export const DEFAULT_AUTO: AutoConfig = {
   aiReview: true,
   aiEnforcePaper: false,
   aiLlmInPaper: false,
+  claudeMode: 'OFF',
+  claudeEnforcePaper: true,
+  claudeOnError: 'BLOCK',
   exitMode: 'TRAIL_R',
   trailStartR: 1.0,
   trailGapR: 0.4,
@@ -914,7 +927,7 @@ export interface FilterStudyRow {
 
 /** The PAPER-skip tags whose filter LIVE enforces under `cfg`: a trade carrying one LIVE would have refused. */
 export function liveEnforcedSkips(
-  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'dailyTrendFilter' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter'>>,
+  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'dailyTrendFilter' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'claudeMode'>>,
 ): Set<PaperSkip> {
   const on = new Set<PaperSkip>();
   if (cfg.marketFilter) on.add('MARKET');
@@ -931,6 +944,7 @@ export function liveEnforcedSkips(
   if (cfg.onePerSymbolDay) on.add('REENTRY');
   if ((cfg.lastIntradayEntryMin ?? 0) > 0) on.add('LATE_ENTRY');
   if (cfg.aiReview ?? true) on.add('AI_REJECT');
+  if (cfg.claudeMode === 'LIVE' || cfg.claudeMode === 'BOTH') on.add('CLAUDE_REJECT');
   on.add('JUMPY_DAY');
   if (cfg.narrowMorningFilter) on.add('NARROW_MORNING');
   if (cfg.chopFilter) on.add('TWO_SIDED_CHOP');
@@ -977,7 +991,7 @@ export function filterStudy(
 ): FilterStudyRow[] {
   const avg = (rs: number[]): number | null =>
     rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
-  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING', 'TWO_SIDED_CHOP', 'SECTOR_AGAINST'];
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'CLAUDE_REJECT', 'JUMPY_DAY', 'NARROW_MORNING', 'TWO_SIDED_CHOP', 'SECTOR_AGAINST'];
   return filters.map((filter) => {
     const blocked: number[] = [];
     const passed: number[] = [];
@@ -1146,6 +1160,8 @@ export interface LiveSetup extends HybridSetup {
  * the real charges-vs-risk check (`maxCostPctOfRisk`) still blocks in PAPER.
  */
 export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'DAILY_TREND' | 'VWAP_STRETCH' | 'PRICE_RANGE' | 'ENTRY_LOCATION' | 'STOP_FLOOR' | 'LOW_RR' | 'MIDDAY_CHOP' | 'WEAK_SLOT' | 'REENTRY' | 'LATE_ENTRY' | 'AI_REJECT'
+  /** Claude Haiku rejected it while `claudeEnforcePaper` was off. */
+  | 'CLAUDE_REJECT'
   /** A stock already past ±5% or a 7.5% day range: LIVE refuses it, PAPER trades it to learn. */
   | 'JUMPY_DAY'
   /** Entry after a first hour narrower than `narrowMorningAtr` × daily ATR. */

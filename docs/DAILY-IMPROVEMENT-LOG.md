@@ -273,3 +273,9 @@ EQ PAPER closed by 14:00: 8 trades, 2 winners (`HUBTOWN +1.47R`, `INA +1.83R`), 
   - Wider windows `60m/0.25R` (`-3.74R`) and `90m/0.20R` (`-3.84R`) still killed the trend winners; matches Dec 15 387-trade replay (`-0.097R` with stall vs `-0.091R` without).
 - **Fix:** Default `stallExit: false` in `apps/engine/src/live.ts`, wire live `stallEnabled: () => this.auto.stallExit` into `Trader` (`apps/engine/src/trader.ts`, `apps/engine/src/engine-unit.ts`) so open/recovered positions respect config immediately, sync VPS `engine_state` (`POST /engines/{equity,fno}/auto/config` with `{"stallExit":false}`), and deploy.
 - **Hypothesis to Verify (Dec 18–22):** `SUPERTREND_MOMENTUM` and overall EQ PAPER/LIVE expectancy improve with zero `NO_FOLLOW_THROUGH` cuts at pullback troughs, without full stop-out rate spiking above baseline.
+
+#### 2026-12-18 (12:35 IST addendum) — Claude Haiku 5.5 equity entry verification added, OFF by default (owner request; Model: Claude)
+- **What:** new equity-only gate `claudeMode` (`OFF`/`PAPER`/`LIVE`/`BOTH`, default `OFF`) verifies each entry's entry price, stop and target with `claude-haiku-5-5` after the consensus; consensus models unchanged. Details in `SYSTEM_CONTEXT.md` §4.
+- **Live API check (3 fixtures, real key):** thinking `adaptive` at effort `low` REJECTed a stop above a long entry (`SL BAD`) and a stop-in-noise trade against NIFTY (`SL TIGHT`, `AGAINST_MARKET`); thinking `off` was faster (2.9 s vs 4.5 s) but called the inverted stop merely `TIGHT`, so `adaptive` is the default. ~650 output tokens, ~$0.0005 a call.
+- **Not yet evidence of edge:** no trade outcomes yet. To measure before trusting it in LIVE, run `claudeMode: PAPER` with `claudeEnforcePaper: false` for 3–5 sessions and read `filterStudy` → `CLAUDE_REJECT` (HELPS / HURTS), leave-one-day-out.
+

@@ -1,0 +1,165 @@
+import { describe, it, expect } from 'vitest';
+import type Anthropic from '@anthropic-ai/sdk';
+import { FixedClock } from '@tradeforger/core';
+import {
+  ClaudeVerifier, claudeAppliesTo, claudeEntryPayload, claudeSetupKey, decisionOf,
+  CLAUDE_MODEL, CLAUDE_REUSE_MS, CLAUDE_SYSTEM_PROMPT, type ClaudeEntryInput, type ClaudeMessagesClient,
+} from './claude.ts';
+
+const bar = (c: number) => ({ open: c - 1, high: c + 1, low: c - 2, close: c, volume: 12_345 });
+const input: ClaudeEntryInput = {
+  symbol: 'RELIANCE', side: 'BUY', strategyId: 'ORB_SUPERTREND', minutesIst: 10 * 60 + 5,
+  entry: 1000.123, stop: 990, target: 1020, rewardRisk: 2, quality: 82, agreeing: 2, conflicting: 0,
+  atr5m: 4.2, dailyAtr: 22, vwapStretchAtr: 0.8, dayRangePos: 0.7,
+  marketSide: 'BUY', dailyTrend: null, tags: [], consensus: 'CONFIRM A 4/5',
+  bars: Array.from({ length: 20 }, (_, i) => bar(990 + i)),
+};
+
+const reply = (json: object, extra: Partial<Anthropic.Message> = {}): Anthropic.Message => ({
+  id: 'msg_1', type: 'message', role: 'assistant', model: CLAUDE_MODEL, stop_reason: 'end_turn', stop_sequence: null,
+  content: [{ type: 'text', text: JSON.stringify(json), citations: null }],
+  usage: { input_tokens: 400, output_tokens: 40, cache_read_input_tokens: 800, cache_creation_input_tokens: 0 },
+  ...extra,
+} as unknown as Anthropic.Message);
+
+const OK = { v: 'CONFIRM', e: 'OK', sl: 'OK', tg: 'OK', c: ['CLEAN_SETUP'], conf: 80, why: 'Clean ORB break with room to target' };
+
+function fakeClient(answer: () => Anthropic.Message | Promise<Anthropic.Message>) {
+  const sent: Anthropic.MessageCreateParamsNonStreaming[] = [];
+  const client: ClaudeMessagesClient = {
+    messages: { create: async (body) => { sent.push(body); return answer(); } },
+  };
+  return { client, sent };
+}
+
+const cfg = { apiKey: 'test', timeoutMs: 5000, effort: 'low' as const, thinking: 'adaptive' as const, maxCallsPerDay: 3 };
+const clockAt = () => new FixedClock(new Date('2026-12-18T05:00:00Z'));
+
+describe('claudeAppliesTo', () => {
+  it('runs only on the order paths the mode names', () => {
+    expect(claudeAppliesTo('OFF', 'PAPER')).toBe(false);
+    expect(claudeAppliesTo('OFF', 'LIVE')).toBe(false);
+    expect(claudeAppliesTo('PAPER', 'PAPER')).toBe(true);
+    expect(claudeAppliesTo('PAPER', 'LIVE')).toBe(false);
+    expect(claudeAppliesTo('LIVE', 'LIVE')).toBe(true);
+    expect(claudeAppliesTo('BOTH', 'PAPER')).toBe(true);
+    expect(claudeAppliesTo('BOTH', 'LIVE')).toBe(true);
+  });
+});
+
+describe('claudeEntryPayload keeps each call small', () => {
+  it('sends the last 12 bars, rounded, and drops unknown context', () => {
+    const p = JSON.parse(claudeEntryPayload(input));
+    expect(p.b).toHaveLength(12);
+    expect(p.b[11]).toEqual([1008, 1010, 1007, 1009, 12.3]);
+    expect(p.e).toBe(1000.12);
+    expect(p.rk).toBe(1.01);
+    expect(p.t).toBe('10:05');
+    expect('dt' in p).toBe(false);
+    expect('tags' in p).toBe(false);
+    // ~1 token per 3-4 chars: well under 1K tokens a call.
+    expect(claudeEntryPayload(input).length).toBeLessThan(1200);
+  });
+
+  it('keeps the system prompt above the 512-token cache minimum and free of per-call data', () => {
+    expect(CLAUDE_SYSTEM_PROMPT.length).toBeGreaterThan(2400);
+    expect(CLAUDE_SYSTEM_PROMPT).not.toMatch(/RELIANCE|\d{4}-\d{2}-\d{2}/);
+  });
+});
+
+describe('decisionOf keeps the asymmetry', () => {
+  it('CONFIRM is full size, CAUTION halves, REJECT blocks', () => {
+    expect(decisionOf({ ...OK, v: 'CONFIRM', c: [] } as never, 1)).toMatchObject({ sizeMultiplier: 1, blocked: false });
+    expect(decisionOf({ ...OK, v: 'CAUTION', c: [] } as never, 1)).toMatchObject({ sizeMultiplier: 0.5, blocked: false });
+    expect(decisionOf({ ...OK, v: 'REJECT', c: [] } as never, 1)).toMatchObject({ sizeMultiplier: 0, blocked: true });
+  });
+
+  it('a BAD entry, stop or target is a REJECT even when Claude said CONFIRM', () => {
+    for (const bad of [{ e: 'BAD' }, { sl: 'BAD' }, { tg: 'BAD' }]) {
+      expect(decisionOf({ ...OK, ...bad } as never, 1)).toMatchObject({ verdict: 'REJECT', blocked: true });
+    }
+  });
+});
+
+describe('ClaudeVerifier', () => {
+  it('asks Haiku 5.5 with a cached system prompt and structured output, and reads the verdict', async () => {
+    const { client, sent } = fakeClient(() => reply({ ...OK, v: 'CAUTION', tg: 'FAR', c: ['TARGET_PAST_RESISTANCE'] }));
+    const v = new ClaudeVerifier(cfg, { client, clock: clockAt() });
+    const d = await v.verify(input);
+    expect(d).toMatchObject({ ok: true, verdict: 'CAUTION', sizeMultiplier: 0.5, target: 'FAR', codes: ['TARGET_PAST_RESISTANCE'] });
+    const body = sent[0]!;
+    expect(body.model).toBe('claude-haiku-5-5');
+    expect(body.output_config?.format?.type).toBe('json_schema');
+    expect(body.output_config?.effort).toBe('low');
+    expect(JSON.stringify(body.system)).toContain('"cache_control":{"type":"ephemeral"}');
+    expect(body).not.toHaveProperty('temperature');
+    const s = v.stats();
+    expect(s).toMatchObject({ calls: 1, inputTokens: 400, outputTokens: 40, cacheReadTokens: 800, verdicts: { CONFIRM: 0, CAUTION: 1, REJECT: 0 } });
+    // 400×$0.10 + 40×$0.50 + 800×$0.01 per million tokens.
+    expect(s.costUsd).toBeCloseTo(0.0001, 4);
+  });
+
+  it('reuses an answer for the same setup instead of paying again', async () => {
+    const clock = clockAt();
+    const { client, sent } = fakeClient(() => reply(OK));
+    const v = new ClaudeVerifier(cfg, { client, clock });
+    await v.verify(input);
+    const again = await v.verify({ ...input, entry: 1000.3 });
+    expect(again.reused).toBe(true);
+    expect(sent).toHaveLength(1);
+    // A different stop is a different setup.
+    await v.verify({ ...input, stop: 992 });
+    expect(sent).toHaveLength(2);
+    // After the reuse window the setup is checked afresh.
+    (clock as unknown as { t: Date }).t = new Date(clock.ms() + CLAUDE_REUSE_MS + 1);
+    await v.verify(input);
+    expect(sent).toHaveLength(3);
+    expect(claudeSetupKey(input)).toBe(claudeSetupKey({ ...input, entry: 1000.5 }));
+  });
+
+  it('stops calling at the daily cap', async () => {
+    const { client, sent } = fakeClient(() => reply(OK));
+    const v = new ClaudeVerifier({ ...cfg, maxCallsPerDay: 1 }, { client, clock: clockAt() });
+    await v.verify(input);
+    const capped = await v.verify({ ...input, symbol: 'TCS' });
+    expect(capped).toMatchObject({ ok: false });
+    expect(capped.error).toMatch(/daily cap/);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('reports no verdict on a refusal, a cut-off answer, an error, or a missing key', async () => {
+    const refused = new ClaudeVerifier(cfg, { client: fakeClient(() => reply(OK, { stop_reason: 'refusal' })).client, clock: clockAt() });
+    expect((await refused.verify(input)).error).toBe('refused');
+    const cut = new ClaudeVerifier(cfg, { client: fakeClient(() => reply(OK, { stop_reason: 'max_tokens' })).client, clock: clockAt() });
+    expect((await cut.verify(input)).ok).toBe(false);
+    const broken = new ClaudeVerifier(cfg, { client: fakeClient(() => { throw new Error('socket hang up'); }).client, clock: clockAt() });
+    const d = await broken.verify(input);
+    expect(d).toMatchObject({ ok: false, blocked: false, error: 'socket hang up' });
+    expect(broken.stats().errors).toBe(1);
+    const none = new ClaudeVerifier(null);
+    expect(none.configured).toBe(false);
+    expect((await none.verify(input)).error).toMatch(/ANTHROPIC_API_KEY/);
+  });
+
+  it('never reuses a failed call', async () => {
+    let n = 0;
+    const { client, sent } = fakeClient(() => (n++ === 0 ? reply(OK, { stop_reason: 'refusal' }) : reply(OK)));
+    const v = new ClaudeVerifier(cfg, { client, clock: clockAt() });
+    expect((await v.verify(input)).ok).toBe(false);
+    expect((await v.verify(input)).ok).toBe(true);
+    expect(sent).toHaveLength(2);
+  });
+});
+
+describe('thinking setting', () => {
+  it('off sends thinking disabled with a small cap; adaptive leaves room to think', async () => {
+    const off = fakeClient(() => reply(OK));
+    await new ClaudeVerifier({ ...cfg, thinking: 'off' }, { client: off.client, clock: clockAt() }).verify(input);
+    expect(off.sent[0]!.thinking).toEqual({ type: 'disabled' });
+    expect(off.sent[0]!.max_tokens).toBe(400);
+    const on = fakeClient(() => reply(OK));
+    await new ClaudeVerifier(cfg, { client: on.client, clock: clockAt() }).verify(input);
+    expect(on.sent[0]!.thinking).toBeUndefined();
+    expect(on.sent[0]!.max_tokens).toBe(2048);
+  });
+});

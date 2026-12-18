@@ -85,7 +85,20 @@ export interface TradeIntent {
     readonly enforced: boolean;
     /** Each model's verdict by model id. */
     readonly models?: Readonly<Record<string, string>>;
+    /** Claude Haiku's entry verification, when it ran. */
+    readonly claude?: ClaudeEntryMeta;
   };
+}
+
+/** What Claude said about an entry, kept on the trade for the filter study. */
+export interface ClaudeEntryMeta {
+  readonly verdict: 'CONFIRM' | 'CAUTION' | 'REJECT';
+  readonly entry: string | null;
+  readonly stop: string | null;
+  readonly target: string | null;
+  readonly codes: readonly string[];
+  readonly confidence: number;
+  readonly enforced: boolean;
 }
 
 export interface ManagedPosition extends PositionRecord {
@@ -119,6 +132,8 @@ export interface ManagedPosition extends PositionRecord {
     readonly enforced: boolean;
     /** Each model's verdict by model id. */
     readonly models?: Readonly<Record<string, string>>;
+    /** Claude Haiku's entry verification, when it ran. */
+    readonly claude?: ClaudeEntryMeta;
   };
   /** Best and worst per-unit excursion from the fill while open, paise (MFE ≥ 0, MAE ≤ 0). */
   mfePaise: number;
