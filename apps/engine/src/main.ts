@@ -36,8 +36,8 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, repriceToMarket, shouldRetestEntry, computeSectorBreadth,
-  type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, repriceToMarket, shouldRetestEntry, computeSectorBreadth,
+  type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
 import { ResearchLab } from './research.ts';
@@ -1766,6 +1766,8 @@ let recentTradeAnalyses: TradeLogEntry[] = [];
 let pooledTargetR: number | null = null;
 /** Whether each LIVE filter's blocked PAPER trades did worse than the rest. */
 let filterStudyRows: FilterStudyRow[] = [];
+/** Closed equity trades by Claude's verdict at entry. */
+let claudeStudyRows: ClaudeStudyRow[] = [];
 /** How LIVE-eligible cash intraday entries did by half-hour of entry; weak slots pause LIVE (`slotFilter`). */
 let slotStudyRows: SlotStudyRow[] = [];
 /** Recent LIVE-eligible trades the slot study weighs, so a slot that recovers reopens. */
@@ -1901,6 +1903,9 @@ async function refreshStrategyRecords(): Promise<void> {
       : tags;
     return { rMultiple: t.rMultiple!, paperSkipped: effectiveTags };
   }));
+  claudeStudyRows = claudeStudy(all
+    .filter((t) => t.segment === 'EQ' && t.rMultiple !== null && t.claudeVerdict)
+    .map((t) => ({ rMultiple: t.rMultiple!, netPnl: t.netPnl, claudeVerdict: t.claudeVerdict ?? null })));
   // The slot study judges each half-hour on trades LIVE's own strategies & filters would have taken
   // (ignoring its own WEAK_SLOT tag so a paused slot can collect evidence to reopen). Excluding
   // unpromoted/losing strategies prevents non-LIVE drags (e.g. ORB_SUPERTREND) from falsely pausing
@@ -3387,6 +3392,7 @@ function engineAnalysisView(eng: EngineUnit): Record<string, unknown> {
     paperRankingFno: rankingFor(fno, 'FNO'),
     pooledTargetR,
     filterStudy: filterStudyRows,
+    claudeStudy: claudeStudyRows,
     slotStudy: slotStudyRows,
     recentTradeAnalyses: recentTradeAnalyses.filter((t) => (eng.id === 'fno' ? t.segment === 'FO' : t.segment !== 'FO')),
   };

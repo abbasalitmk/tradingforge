@@ -55,6 +55,15 @@ export interface ClaudeLogEntry {
   tagged: boolean;
 }
 
+/** Closed equity trades by Claude's verdict at entry, from the engine's `claudeStudy`. */
+export interface ClaudeStudyRow {
+  verdict: 'CONFIRM' | 'CAUTION' | 'REJECT';
+  trades: number;
+  expectancyR: number | null;
+  winRatePct: number | null;
+  sumR: number;
+}
+
 type ModeFilter = 'LIVE' | 'PAPER' | 'ALL';
 
 const VERDICT_COLOR: Record<NonNullable<ClaudeLogEntry['verdict']>, string> = {
@@ -122,6 +131,7 @@ export default function ClaudePanel({
   settings,
   stats,
   entries,
+  study = [],
   engineMode,
   onSaved,
   onToast,
@@ -129,6 +139,7 @@ export default function ClaudePanel({
   settings: ClaudeSettings | null;
   stats?: ClaudeStatsView;
   entries: ClaudeLogEntry[];
+  study?: ClaudeStudyRow[];
   engineMode?: string;
   onSaved: () => void;
   onToast: (msg: string, kind?: 'ok' | 'error') => void;
@@ -212,6 +223,21 @@ export default function ClaudePanel({
           {active === 'OFF' ? 'Off — no entries are sent to Claude.' : `Verifying ${MODE_LABEL[active]} equity entries.`}
           {stats && ` Today: ${stats.calls}/${stats.maxCallsPerDay} calls${stats.reused ? ` (+${stats.reused} reused)` : ''} · $${stats.costUsd.toFixed(4)}${stats.avgLatencyMs !== null ? ` · avg ${(stats.avgLatencyMs / 1000).toFixed(1)}s` : ''}${stats.errors ? ` · ${stats.errors} without an answer (last: ${stats.lastError})` : ''}`}
         </Note>
+      )}
+
+      {study.some((r) => r.trades > 0) && (
+        <div>
+          <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)', marginBottom: 4 }}>
+            Does following Claude pay? Closed trades by Claude's verdict at entry (net R after charges; REJECT rows exist only while PAPER trades Claude's rejects)
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {study.map((r) => (
+              <Pill key={r.verdict} color={VERDICT_COLOR[r.verdict]}>
+                {r.verdict}: {r.trades} trades{r.expectancyR !== null ? ` · ${r.expectancyR >= 0 ? '+' : ''}${r.expectancyR.toFixed(2)}R avg · ${r.winRatePct}% win` : ''}
+              </Pill>
+            ))}
+          </div>
+        </div>
       )}
 
       {shown.length > 0 && (

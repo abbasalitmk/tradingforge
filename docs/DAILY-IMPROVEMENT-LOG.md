@@ -114,6 +114,9 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
 | **2026-12-14** (audited 12-15 AM) | Antigravity | `1` / `0%` / `-0.27R` / `-₹32` (`AEROFLEX`) | `27` / `33%` / `-0.406R` / `0.38` / `-₹42,228` | `11` / `55%` / `+0.160R` / `+₹115` | Ledger isolation (`0016`), `RS=off`, `0.85%/0.75%` stops, breakout retest, 4 strategy fixes (`50a9ed0` + `1c18eca`) | Graded 12-15 midday (see entry) |
 | **2026-12-15** (full day, audited 12-16 AM) | Claude | `1` / `100%` / `+0.37R` / `+₹42` (`MINDACORP`, trail) | `10` / `20%` / `-0.455R` / `0.27` / `-₹18,197` (all 10 `MARKET`) | `1` / `100%` / `+0.96R` / `+₹2,112` | `84ca7a0` NIFTY filter + PAPER `HTF_BIAS`; `24e2500`/`d1f7f1a` universe 350 + `JUMPY_DAY`; `45c7c0b` LIVE breaker fix | Losses already blocked by Dec 15 rules (replay: `5` / `+0.03R`); graded 12-16 |
 | **2026-12-16** (pre-market) | Claude | — | — | — | `335e944` budget-capped candle warm-up | Pending Dec 16 session |
+| **2026-12-16** | Claude (audited 12-18) | `0` (not armed) | `13` / `23%` / `-0.165R` / — / `-₹8,571` | `0` (option-chain gate bug) | `c22d32a`, `375061d`, PAPER `STOP_FLOOR` | WS 403 all day; F&O starved by budget bug (fixed) |
+| **2026-12-17** | Claude (audited 12-18) | `0` (not armed) | `22` / `36%` / `-0.317R` / — / `-₹27,289` | `2` / `50%` / `-0.36R` / `-₹447` | `d64ea8b`, `4df3ef4`, `e2afd3d` stall exit off | Stall exit cut 5 Supertrend winners (fixed `e2afd3d`); other losses = entries with no follow-through |
+| **2026-12-18** (post-market) | Claude | `0` (not armed) | `23` / `48%` / `-0.141R` / — / `-₹9,679` | `6` / `67%` / `+0.223R` / `+₹225` | `b92bb61` Claude Haiku (PAPER, enforced from 12:46); this entry: LIVE `minRewardRisk 1.7`, Claude PAPER tag-only + `claudeStudy` | Trail exits +3.7R vs hold; Claude 2/3 right (see entry) |
 
 ---
 
@@ -279,3 +282,30 @@ EQ PAPER closed by 14:00: 8 trades, 2 winners (`HUBTOWN +1.47R`, `INA +1.83R`), 
 - **Live API check (3 fixtures, real key):** thinking `adaptive` at effort `low` REJECTed a stop above a long entry (`SL BAD`) and a stop-in-noise trade against NIFTY (`SL TIGHT`, `AGAINST_MARKET`); thinking `off` was faster (2.9 s vs 4.5 s) but called the inverted stop merely `TIGHT`, so `adaptive` is the default. ~650 output tokens, ~$0.0005 a call.
 - **Not yet evidence of edge:** no trade outcomes yet. To measure before trusting it in LIVE, run `claudeMode: PAPER` with `claudeEnforcePaper: false` for 3–5 sessions and read `filterStudy` → `CLAUDE_REJECT` (HELPS / HURTS), leave-one-day-out.
 
+---
+
+### 2026-12-18 (Post-Market, 18:10 IST) — Dec 16–18 Audit, Claude Haiku's First Session, LIVE R:R Floor (Model: Claude)
+- **Previous Sessions' KPIs:** EQ LIVE: **not armed Dec 16, 17, 18** (no arm event in `audit_log` since Dec 15) — 0 trades. EQ PAPER: Dec 16 `13` / `-0.165R`, Dec 17 `22` / `-0.317R`, Dec 18 `23` / `48%` WR / `-0.141R` / `-₹9,679`. F&O PAPER Dec 18: `6` / `67%` / `+0.223R` / `+₹225`.
+- **Dec 18 trade-by-trade replay (Upstox 1-min candles, all 23 EQ PAPER trades):**
+  - **Exits worked:** actual `-3.24R` vs `-6.96R` (gross) if every trade had been held to stop / target / EOD. The trail banked POLICYBZR `+0.95R` (held: full stop `-1R`, it ended `-2.1R`), HEGRAPHITE `+0.97R` (held: `-1R`), HEGAM `+0.56R` (held: `-1R`). It gave up some on TECHM / FRACTAL / VBL (`+0.3R` each left).
+  - **Entries failed:** 12 losers; 9 never got beyond `+0.4R`. 8 kept losing after the stop (GMRAIRPORT, IVALUE, LAURUSLABS, LENSKART, ACE, SHIPROCKET — `-5.2R` past its stop — TMCV, SWIGGY). Only 3 were "stopped then ran": UNIONBANK (`+1.85R` by EOD), NYKAA (`+1.05R`), HUBTOWN (`+0.91R`) — no stop-width fix in that.
+  - 17 of 23 were `MARKET`-tagged (bought while NIFTY was `-0.5%` on the day at 09:30–10:30).
+- **Claude Haiku 5.5 — first session (PAPER, enforced from 12:46, 4 calls, $0.003):**
+  - `PARAGMILK BUY` (INSIDE_BAR_15M, 13:30 + 13:38) **REJECT** (`POOR_RR`, `JUMPY_STOCK`, `WEAK_STRATEGY`) → stock hit the target at 13:53 (`+1.30R`) and ran to ₹399.5. **Wrong** — every reason was an engine tag/record, not something in the bars.
+  - `PARADEEP BUY` **CAUTION** (`TARGET_PAST_RESISTANCE`) → retest order expired unfilled; had it filled (14:26) it hit the stop at 14:54 (`-1R`). **Right.**
+  - `SWIGGY BUY` (VWAP_PULLBACK, 14:00) **CAUTION** (`LATE_CHASE`: entry after a 1.7× ATR spike to the day high) → half size, stopped `-1.19R` (`-₹2,207`, saved ≈ ₹2,200). **Right.**
+  - Verdict: too few calls to judge. Its two right calls read the bars; its wrong call repeated tags. With PAPER enforced, a rejected trade leaves no outcome, so Claude could never be graded.
+- **Multi-day checks (EQ intraday, 458 trades; "guarded" = current PAPER structural rules):**
+  - **R:R band:** guarded with-NIFTY (LIVE-like) R:R `1.55–1.7`: `-0.170R` (35), negative on 9 of 10 days, `-0.728R` (9) since Dec 7; `1.7–1.9`: `+0.395R` (30); all guarded `1.55–1.7` `-0.257R` (60) vs `1.7–1.9` `+0.319R` (41). Rule "R:R ≥ 1.7" beats "≥ 1.55" on **16/16** leave-one-day-out splits (~`+0.13R`/trade). Mechanism: below 1.7 the target was capped by a nearby level or the fill chased.
+  - **Watch, not acted on (4 days only):** since Dec 15, guarded trades *with* NIFTY `-0.532R` (14, 0/3 days positive) vs `MARKET`-tagged `+0.016R` (36). Opposite of the Dec 7–15 study; `filterStudy` still MARKET = HELPS (`-0.271` vs `-0.131`, 198t). Do not flip without multi-week data and the owner.
+  - `TWO_SIDED_CHOP` `-0.285R` (10), `SECTOR_AGAINST` `-0.767R` (4) — still below the 20–30 trade bar.
+- **Changes applied:**
+  1. **Equity LIVE `minRewardRisk` 1.55 → 1.7** (`DEFAULT_AUTO` + VPS). PAPER still trades 1.55–1.7, tagged `LOW_RR`. F&O unchanged.
+  2. **Claude measured, not obeyed, in PAPER:** `claudeEnforcePaper` default and VPS → `false` (PAPER trades a reject tagged `CLAUDE_REJECT`). New `claudeStudy` (`/engines/equity/analysis` + Claude panel): closed trades' net R by Claude verdict, read from `trade_log.metadata.ai.claude.verdict`.
+  3. **Claude prompt:** evidence numbers refreshed from today's data; Claude must not REJECT on tags / R:R / record / time alone — it must name a concrete problem in the levels or bars.
+- **VPS Config & Verification:** `tsc` (engine + web) clean; `865/865` tests pass (2 new); deployed post-market; equity config persisted (`minRewardRisk 1.7`, `claudeEnforcePaper false`).
+- **Owner action:** LIVE was not armed Dec 16–18 — log in to Upstox and arm LIVE before 09:15 if LIVE trading is wanted.
+- **Hypotheses to verify (Dec 19–24):**
+  1. `claudeStudy`: after ≥ 20 Claude-verified PAPER trades, REJECT avg R < CONFIRM avg R by ≥ 0.2R on leave-one-day-out → then consider `claudeMode: BOTH` for LIVE. If REJECT ≥ CONFIRM, Claude adds nothing; keep it PAPER-only or off.
+  2. LIVE-eligible shadow trades (R:R ≥ 1.7, with NIFTY) average ≥ 0R; `LOW_RR`-tagged PAPER trades (1.55–1.7) keep averaging below untagged.
+  3. With-NIFTY vs `MARKET`-tagged guarded PAPER: re-check the Dec 15–18 reversal on Dec 19–24 data before any filter talk.

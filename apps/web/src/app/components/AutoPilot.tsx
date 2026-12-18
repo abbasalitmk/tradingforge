@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Panel, Chip, Pill, Stat, Note, inputStyle, buttonStyle, api, rupees, num, sideColor, qualityColor, useNarrow, type Side } from './ui.tsx';
 import StrategyLab from './StrategyLab.tsx';
 import AiReviewPanel, { type AiReviewLogEntry } from './AiReviewPanel.tsx';
-import ClaudePanel, { type ClaudeMode, type ClaudeStatsView, type ClaudeLogEntry } from './ClaudePanel.tsx';
+import ClaudePanel, { type ClaudeMode, type ClaudeStatsView, type ClaudeLogEntry, type ClaudeStudyRow } from './ClaudePanel.tsx';
 
 interface AutoConfig {
   enabled: boolean;
@@ -249,6 +249,7 @@ interface LiveAnalysisResponse {
   aiReviewLog?: AiReviewLogEntry[];
   claude?: ClaudeStatsView;
   claudeLog?: ClaudeLogEntry[];
+  claudeStudy?: ClaudeStudyRow[];
   priceSource?: 'WEBSOCKET' | 'REST_POLL' | 'NONE';
   feedIssue?: string | null;
   breakers?: Array<{ id: string; detail: string }>;
@@ -1213,9 +1214,10 @@ export default function AutoPilot({
 
       {!isFno && (
         <ClaudePanel
-          settings={live.auto ? { claudeMode: live.auto.claudeMode ?? 'OFF', claudeEnforcePaper: live.auto.claudeEnforcePaper ?? true, claudeOnError: live.auto.claudeOnError ?? 'BLOCK' } : null}
+          settings={live.auto ? { claudeMode: live.auto.claudeMode ?? 'OFF', claudeEnforcePaper: live.auto.claudeEnforcePaper ?? false, claudeOnError: live.auto.claudeOnError ?? 'BLOCK' } : null}
           stats={live.claude}
           entries={live.claudeLog ?? []}
+          study={live.claudeStudy ?? []}
           engineMode={live.mode}
           onSaved={() => void loadLive()}
           onToast={onToast}

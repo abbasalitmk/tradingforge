@@ -37,7 +37,7 @@ export const AutoConfigSchema = z.object({
   }),
   /** Hybrid setup quality (0-100) required before acting. */
   minQuality: z.number().min(40).max(100),
-  minRewardRisk: z.number().min(1).max(10).default(1.55),
+  minRewardRisk: z.number().min(1).max(10).default(1.7),
   /**
    * Reward:risk once round-trip charges are counted (reward minus costs over
    * risk plus costs). Charges are ~0.15% of turnover whatever the size, so on a
@@ -391,8 +391,11 @@ export const AutoConfigSchema = z.object({
    * CAUTION halves size; the consensus models keep running alongside.
    */
   claudeMode: z.enum(['OFF', 'PAPER', 'LIVE', 'BOTH']).default('OFF'),
-  /** PAPER obeys Claude's REJECT/CAUTION. Off: PAPER trades anyway, tagged CLAUDE_REJECT, so the filter study measures Claude. */
-  claudeEnforcePaper: z.boolean().default(true),
+  /**
+   * PAPER obeys Claude's REJECT/CAUTION. Off (default): PAPER trades anyway, tagged CLAUDE_REJECT,
+   * so `claudeStudy` / the filter study measure whether Claude's rejects really lose.
+   */
+  claudeEnforcePaper: z.boolean().default(false),
   /** No answer from Claude (timeout, outage, daily cap): BLOCK = no verification, no trade; ALLOW = proceed on the other models. */
   claudeOnError: z.enum(['BLOCK', 'ALLOW']).default('BLOCK'),
   /**
@@ -496,7 +499,9 @@ export const DEFAULT_AUTO: AutoConfig = {
   maxPrice: 500000,
   segments: { intraday: true, swing: false, fno: false },
   minQuality: 70,
-  minRewardRisk: 1.55,
+  // 1.55 → 1.7 (2026-12-18): guarded with-NIFTY trades at R:R 1.55–1.7 lost −0.17R (35, 9/10 days
+  // negative) while ≥ 1.7 earned; ≥ 1.7 beat ≥ 1.55 on 16/16 leave-one-day-out splits. PAPER tags LOW_RR.
+  minRewardRisk: 1.7,
   minNetRewardRisk: 1.15,
   confirmSeconds: 6,
   strategies: [],
@@ -579,7 +584,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   aiEnforcePaper: false,
   aiLlmInPaper: false,
   claudeMode: 'OFF',
-  claudeEnforcePaper: true,
+  claudeEnforcePaper: false,
   claudeOnError: 'BLOCK',
   exitMode: 'TRAIL_R',
   trailStartR: 1.0,
@@ -1006,6 +1011,38 @@ export function filterStudy(
       passedTrades: passed.length,
       passedExpectancyR,
       verdict: enough ? (blockedExpectancyR! < passedExpectancyR! ? 'HELPS' : 'HURTS') : null,
+    };
+  });
+}
+
+export type ClaudeVerdict = 'CONFIRM' | 'CAUTION' | 'REJECT';
+
+export interface ClaudeStudyRow {
+  readonly verdict: ClaudeVerdict;
+  readonly trades: number;
+  readonly expectancyR: number | null;
+  readonly winRatePct: number | null;
+  readonly sumR: number;
+}
+
+/**
+ * How closed trades did by Claude's verdict at entry: does following Claude pay?
+ * Only meaningful while PAPER trades Claude's rejects (`claudeEnforcePaper` off);
+ * CAUTION trades at half size still count in R, so the rows compare like with like.
+ */
+export function claudeStudy(
+  trades: ReadonlyArray<{ readonly rMultiple: number; readonly netPnl: number; readonly claudeVerdict?: ClaudeVerdict | null }>,
+): ClaudeStudyRow[] {
+  const verdicts: ClaudeVerdict[] = ['CONFIRM', 'CAUTION', 'REJECT'];
+  return verdicts.map((verdict) => {
+    const rows = trades.filter((t) => t.claudeVerdict === verdict);
+    const sumR = rows.reduce((a, t) => a + t.rMultiple, 0);
+    return {
+      verdict,
+      trades: rows.length,
+      expectancyR: rows.length ? Math.round((sumR / rows.length) * 1000) / 1000 : null,
+      winRatePct: rows.length ? Math.round((rows.filter((t) => t.netPnl > 0).length / rows.length) * 1000) / 10 : null,
+      sumR: Math.round(sumR * 100) / 100,
     };
   });
 }

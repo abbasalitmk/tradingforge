@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, ledgerFor, type TradeLogEntry } from './memory.ts';
 
@@ -38,7 +38,7 @@ describe('autonomous entry decision', () => {
 
   it('applies the user quality and reward:risk floors', () => {
     const d = decide(setup({ quality: 60, rewardRisk: 1.1 }), equity, on, paper);
-    expect(d.blockers).toEqual(expect.arrayContaining(['quality 60 < 70', 'R:R 1.10 < 1.55']));
+    expect(d.blockers).toEqual(expect.arrayContaining(['quality 60 < 70', 'R:R 1.10 < 1.7']));
   });
 
   it('waits for a setup to hold before trusting the forming bar', () => {
@@ -743,7 +743,7 @@ describe('session discipline', () => {
     const { paperCapital: _omit, ...legacy } = DEFAULT_AUTO;
     expect(DEFAULT_AUTO.paperCapital).toBe(200_000);
     expect(DEFAULT_AUTO.targetR).toBe(1.9);
-    expect(DEFAULT_AUTO.minRewardRisk).toBe(1.55);
+    expect(DEFAULT_AUTO.minRewardRisk).toBe(1.7);
     expect(DEFAULT_AUTO.liveTopStrategies).toBe(10);
     expect(AutoConfigSchema.parse(legacy).paperCapital).toBe(200_000);
     expect(AutoConfigSchema.parse({ ...legacy, paperCapital: 500_000 }).paperCapital).toBe(500_000);
@@ -801,7 +801,7 @@ describe('session discipline', () => {
     });
     expect(snapped.target).toBeCloseTo(101.6, 2); // 101.8 - 0.1 * 2 = 101.6 (0.8R)
     expect(snapped.rewardRisk).toBe(0.8);
-    expect(decide({ ...setup(), target: snapped.target, rewardRisk: snapped.rewardRisk }, equity, on, paper).blockers).toContain('R:R 0.80 < 1.55');
+    expect(decide({ ...setup(), target: snapped.target, rewardRisk: snapped.rewardRisk }, equity, on, paper).blockers).toContain('R:R 0.80 < 1.7');
 
     // Late-afternoon entry cutoff (14:35 IST = 875 min) blocks cash equity intraday but leaves F&O and swing open.
     expect(decide(setup(), equity, on, { ...paper, minutesIst: 875 }).blockers.join()).toContain('past 14:35 IST intraday entry cutoff');
@@ -1135,5 +1135,27 @@ describe('LiveAnalyzer closed-bar caching equivalence', () => {
     // F&O and swing are exempt from the cash intraday stop-width floor.
     expect(rankEligible([], cfg, { style: 'INTRADAY', segment: 'FO', stopPct: 0.35 })).toBe(true);
     expect(rankEligible([], cfg, { style: 'SWING', segment: 'EQ', stopPct: 0.50 })).toBe(true);
+  });
+});
+
+describe('claudeStudy', () => {
+  it('groups closed trades by Claude verdict and ignores trades Claude never saw', () => {
+    const rows = new Map(claudeStudy([
+      { rMultiple: 1.3, netPnl: 500, claudeVerdict: 'REJECT' },
+      { rMultiple: -1.0, netPnl: -400, claudeVerdict: 'REJECT' },
+      { rMultiple: -1.2, netPnl: -2200, claudeVerdict: 'CAUTION' },
+      { rMultiple: 0.8, netPnl: 300, claudeVerdict: 'CONFIRM' },
+      { rMultiple: 2.0, netPnl: 900, claudeVerdict: null },
+      { rMultiple: -1.0, netPnl: -400 },
+    ]).map((r) => [r.verdict, r]));
+    expect(rows.get('REJECT')).toEqual({ verdict: 'REJECT', trades: 2, expectancyR: 0.15, winRatePct: 50, sumR: 0.3 });
+    expect(rows.get('CAUTION')).toMatchObject({ trades: 1, expectancyR: -1.2, winRatePct: 0 });
+    expect(rows.get('CONFIRM')).toMatchObject({ trades: 1, expectancyR: 0.8, winRatePct: 100 });
+  });
+
+  it('reports empty verdicts with null averages', () => {
+    expect(claudeStudy([]).map((r) => [r.verdict, r.trades, r.expectancyR])).toEqual([
+      ['CONFIRM', 0, null], ['CAUTION', 0, null], ['REJECT', 0, null],
+    ]);
   });
 });

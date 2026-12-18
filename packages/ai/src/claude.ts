@@ -159,7 +159,7 @@ const replySchema = z.object({
 type ClaudeReply = z.infer<typeof replySchema>;
 
 /**
- * Stable, cached prefix (Haiku 5.5 caches from 512 tokens; this is ~800), so
+ * Stable, cached prefix (Haiku 5.5 caches from 512 tokens; this is ~900), so
  * after the first call each entry pays 10% for it. Never put per-call data
  * here — one changed byte re-writes the cache.
  */
@@ -173,7 +173,9 @@ Checks:
 2. Stop (sl): for BUY it must be below entry and below the nearest swing low in the bars; for SELL above entry and above the nearest swing high. TIGHT when it sits inside normal noise: under about 1x a5 from entry, rk under 0.85, or under 0.15x da. WIDE when it is more than about 3x a5 away so the target becomes unrealistic. BAD when on the wrong side of entry.
 3. Target (tg): OK when reachable within today's remaining typical range. FAR when it needs more than the daily ATR from today's extreme, or sits clearly beyond today's high (BUY) / low (SELL) or another obvious level in the bars. NEAR when rr is under 1.3. BAD when on the wrong side of entry.
 
-Evidence from this engine's own trades, net of charges: stops under 0.85% of price lost -0.32R a trade; stops under 0.15x daily ATR lost -0.59R; fills at reward:risk under 1.7 lost -0.18R while 1.7-1.9 earned +0.44R; trend trades against the NIFTY direction lost -0.37R; tags ENTRY_LOCATION (-1.02R) and LATE_ENTRY (-0.55R) predicted losers; 10:00-11:00 IST was the weakest hour. Distance from VWAP alone did NOT predict losers: never reject for that alone.
+Evidence from this engine's own trades, net of charges: stops under 0.85% of price lost -0.32R a trade; stops under 0.15x daily ATR lost -0.59R; fills at reward:risk under 1.7 lost -0.17R while 1.7-1.9 earned +0.32R; trend trades against the NIFTY direction lost -0.27R (others -0.13R); tags ENTRY_LOCATION (-0.73R) and LATE_ENTRY (-0.65R) predicted losers; 10:00-11:00 IST and after 13:00 were the weakest times. Distance from VWAP alone did NOT predict losers: never reject for that alone.
+
+The engine already measures every tag, rr band and strategy record itself, so those alone are not your job: never REJECT only because of tags, rr, rec or time. Your value is what the bars show that rules cannot: a spent move, a stop inside the last swing's noise, a target into a level the bars just rejected. REJECT needs at least one concrete problem in the levels or bars.
 
 Verdict (v):
 REJECT when any level is BAD, when two or more serious problems combine (for example a stop in noise and a trade against the market), or when the bars show a concrete reason the trade is likely to fail.

@@ -76,6 +76,8 @@ export interface TradeLogEntry {
   quality: number | null;
   /** LIVE filters the trade failed that aggressive PAPER skipped; empty when it passed them all. */
   paperSkipped?: readonly string[];
+  /** Claude Haiku's verdict at entry, when it verified the trade. */
+  claudeVerdict?: 'CONFIRM' | 'CAUTION' | 'REJECT' | null;
   analysis?: ClosedTradeAnalysis;
 }
 
@@ -214,6 +216,7 @@ export class TradeMemory {
       mfeR: risk > 0 ? p.mfePaise / risk : null,
       quality: p.quality ?? null,
       paperSkipped: p.paperSkipped ?? [],
+      claudeVerdict: p.aiMeta?.claude?.verdict ?? null,
     };
   }
 
@@ -293,8 +296,13 @@ export class TradeMemory {
         mfeR: num(r['mfe_r']),
         quality: num(r['quality']),
       };
-      const meta = (r['metadata'] ?? {}) as { analysis?: ClosedTradeAnalysis; paperSkipped?: string[] };
+      const meta = (r['metadata'] ?? {}) as {
+        analysis?: ClosedTradeAnalysis;
+        paperSkipped?: string[];
+        ai?: { claude?: { verdict?: TradeLogEntry['claudeVerdict'] } } | null;
+      };
       entry.paperSkipped = meta.paperSkipped ?? [];
+      entry.claudeVerdict = meta.ai?.claude?.verdict ?? null;
       entry.analysis = meta.analysis ?? analyzeClosedTrade(entry);
       return entry;
     });
