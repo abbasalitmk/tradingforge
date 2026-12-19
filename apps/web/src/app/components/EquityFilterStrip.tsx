@@ -135,6 +135,7 @@ export default function EquityFilterStrip({
 
   return (
     <Panel
+      collapsible
       title="Equity Scope, Intraday/Swing Mode, Sizing & Limits"
       subtitle={`Scope: ${snapshot.targetMode === 'SINGLE_STOCK' ? `${snapshot.targetSymbol} only` : 'All watched NSE stocks'} · Mode: ${snapshot.strategyMode} · Direction: ${snapshot.tradeSide} · Sizing: ${snapshot.sizing.mode} (${snapshot.sizing.mode === 'FIXED_BUDGET' ? `₹${snapshot.sizing.budget.toLocaleString('en-IN')}` : snapshot.sizing.mode === 'FIXED_QTY' ? `${snapshot.sizing.fixedQty} sh` : `${snapshot.sizing.riskPct}% risk`}) · Max Spend ₹${snapshot.limits.maxSpendPerTrade.toLocaleString('en-IN')}`}
       right={

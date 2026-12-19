@@ -108,6 +108,7 @@ export default function AiReviewPanel({
 
   return (
     <Panel
+      collapsible
       title={`${engineLabel} AI Consensus Reviews`}
       subtitle={`3 local quantitative models${remoteModels.length ? ` + ${remoteModels.join(', ')}` : ''}. LIVE enforces REJECT/CAUTION; PAPER records zero-cost local reviews for study.`}
       right={

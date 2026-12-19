@@ -228,6 +228,7 @@ export default function FnoSettingsPanel({
 
   return (
     <Panel
+      collapsible
       title="F&O Engine Full Settings & Option Plan"
       subtitle="Live hot-reload for underlyings, OPTIONS/FUTURES mode, delta/spread/IV/theta gates, max lots, time stop, sizing, and F&O capital limits — no restart or .env edit needed."
       right={

@@ -180,6 +180,7 @@ export default function ClaudePanel({
 
   return (
     <Panel
+      collapsible
       title="Claude Haiku 5.5 Verification"
       subtitle="Checks every equity entry's entry price, stop loss and target against the last hour of 5-min bars and the market before the order. REJECT blocks, CAUTION halves size; the consensus models keep running alongside. F&O is never checked."
       right={

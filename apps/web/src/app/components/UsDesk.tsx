@@ -344,7 +344,7 @@ export default function UsDesk({ onToast }: { onToast: (msg: string, kind?: 'ok'
           )}
         </Panel>
 
-        <Panel title="Strategy ranking (US PAPER)" subtitle={`LIVE trades only the top ${String(s.config['liveTopStrategies'])} with ≥ ${String(s.config['liveMinTrades'])} trades and positive expectancy`}>
+        <Panel collapsible collapseKey="us:ranking" title="Strategy ranking (US PAPER)" subtitle={`LIVE trades only the top ${String(s.config['liveTopStrategies'])} with ≥ ${String(s.config['liveMinTrades'])} trades and positive expectancy`}>
           {s.ranking.stats.length === 0 ? <Note>No closed US PAPER trades yet — LIVE has nothing to follow until PAPER builds a record.</Note> : (
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse' }}>
@@ -368,7 +368,7 @@ export default function UsDesk({ onToast }: { onToast: (msg: string, kind?: 'ok'
       </div>
 
       {s.closed.length > 0 && (
-        <Panel title="Closed today and recently" subtitle="Net of charges">
+        <Panel collapsible collapseKey="us:closed" title="Closed today and recently" subtitle="Net of charges">
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead><tr>{['Where', 'Symbol', 'Qty', 'Entry', 'Exit', 'Why', 'Net', 'R', 'Tags'].map((h) => <th key={h} style={th}>{h}</th>)}</tr></thead>
@@ -393,6 +393,8 @@ export default function UsDesk({ onToast }: { onToast: (msg: string, kind?: 'ok'
       )}
 
       <Panel
+        collapsible
+        collapseKey="us:settings"
         title="US settings"
         subtitle="LIVE limits are the real-money rules; PAPER keeps looser floors so the ranking keeps learning"
         right={draft ? undefined : <button type="button" style={ghost} onClick={startEdit}>Edit</button>}

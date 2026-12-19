@@ -81,9 +81,43 @@ export async function api<T>(path: string, body?: unknown): Promise<{ ok: true; 
   }
 }
 
-export function Panel({ title, subtitle, right, children }: {
+/** Remembered open/closed state of a collapsible panel, per browser. */
+function usePanelOpen(key: string | null, defaultOpen: boolean): [boolean, (v: boolean) => void] {
+  const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => {
+    if (!key) return;
+    try {
+      const v = window.localStorage.getItem(`tf-panel:${key}`);
+      if (v === '1' || v === '0') setOpen(v === '1');
+    } catch {
+      // storage blocked: keep the default
+    }
+  }, [key]);
+  const set = (v: boolean) => {
+    setOpen(v);
+    if (!key) return;
+    try {
+      window.localStorage.setItem(`tf-panel:${key}`, v ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  };
+  return [open, set];
+}
+
+/**
+ * A card. `collapsible` panels hide their body behind a click on the header
+ * (closed by default unless `defaultOpen`), so secondary detail stays one
+ * click away without crowding the screen. The choice is remembered per
+ * browser under `collapseKey` (defaults to the title).
+ */
+export function Panel({ title, subtitle, right, children, collapsible = false, defaultOpen = false, collapseKey }: {
   title: string; subtitle?: React.ReactNode; right?: React.ReactNode; children: React.ReactNode;
+  collapsible?: boolean; defaultOpen?: boolean; collapseKey?: string;
 }) {
+  const [stateOpen, setOpen] = usePanelOpen(collapsible ? (collapseKey ?? title) : null, defaultOpen);
+  const open = !collapsible || stateOpen;
+  const toggle = () => setOpen(!stateOpen);
   return (
     <section
       style={{
@@ -98,7 +132,7 @@ export function Panel({ title, subtitle, right, children }: {
       <div
         style={{
           padding: '11px 14px',
-          borderBottom: '1px solid var(--line)',
+          borderBottom: open ? '1px solid var(--line)' : 'none',
           display: 'flex',
           flexWrap: 'wrap',
           gap: 10,
@@ -107,13 +141,34 @@ export function Panel({ title, subtitle, right, children }: {
           background: 'var(--panel)',
         }}
       >
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontWeight: 700, fontSize: 14.5, color: 'var(--fg)', letterSpacing: '-0.01em' }}>{title}</div>
-          {subtitle && <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>{subtitle}</div>}
-        </div>
-        {right}
+        {collapsible ? (
+          <button
+            type="button"
+            onClick={toggle}
+            aria-expanded={open}
+            style={{
+              minWidth: 0, flex: 1, display: 'flex', gap: 8, alignItems: 'flex-start', textAlign: 'left',
+              background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', color: 'inherit', font: 'inherit',
+            }}
+          >
+            <span aria-hidden style={{ fontSize: 11, color: 'var(--muted)', marginTop: 3, width: 10 }}>{open ? '▾' : '▸'}</span>
+            <span style={{ minWidth: 0 }}>
+              <span style={{ display: 'block', fontWeight: 700, fontSize: 14.5, color: 'var(--fg)', letterSpacing: '-0.01em' }}>
+                {title}
+                {!open && <span style={{ fontWeight: 500, fontSize: 11, color: 'var(--muted)', marginLeft: 8 }}>show</span>}
+              </span>
+              {subtitle && open && <span style={{ display: 'block', fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>{subtitle}</span>}
+            </span>
+          </button>
+        ) : (
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 700, fontSize: 14.5, color: 'var(--fg)', letterSpacing: '-0.01em' }}>{title}</div>
+            {subtitle && <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>{subtitle}</div>}
+          </div>
+        )}
+        {open && right}
       </div>
-      <div className="tf-panel-body" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>{children}</div>
+      {open && <div className="tf-panel-body" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>{children}</div>}
     </section>
   );
 }

@@ -17,9 +17,13 @@ interface Vote {
   side: Side | null;
   confidence: number;
   reasons: string[];
+  /** Live price when the vote fired; `signalEntry` is the close of the bar it fired on. */
   entry: number | null;
+  signalEntry?: number | null;
   stopLoss: number | null;
   target: number | null;
+  /** The live price is already through the stop or past the target. */
+  playedOut?: boolean;
 }
 
 interface StockView {
@@ -698,6 +702,10 @@ export default function StockAnalysis({ symbol, onSymbolChange, catalog }: {
                         </td>
                         <td style={{ padding: '7px 8px', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
                           {v.entry !== null ? `${num(v.entry)} / ${num(v.stopLoss)} / ${num(v.target)}` : '—'}
+                          {v.signalEntry != null && v.entry !== null && Math.abs(v.signalEntry - v.entry) >= 0.05 && (
+                            <div style={{ fontSize: 10, color: 'var(--muted)' }}>signal bar ₹{num(v.signalEntry)}</div>
+                          )}
+                          {v.playedOut && <div style={{ fontSize: 10, color: 'var(--danger)', fontWeight: 700 }}>played out</div>}
                         </td>
                         <td style={{ padding: '7px 8px', fontSize: 11, color: 'var(--muted)', maxWidth: 340 }}>{v.reasons.slice(0, 2).join('; ') || '—'}</td>
                         <td style={{ padding: '7px 8px', textAlign: 'right', fontFamily: 'monospace' }}>{e ? (e.trades ?? 'n/a') : '…'}</td>

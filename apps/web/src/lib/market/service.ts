@@ -302,6 +302,24 @@ export class MarketService {
     };
   }
 
+  /** Live prices for a few symbols (the scanner re-prices its result rows with these). */
+  async ltps(symbols: readonly string[]): Promise<{ asOf: number; quotes: Record<string, { ltp: number; changePct: number | null }> }> {
+    const master = await this.data.master();
+    const keyed = symbols.slice(0, 60).flatMap((s) => {
+      const eq = master.bySymbol.get(s.trim().toUpperCase());
+      return eq ? [[eq.symbol, eq.instrumentKey] as const] : [];
+    });
+    const quotes = await this.data.quotes(keyed.map(([, k]) => k));
+    const out: Record<string, { ltp: number; changePct: number | null }> = {};
+    for (const [sym, key] of keyed) {
+      const q = quotes.get(key);
+      if (!q || !(q.last_price > 0)) continue;
+      const prev = q.last_price - (q.net_change ?? 0);
+      out[sym] = { ltp: q.last_price, changePct: prev > 0 ? round(((q.last_price - prev) / prev) * 100) : null };
+    }
+    return { asOf: this.clock.ms(), quotes: out };
+  }
+
   // ─────────────────────────── single stock, realtime ───────────────────────────
 
   private inEntryWindow(): boolean {
@@ -396,18 +414,30 @@ export class MarketService {
               : price < ema50 && ema50 < ema200 ? 'DOWNTREND' : 'MIXED',
         },
       },
-      votes: r.votes.map((v) => ({
-        strategyId: v.strategyId,
-        name: v.name,
-        style: v.style,
-        timeframe: def(v.strategyId)?.timeframe ?? null,
-        side: v.side,
-        confidence: v.confidence,
-        reasons: v.reasons,
-        entry: v.signal ? paiseToRupees(v.signal.entry) : null,
-        stopLoss: v.signal ? paiseToRupees(v.signal.stopLoss) : null,
-        target: v.signal ? paiseToRupees(v.signal.target) : null,
-      })),
+      votes: r.votes.map((v) => {
+        // A vote's own entry is the close of the bar it fired on (yesterday's close for a daily
+        // strategy); an order fills at the live price, so that is the entry shown.
+        const signalEntry = v.signal ? paiseToRupees(v.signal.entry) : null;
+        const stopLoss = v.signal ? paiseToRupees(v.signal.stopLoss) : null;
+        const target = v.signal ? paiseToRupees(v.signal.target) : null;
+        const long = v.side === 'BUY';
+        const playedOut = ltp !== null && stopLoss !== null && target !== null
+          && (long ? ltp <= stopLoss || ltp >= target : ltp >= stopLoss || ltp <= target);
+        return {
+          strategyId: v.strategyId,
+          name: v.name,
+          style: v.style,
+          timeframe: def(v.strategyId)?.timeframe ?? null,
+          side: v.side,
+          confidence: v.confidence,
+          reasons: v.reasons,
+          entry: signalEntry !== null ? (ltp ?? signalEntry) : null,
+          signalEntry,
+          stopLoss,
+          target,
+          playedOut,
+        };
+      }),
       best: { INTRADAY: slimSetup(r.best.INTRADAY), SWING: slimSetup(r.best.SWING) },
       chart: todayBars.map((c) => [c.ts, c.open, c.high, c.low, c.close, c.volume] as const),
     };

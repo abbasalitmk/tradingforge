@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   type Catalog, type SetupView, Panel, Chip, Pill, Note, api, num, rupees, pct,
   sideColor, qualityColor, inputStyle, buttonStyle,
@@ -47,6 +47,25 @@ const EMPTY: FilterText = {
   minPrice: '', maxPrice: '', minChangePct: '', maxChangePct: '', minTurnoverCr: '', minRvol: '', minQuality: '', minRewardRisk: '',
 };
 
+/** NSE cash session, weekdays 09:15–15:30 IST: when live prices move. */
+function nseOpenNow(): boolean {
+  const ist = new Date(Date.now() + 330 * 60_000);
+  const d = ist.getUTCDay();
+  const m = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  return d >= 1 && d <= 5 && m >= 9 * 60 + 15 && m <= 15 * 60 + 30;
+}
+
+/** A setup re-priced to the live price: entry moves, stop and target stay (they are structural levels). */
+function livePriced(r: ScanRow, ltp: number | undefined): { entry: number; rewardRisk: number; playedOut: string | null } {
+  const s = r.setup;
+  if (ltp === undefined || !(ltp > 0)) return { entry: s.entry, rewardRisk: s.rewardRisk, playedOut: null };
+  const long = s.side === 'BUY';
+  const playedOut = (long ? ltp <= s.stopLoss : ltp >= s.stopLoss) ? 'through stop'
+    : (long ? ltp >= s.target : ltp <= s.target) ? 'past target' : null;
+  const risk = Math.abs(ltp - s.stopLoss);
+  return { entry: ltp, rewardRisk: risk > 0 ? Math.round((Math.abs(s.target - ltp) / risk) * 100) / 100 : 0, playedOut };
+}
+
 const PRESETS: Array<{ label: string; category?: string; f: Partial<FilterText> }> = [
   { label: 'Under ₹100', category: 'ALL', f: { maxPrice: '100', minTurnoverCr: '5' } },
   { label: '₹100–500', category: 'ALL', f: { minPrice: '100', maxPrice: '500', minTurnoverCr: '10' } },
@@ -83,6 +102,28 @@ export default function MarketScanner({ catalog, onAnalyze, onWatch }: {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ScanResponse | null>(null);
+  /** Live prices for the result rows, refreshed every 5 s while NSE is open. */
+  const [live, setLive] = useState<{ asOf: number; quotes: Record<string, { ltp: number; changePct: number | null }> } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    setLive(null);
+    if (!result || result.results.length === 0) return;
+    const symbols = [...new Set(result.results.map((r) => r.symbol))].join(',');
+    let alive = true;
+    const tick = async () => {
+      setNow(Date.now());
+      if (!nseOpenNow()) return;
+      const r = await api<{ asOf: number; quotes: Record<string, { ltp: number; changePct: number | null }> }>(`/api/market/quotes?symbols=${encodeURIComponent(symbols)}`);
+      if (alive && r.ok) setLive(r.data);
+    };
+    void tick();
+    const t = setInterval(() => void tick(), 5_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [result]);
 
   const names = useMemo(() => new Map((catalog?.strategies ?? []).map((s) => [s.id, s.name])), [catalog]);
   const groups = useMemo(() => {
@@ -204,6 +245,11 @@ export default function MarketScanner({ catalog, onAnalyze, onWatch }: {
             <Note kind="warn">Outside 09:20–14:45 IST intraday strategies do not signal, so these are swing (daily) setups only.</Note>
           )}
           {result.warnings.map((w, i) => <Note key={i} kind="warn">⚠ {w}</Note>)}
+          <Note>
+            {live
+              ? `Live prices: entries re-priced every 5 s (updated ${Math.max(0, Math.round((now - live.asOf) / 1000))}s ago). Setups were found at ${new Date(result.asOf).toLocaleTimeString('en-IN', { hour12: false })} — scan again for new ones.`
+              : `Prices as of the scan at ${new Date(result.asOf).toLocaleTimeString('en-IN', { hour12: false })}${nseOpenNow() ? ' — loading live prices…' : ' (market closed)'}.`}
+          </Note>
           <div style={{ overflowX: 'auto', borderRadius: 8, border: '1px solid var(--line)' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, minWidth: 900 }}>
               <thead>
@@ -222,7 +268,10 @@ export default function MarketScanner({ catalog, onAnalyze, onWatch }: {
                 </tr>
               </thead>
               <tbody>
-                {result.results.map((r, i) => (
+                {result.results.map((r, i) => {
+                  const q = live?.quotes[r.symbol];
+                  const lp = livePriced(r, q?.ltp);
+                  return (
                   <tr
                     key={`${r.symbol}-${r.setup.style}`}
                     style={{
@@ -237,19 +286,22 @@ export default function MarketScanner({ catalog, onAnalyze, onWatch }: {
                         {r.industry ?? r.name}
                       </div>
                     </td>
-                    <td style={{ padding: '9px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>{rupees(r.ltp)}</td>
-                    <td style={{ padding: '9px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: r.changePct >= 0 ? 'var(--ok)' : 'var(--danger)' }}>{pct(r.changePct)}</td>
+                    <td style={{ padding: '9px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>{rupees(q?.ltp ?? r.ltp)}</td>
+                    <td style={{ padding: '9px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: (q?.changePct ?? r.changePct) >= 0 ? 'var(--ok)' : 'var(--danger)' }}>{pct(q?.changePct ?? r.changePct)}</td>
                     <td style={{ padding: '9px 10px', whiteSpace: 'nowrap' }}>
                       <Pill color={sideColor(r.setup.side)}>{r.setup.side}</Pill>{' '}
                       <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>{r.setup.style.toLowerCase()}</span>
                     </td>
                     <td style={{ padding: '9px 10px', textAlign: 'right', fontWeight: 700, color: qualityColor(r.setup.quality) }}>{r.setup.quality}</td>
-                    <td style={{ padding: '9px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{num(r.setup.rewardRisk)}</td>
+                    <td style={{ padding: '9px 10px', textAlign: 'right', fontFamily: 'monospace' }}>{num(lp.rewardRisk)}</td>
                     <td style={{ padding: '9px 10px', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
-                      <div>
-                        <span style={{ fontWeight: 600 }}>{num(r.setup.entry)}</span> / <span style={{ color: 'var(--danger)' }}>{num(r.setup.stopLoss)}</span> / <span style={{ color: 'var(--ok)' }}>{num(r.setup.target)}</span>
+                      {lp.playedOut && (
+                        <div style={{ fontSize: 10, color: 'var(--danger)', fontWeight: 700, marginBottom: 2 }}>Played out — price {lp.playedOut}</div>
+                      )}
+                      <div style={{ opacity: lp.playedOut ? 0.55 : 1 }}>
+                        <span style={{ fontWeight: 600 }}>{num(lp.entry)}</span> / <span style={{ color: 'var(--danger)' }}>{num(r.setup.stopLoss)}</span> / <span style={{ color: 'var(--ok)' }}>{num(r.setup.target)}</span>
                       </div>
-                      {r.setup.signalEntry && Math.abs(r.setup.signalEntry - r.setup.entry) >= 0.05 ? (
+                      {r.setup.signalEntry && Math.abs(r.setup.signalEntry - lp.entry) >= 0.05 ? (
                         <div style={{ fontSize: 10, color: 'var(--accent)', marginTop: 2 }}>
                           Trigger: ₹{num(r.setup.signalEntry)}
                         </div>
@@ -281,7 +333,8 @@ export default function MarketScanner({ catalog, onAnalyze, onWatch }: {
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

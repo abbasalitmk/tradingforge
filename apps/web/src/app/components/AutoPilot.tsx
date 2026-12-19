@@ -455,11 +455,14 @@ export default function AutoPilot({
   engine = 'equity',
   hideStrategyLab = false,
   remoteModels = [],
+  afterStatus,
   onToast,
 }: {
   engine?: 'equity' | 'fno';
   hideStrategyLab?: boolean;
   remoteModels?: string[];
+  /** Rendered right under the status panel (the Equity desk puts its positions here). */
+  afterStatus?: React.ReactNode;
   onToast: (msg: string, kind?: 'ok' | 'error') => void;
 }) {
   const isFno = engine === 'fno';
@@ -735,7 +738,11 @@ export default function AutoPilot({
         )}
       </Panel>
 
+      {afterStatus}
+
       <Panel
+        collapsible
+        collapseKey={`${engine}:entry-rules`}
         title={`${engineLabel} Entry Rules`}
         subtitle={`Isolated rules for the ${engineLabel} engine. Every rule must pass before ${engineLabel} opens a trade.`}
         right={
@@ -1113,6 +1120,8 @@ export default function AutoPilot({
           });
           return (
             <Panel
+              collapsible
+              collapseKey={`${engine}:decision-log`}
               title={`${engineLabel} Decision Log`}
               subtitle={`Filter ${engineLabel} autonomous decisions cleanly by LIVE (Real ₹) vs PAPER (Simulated) — latest first.`}
               right={
@@ -1229,6 +1238,8 @@ export default function AutoPilot({
       )}
 
       <Panel
+        collapsible
+        collapseKey={`${engine}:ranking`}
         title={`${rankingTab === 'INTRADAY' ? 'Intraday' : rankingTab === 'SWING' ? 'Swing' : 'F&O'} Strategy Ranking → LIVE Top ${live.auto.liveTopStrategies}`}
         subtitle={rankingTab === 'INTRADAY'
           ? (live.auto.liveFromPaper
@@ -1258,6 +1269,8 @@ export default function AutoPilot({
 
       {!isFno && (
       <Panel
+        collapsible
+        collapseKey={`${engine}:filter-study`}
         title="LIVE Filter Study"
         subtitle="Aggressive PAPER takes trades LIVE's market filters would block and tags them. Comparing those trades with the rest shows whether each filter protects LIVE or only costs it trades (verdict after 20 trades on each side)."
       >
@@ -1296,6 +1309,8 @@ export default function AutoPilot({
 
       {!isFno && (
       <Panel
+        collapsible
+        collapseKey={`${engine}:slot-study`}
         title="LIVE Time-of-Day Study"
         subtitle="Closed cash intraday trades LIVE's other filters would have taken, grouped by the half-hour they entered. A half-hour with 20+ trades that lost (≤ −0.15R a trade, PF < 0.8) pauses LIVE there while PAPER keeps testing it."
       >
@@ -1349,6 +1364,8 @@ export default function AutoPilot({
         });
         return (
           <Panel
+            collapsible
+            collapseKey={`${engine}:deep-analysis`}
             title={`${engineLabel} Closed-Trade Deep Analysis`}
             subtitle="Automatic post-close inspection of execution slippage, charges as % of 1R risk, MFE capture, and target distance — separated by LIVE vs PAPER."
             right={
