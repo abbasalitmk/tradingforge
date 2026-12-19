@@ -179,6 +179,8 @@ export interface PersistedEngineUnitSettings {
   strategyMode?: AutoTradingStrategyMode;
   watchlistExtra?: Array<{ instrumentKey: string; symbol: string; name: string }>;
   fnoConfig?: FnoEngineConfig;
+  /** OFF engines run no analysis, scans, chains or subscriptions (see `powerStatus`). */
+  power?: 'ON' | 'OFF';
 }
 
 export interface EngineUnitDeps {
@@ -230,6 +232,12 @@ export class EngineUnit {
   fnoConfig: FnoEngineConfig;
 
   manualHalt = false;
+  /**
+   * OFF: no analysis cycle, universe scans, candle warmup, option chains or
+   * feed subscriptions for this engine. Open positions are still managed until
+   * they close (`DRAINING`).
+   */
+  power: 'ON' | 'OFF' = 'ON';
   private readonly actingByBroker: Record<BrokerId, boolean> = { PAPER: false, UPSTOX: false };
   /** True while this broker (or the active broker by default) is executing an autonomous entry. */
   isActing(broker: BrokerId = this.trader.activeBroker): boolean {
@@ -346,6 +354,17 @@ export class EngineUnit {
       onClosed: (p) => deps.onPositionClosed(this.id, p),
       ...(deps.log ? { log: deps.log } : {}),
     });
+  }
+
+  /** Open positions on either broker. */
+  openCount(): number {
+    return this.trader.live('PAPER').length + this.trader.live('UPSTOX').length;
+  }
+
+  /** ON, DRAINING (OFF but still managing open positions), or OFF. */
+  powerStatus(): 'ON' | 'DRAINING' | 'OFF' {
+    if (this.power === 'ON') return 'ON';
+    return this.openCount() > 0 ? 'DRAINING' : 'OFF';
   }
 
   /** Effective execution mode right now (handles session-end arm expiry automatically). */
@@ -583,6 +602,7 @@ export class EngineUnit {
       ...(this.id === 'equity' ? { strategyMode: this.strategyMode } : {}),
       ...(this.id === 'equity' && extra?.watchlistExtra ? { watchlistExtra: extra.watchlistExtra } : {}),
       ...(this.id === 'fno' ? { fnoConfig: { ...this.fnoConfig, symbols: [...this.fnoConfig.symbols] } } : {}),
+      power: this.power,
     };
   }
 
@@ -613,6 +633,8 @@ export class EngineUnit {
       const l = EngineLimitsSchema.safeParse(saved.limits);
       if (l.success) this.limits = l.data;
     }
+
+    if (saved.power === 'ON' || saved.power === 'OFF') this.power = saved.power;
 
     if (this.id === 'equity' && saved.strategyMode) {
       this.strategyMode = saved.strategyMode;

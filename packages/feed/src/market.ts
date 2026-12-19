@@ -395,6 +395,11 @@ export class MarketFeed extends EventEmitter {
     await this.connect();
   }
 
+  /** Every instrument currently subscribed, in any mode. */
+  subscribedKeys(): string[] {
+    return [...this.subscriptions.keys()];
+  }
+
   get subscribedCount(): number {
     return this.subscriptions.size;
   }

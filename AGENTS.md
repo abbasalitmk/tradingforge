@@ -23,4 +23,4 @@ Any AI assistant working on this repository (Antigravity, Claude, Gemini, Codex,
   ```bash
   npx tsc --noEmit && npx tsc --noEmit -p apps/web/tsconfig.json && npx vitest run
   ```
-- **Safe Deploy Windows:** Deploy only before `09:15 IST` or after `15:35 IST` (never restart containers while LIVE positions are open).
+- **Safe Deploy Windows:** Deploy only before `09:15 IST` or after `15:35 IST` (never restart containers while LIVE positions are open). When the US engine has LIVE positions, also avoid its session (`19:00–02:35 IST`): it has no broker-side stops, so a restart leaves them unprotected until the engine is back.

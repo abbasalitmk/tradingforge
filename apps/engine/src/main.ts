@@ -7,7 +7,7 @@ import {
   type EngineId, type Paise, type Candle, type Tick, type Side, type Signal, type SizingMode, type Mode, type Product, type PositionId, pctOf, computeIndianCharges,
 } from '@tradeforger/core';
 import { db, audit, closeDb, runMigrations } from '@tradeforger/db';
-import { CANDLE_CHAIN_LIMITS, TokenStore, UpstoxClient } from '@tradeforger/upstox';
+import { CANDLE_CHAIN_LIMITS, TokenStore, UpstoxClient, UpstoxUsClient } from '@tradeforger/upstox';
 import { type BrokerId } from '@tradeforger/broker';
 import {
   fire, type KillLevel,
@@ -46,6 +46,11 @@ import {
   type AutoLogEntry, type ClaudeLogEntry, type PersistedEngineUnitSettings, type SharedRiskInputs, type SignalWithAi,
 } from './engine-unit.ts';
 import { TransportGuard } from './transport-guard.ts';
+import { UsEngine } from './us/engine.ts';
+import { AlpacaUsData, YahooUsData, type UsMarketData } from './us/data.ts';
+import { PgUsStore } from './us/store.ts';
+import { loadUsMaster } from './us/universe.ts';
+import { usRoute } from './us/routes.ts';
 
 const clock = SystemClock;
 let cfg: EngineConfig;
@@ -175,6 +180,26 @@ const activeAiEngines = [
   cfg.ANTHROPIC_API_KEY ? `Claude (${CLAUDE_MODEL}, equity entry verification)` : null,
 ].filter(Boolean);
 console.log(`✓ AI Consensus Engine active: ${activeAiEngines.join(' + ')}`);
+
+// ─────────────────────────────── US stocks engine ───────────────────────────────
+
+/** Separate, self-contained engine for Upstox US stocks (docs/US-ENGINE-PLAN.md). OFF = no timers, no calls. */
+const usStore = new PgUsStore(sql);
+const usData: UsMarketData = (() => {
+  if (cfg.TF_US_DATA === 'alpaca') {
+    if (cfg.ALPACA_KEY_ID && cfg.ALPACA_SECRET_KEY) return new AlpacaUsData(cfg.ALPACA_KEY_ID, cfg.ALPACA_SECRET_KEY);
+    console.warn('[us] TF_US_DATA=alpaca without ALPACA_KEY_ID / ALPACA_SECRET_KEY — using Yahoo');
+  }
+  return new YahooUsData();
+})();
+const usEngine = new UsEngine({
+  clock,
+  data: usData,
+  store: usStore,
+  api: new UpstoxUsClient(client.http, clock),
+  loadMaster: () => loadUsMaster(),
+  powerOnByDefault: cfg.TF_US_ENABLED,
+});
 
 // ─────────────────────────────── shared runtime state ───────────────────────────────
 
@@ -1410,6 +1435,70 @@ async function disarmEngine(engine: EngineUnit, payload: Record<string, unknown>
     : { mode };
 }
 
+/** Equity and F&O both powered OFF with nothing open: the NSE feed, polling and account refresh sleep. */
+function indianEnginesIdle(): boolean {
+  return allEngines().every((e) => e.power === 'OFF') && allLivePositions().length === 0;
+}
+
+/** Drop feed subscriptions no powered engine or open position needs; add back the ones it does. */
+function syncFeedToPower(): void {
+  const wanted = new Set(trackedFeedKeys());
+  const extra = feed.subscribedKeys().filter((k) => !wanted.has(k));
+  if (extra.length > 0) feed.unsubscribe(extra);
+  const have = new Set(feed.subscribedKeys());
+  const missing = [...wanted].filter((k) => !have.has(k));
+  if (missing.length > 0 && feed.isConnected) feed.subscribe(missing, 'full');
+  if (indianEnginesIdle() && feed.isConnected) {
+    console.log('[feed] Equity and F&O are both OFF — closing the market WebSocket');
+    void feed.closeGracefully();
+  }
+}
+
+/**
+ * Engine power. OFF stops auto-trading, disarms LIVE and skips the engine's
+ * analysis, scans, warmup, option chains and subscriptions; open positions
+ * stay managed (DRAINING) unless `flatten` exits them now.
+ */
+async function setEnginePower(eng: EngineUnit, on: boolean, flatten: boolean): Promise<Record<string, unknown>> {
+  let flattened = 0;
+  if (on) {
+    eng.power = 'ON';
+  } else {
+    eng.power = 'OFF';
+    eng.auto = { ...eng.auto, enabled: false };
+    if (eng.arm.mode !== 'PAPER') await disarmEngine(eng, { reason: 'power OFF' });
+    if (flatten) flattened = await eng.trader.flattenAll();
+  }
+  await audit(sql, { kind: 'MODE_CHANGE', actor: 'user', mode: eng.currentMode(), payload: { engine: eng.id, power: eng.power, flatten } });
+  persistSettings(eng.id);
+  syncFeedToPower();
+  if (on && isMarketFeedWindow(clock.now()) && !feed.isConnected && !transport.isForcedHttp && feed.refusalWaitMs() === 0) {
+    void feed.connect().catch((e) => console.warn('[feed] power-on connect failed:', e instanceof Error ? e.message : e));
+  }
+  console.log(`[power:${eng.id}] ${eng.powerStatus()}${flattened ? ` — flattened ${flattened}` : ''}`);
+  return { engine: eng.id, power: eng.power, status: eng.powerStatus(), open: eng.openCount(), flattened };
+}
+
+/** Compact US engine status for /state, /health and the telemetry stream; full view at /engines/us/state. */
+function usSummary(): Record<string, unknown> {
+  return {
+    power: usEngine.power,
+    status: usEngine.status(),
+    mode: usEngine.mode(),
+    autoTrading: usEngine.autoTrade,
+    halt: usEngine.halt,
+    marketOpen: usEngine.calendar.isOpen(),
+    openPositions: usEngine.openPositions().length,
+    pnlTodayUsd: usEngine.todayPnl(),
+  };
+}
+
+const powerView = () => ({
+  equity: equity?.powerStatus() ?? 'ON',
+  fno: fno?.powerStatus() ?? 'ON',
+  us: usEngine.status(),
+});
+
 const FNO_AUTO_REFRESH_MS = 10 * 60_000;
 const MAX_EFFECTIVE_FNO_SYMBOLS = 25;
 const fnoAutoUniverse = {
@@ -2359,6 +2448,7 @@ async function runEngineCycle(engine: EngineUnit): Promise<void> {
   if (engine.reconcileArmExpiry()) {
     console.log(`[mode:${engine.id}] LIVE arm expired at session end — switched back to PAPER`);
   }
+  if (engine.power === 'OFF') return;
   engine.rollAutoDay();
   const batch = targetsThisCycle(engine.id);
   const activeBroker = engine.trader.activeBroker;
@@ -2573,12 +2663,15 @@ let pollingInProgress = false;
 const QUOTE_BATCH = 500;
 
 function trackedFeedKeys(): string[] {
+  // A powered-OFF engine subscribes nothing but the positions it still holds.
+  const eqOn = equity?.power !== 'OFF';
+  const fnoOn = fno?.power !== 'OFF';
   return [...new Set([
-    MARKET_KEY,
-    ...watchlist.keys(),
-    ...(fno?.fnoConfig.deskEnabled || !fno?.isLive() ? fnoDesk.feedKeys() : []),
-    ...(shared.focus?.instrumentKey ? [shared.focus.instrumentKey] : []),
-    ...(shared.singleTarget?.instrumentKey ? [shared.singleTarget.instrumentKey] : []),
+    ...(eqOn || fnoOn ? [MARKET_KEY] : []),
+    ...(eqOn ? watchlist.keys() : []),
+    ...(fnoOn && (fno?.fnoConfig.deskEnabled || !fno?.isLive()) ? fnoDesk.feedKeys() : []),
+    ...(eqOn && shared.focus?.instrumentKey ? [shared.focus.instrumentKey] : []),
+    ...(eqOn && shared.singleTarget?.instrumentKey ? [shared.singleTarget.instrumentKey] : []),
     ...allLivePositions().map((p) => p.instrumentKey),
   ])];
 }
@@ -2646,6 +2739,7 @@ function startLoops(): void {
   setInterval(() => {
     const mins = istMinutes(clock.now());
     if (mins < SESSION.OPEN - 15 || mins > SESSION.CLOSE + 15) return;
+    if (indianEnginesIdle()) return;
     const now = clock.ms();
     const staleness = shared.lastTickMs === null ? Infinity : now - shared.lastTickMs;
 
@@ -2723,6 +2817,7 @@ function startLoops(): void {
 
   // The day's movers for Equity, from 09:20–14:45 in LIVE, or all intraday market hours (09:15–15:05) in PAPER.
   const runUniverseSweep = () => {
+    if (equity.power === 'OFF') return;
     const mins = istMinutes(clock.now());
     const due = clock.ms() - autoUniverse.attemptedAt >= AUTO_UNIVERSE_REFRESH_MS;
     const inWin = !equity.isLive()
@@ -2750,7 +2845,7 @@ function startLoops(): void {
   void refreshAccount();
   setInterval(() => {
     const mins = istMinutes(clock.now());
-    if (mins >= SESSION.OPEN - 15 && mins <= SESSION.CLOSE) void refreshAccount();
+    if (mins >= SESSION.OPEN - 15 && mins <= SESSION.CLOSE && !indianEnginesIdle()) void refreshAccount();
   }, 60_000);
 
   // Live fills are pulled independently per engine; the portfolio stream makes them arrive sooner.
@@ -2777,6 +2872,10 @@ function startLoops(): void {
   // 00:00–05:30 IST nightly feeder maintenance never causes 1006/502 slot leaks, and reconnect at 08:55 IST.
   setInterval(() => {
     const inFeedWin = isMarketFeedWindow(clock.now());
+    if (inFeedWin && indianEnginesIdle()) {
+      if (feed.isConnected) void feed.closeGracefully();
+      return;
+    }
     if (!inFeedWin) {
       if (feed.isConnected) {
         console.log('[feed] market closed (outside 08:55–15:40 IST) — closing WebSocket cleanly until next session');
@@ -2796,6 +2895,7 @@ function startLoops(): void {
     const today = istDateKey(clock.now());
     const needsNifty = (historyCache.get(MARKET_KEY)?.length ?? 0) === 0;
     if (mins < SESSION.OPEN - 10 || mins > SESSION.CLOSE) return;
+    if (indianEnginesIdle()) return;
     if (warmupDay !== today && !seedingWarmup) {
       void seedWarmupCandles().catch((e) => console.error('[warmup] daily reseed', e));
     } else if (needsNifty && !seedingWarmup) {
@@ -2805,6 +2905,7 @@ function startLoops(): void {
 
   // Option chains + F&O Auto-Universe during market hours; respects live-editable fno.fnoConfig.chainRefreshSec & REST budget guard.
   const runFnoAutoSweep = () => {
+    if (fno.power === 'OFF') return;
     const mins = istMinutes(clock.now());
     const inWin = mins >= SESSION.OPEN + 2 && mins < SESSION.SQUARE_OFF;
     const due = clock.ms() - fnoAutoUniverse.attemptedAt >= FNO_AUTO_REFRESH_MS;
@@ -2822,6 +2923,7 @@ function startLoops(): void {
   setInterval(() => {
     const mins = istMinutes(clock.now());
     if (mins < SESSION.OPEN - 5 || mins > SESSION.CLOSE) return;
+    if (fno.power === 'OFF') return;
     if (!fno.fnoConfig.deskEnabled && fno.isLive()) return;
     const intervalMs = Math.max(15, fno.fnoConfig.chainRefreshSec) * 1000;
     if (clock.ms() - lastFnoChainRefreshMs < intervalMs) return;
@@ -2879,7 +2981,9 @@ function startLoops(): void {
           unrealisedPnl: paiseToRupees(fnoSnap.unrealisedPnlPaise),
           trips: fnoV.trips.map((t) => t.id),
         },
+        us: usSummary(),
       },
+      power: powerView(),
       transport: transport.diagnostics(feed, portfolioFeed, client.http.limiterStats(), shared.lastTickMs),
     });
   }, 1_500);
@@ -3245,6 +3349,8 @@ function engineStateView(eng: EngineUnit): Record<string, unknown> {
   const capPaise = eng.capitalPaise(account.capitalPaise);
   return {
     id: eng.id,
+    power: eng.power,
+    powerStatus: eng.powerStatus(),
     mode: eng.currentMode(),
     baseMode: eng.arm.mode,
     isArmed: eng.isLive(),
@@ -3480,7 +3586,9 @@ const server = createServer(async (req, res) => {
       engines: {
         equity: { mode: equity.currentMode(), autoTrading: equity.auto.enabled, allowEntries: eqV.allowEntries, trips: eqV.trips.map((t) => t.id) },
         fno: { mode: fno.currentMode(), autoTrading: fno.auto.enabled, allowEntries: fnoV.allowEntries, trips: fnoV.trips.map((t) => t.id) },
+        us: usSummary(),
       },
+      power: powerView(),
       transport: transport.diagnostics(feed, portfolioFeed, client.http.limiterStats(), shared.lastTickMs),
     });
   }
@@ -3567,7 +3675,9 @@ const server = createServer(async (req, res) => {
       engines: {
         equity: engineStateView(equity),
         fno: engineStateView(fno),
+        us: usSummary(),
       },
+      power: powerView(),
       transport: transport.diagnostics(feed, portfolioFeed, client.http.limiterStats(), shared.lastTickMs),
       ai: {
         localModels: 3,
@@ -3666,6 +3776,22 @@ const server = createServer(async (req, res) => {
     return json(200, { trades, summary });
   }
 
+  if (url.pathname.startsWith('/engines/us/')) {
+    const r = await usRoute(usEngine, usStore, req.method ?? 'GET', url.pathname, async () => {
+      try {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        const str = Buffer.concat(chunks).toString('utf8');
+        return str ? (JSON.parse(str) as Record<string, unknown>) : {};
+      } catch {
+        return null;
+      }
+    });
+    if (r) return json(r[0], r[1]);
+  }
+
+  if (url.pathname === '/engines/power' && req.method === 'GET') return json(200, powerView());
+
   if (req.method !== 'POST') return json(404, { error: 'not found' });
 
   let body: Record<string, unknown> = {};
@@ -3728,6 +3854,18 @@ const server = createServer(async (req, res) => {
       fnoConfig: fno.fnoConfig,
       fno: { ...(fnoDesk.snapshot(fno.fnoConfig.deskEnabled) as Record<string, unknown>), autoUniverse: fnoAutoUniverseView() },
     });
+  }
+
+  // Power: `/engines/equity/power`, `/engines/fno/power`, or `/engines/power` for all three (US included).
+  const powerMatch = /^\/engines(?:\/(equity|fno))?\/power$/.exec(url.pathname);
+  if (powerMatch) {
+    const on = typeof body['power'] === 'string' ? body['power'].toUpperCase() === 'ON' : body['on'] === true;
+    const flatten = body['flatten'] === true;
+    const targets = powerMatch[1] ? [engineFor(powerMatch[1] as EngineId)] : allEngines();
+    const results: Record<string, unknown>[] = [];
+    for (const e of targets) results.push(await setEnginePower(e, on, flatten));
+    if (!powerMatch[1]) results.push({ engine: 'us', power: on ? 'ON' : 'OFF', ...(await usEngine.setPower(on, { flatten })) });
+    return json(200, { engines: results, power: powerView() });
   }
 
   // Resolve engine-scoped route prefix `/engines/(equity|fno)/*` or fall back to legacy global path.
@@ -4057,6 +4195,10 @@ const server = createServer(async (req, res) => {
       for (const e of affected) {
         if (e.arm.mode === 'LIVE') e.disarmToPaper();
       }
+      // The US engine has no exchange kill switch: flatten it in software.
+      if (scope === 'ALL' || usEngine.isLive() || usEngine.openPositions('UPSTOX').length > 0) {
+        await usEngine.kill('user (global kill)').catch((e) => console.error('[us] kill failed', e));
+      }
       return result.errors.length > 0
         ? json(500, { error: `kill switch ${level} partially failed: ${result.errors.join('; ')}`, scope, result })
         : json(200, { fired: level, scope, affected: affected.map((e) => e.id), result });
@@ -4329,8 +4471,10 @@ async function main(): Promise<void> {
   await restoreSettings();
   // Before the loops start: nothing may enter until every journaled position is accounted for.
   await recoverPositions();
+  await usEngine.init();
+  console.log(`[power] equity ${equity.powerStatus()} · fno ${fno.powerStatus()} · us ${usEngine.status()}`);
 
-  if (fno.fnoConfig.deskEnabled || !fno.isLive() || fno.fnoConfig.symbols.length > 0) {
+  if (fno.power === 'ON' && (fno.fnoConfig.deskEnabled || !fno.isLive() || fno.fnoConfig.symbols.length > 0)) {
     const err = await syncFnoDeskFromConfig();
     if (err) {
       console.error('[fno] disabled —', err);
@@ -4340,11 +4484,15 @@ async function main(): Promise<void> {
     }
   }
 
-  await seedWarmupCandles();
-  await pollQuotesOnce();
+  if (!indianEnginesIdle()) {
+    await seedWarmupCandles();
+    await pollQuotesOnce();
+  }
   startLoops();
 
-  if (isMarketFeedWindow(clock.now())) {
+  if (indianEnginesIdle()) {
+    console.log('[feed] Equity and F&O are powered OFF — no market WebSocket');
+  } else if (isMarketFeedWindow(clock.now())) {
     try {
       await feed.connect();
     } catch (err) {
@@ -4379,6 +4527,7 @@ const shutdown = async (sig: string): Promise<void> => {
       fnoOpen: fno?.trader.live().length ?? 0,
     },
   });
+  usEngine.stop();
   // Close frames let Upstox free both connection slots now, not at its own timeout.
   await Promise.allSettled([feed.closeGracefully(), portfolioFeed.closeGracefully()]);
   server.close();

@@ -65,6 +65,15 @@ TradeForger runs a **single-process, dual-engine trading daemon** (`apps/engine`
 6. **Verified Token Promotion Webhook:**
    - `POST /hooks/token` validates any candidate `access_token` against Upstox `/v2/user/profile` before promoting it into `TokenStore`, persisting `0o600` to `trading_token.json`, and reconnecting feeds.
 
+7. **Engine Power Switch (2026-12-19):**
+   - Every engine has `power: ON | OFF`, persisted in its `engine_state` settings (Equity/F&O default ON, US default OFF). `POST /engines/:engine/power` (`equity` | `fno` | `us`) or `POST /engines/power` for all three, body `{ power: "ON" | "OFF", flatten?: boolean }`.
+   - OFF stops auto-trading, disarms LIVE and skips that engine's analysis cycle, AI/Claude calls, universe scans, candle warmup, option chains and feed subscriptions. Open positions stay managed until they close (`DRAINING`). With Equity and F&O both OFF and nothing open, the NSE WebSocket, quote polling and account refresh sleep. A powered-OFF US engine runs no timers at all.
+8. **US Stocks Engine (`us`, 2026-12-19) — see [`US-ENGINE-PLAN.md`](US-ENGINE-PLAN.md):**
+   - Self-contained module `apps/engine/src/us/` (not an `EngineUnit`): Upstox `/v2/us` orders/funds/holdings via `UpstoxUsClient` (`packages/upstox/src/us.ts`, own 3 req/s order limiter), prices from Yahoo (default) or Alpaca because Upstox US has no market data, own tables `us_positions` / `us_trades` (migration `0017`), settings `engine_state['settings:us']`, audit rows with `engine = 'us'`.
+   - Long-only intraday, cash-only. Upstox US has no stop/bracket/GTT orders, so every exit is a software exit checked every 2 s; a LIVE position whose price goes stale > 60 s is exited. Entries are marketable LIMITs (LTP + 0.15 %). LIVE sizing uses settled cash only (no good-faith violations).
+   - Strategies run unchanged on a session-aligned "virtual IST" timeline (09:30 New York = 09:15 IST). PAPER takes every structurally valid long and tags `MARKET`, `DAILY_TREND`, `OFF_WINDOW`, `UNRANKED`, `STOP_FLOOR`, `LOW_RR`, `LOW_QUALITY`; LIVE trades only the top `liveTopStrategies` by US PAPER expectancy and re-arms every US session.
+   - US session = 20:00–02:30 IST (EST) / 19:00–01:30 IST (EDT).
+
 ---
 
 ## 3. Control Plane API Routes
@@ -87,6 +96,9 @@ TradeForger runs a **single-process, dual-engine trading daemon** (`apps/engine`
 | `POST` | `/engines/:engine/kill` | Engine-scoped `SOFT` / `HARD` / `NUCLEAR` kill (segment-isolated) |
 | `POST` | `/engines/:engine/halt/reset` | Clear `manualHalt` for that engine |
 
+### US Engine & Power Routes
+`GET /engines/us/state` · `GET|POST /engines/us/config` · `GET /engines/us/trades` · `POST /engines/us/{power,autotrade,mode/arm,mode/disarm,positions/exit,positions/resolve,kill,halt/reset}` · `GET|POST /engines/power` · `POST /engines/{equity,fno}/power`.
+
 ### Global & Legacy Routes (All Preserved)
 - `GET /state` (returns `engines: { equity, fno }`, `transport`, `ai`, plus backward-compatible top-level fields)
 - `GET /health`, `GET /stream`, `GET /auth/status`, `GET /watchlist`, `GET /fno/chain`, `GET /memory/trades?segment=EQ|FO`, `GET /research/strategies`, `GET /scan/status`
@@ -102,3 +114,4 @@ TradeForger runs a **single-process, dual-engine trading daemon** (`apps/engine`
 - `positions`: indexed by `idx_positions_one_open_per_broker_instrument (broker, instrument_key)` where non-terminal, partitioned on restart recovery by `segment = 'FO' ? fno : equity`.
 - `trade_log`: stores closed trades with `metadata.ai` and `metadata.analysis`, filterable by `segment = 'EQ' | 'FO'`.
 - `audit_log`: append-only SHA-256 hash chain (untouched).
+- `us_positions` / `us_trades`: US engine only (USD, fractional quantities); `engine_state['settings:us']` holds its config, power and auto-trade flag.

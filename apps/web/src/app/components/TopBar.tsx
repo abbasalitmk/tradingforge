@@ -5,6 +5,14 @@ import ThemeToggle from './ThemeToggle.tsx';
 import { api } from './ui.tsx';
 
 export type EngineTabId = 'equity' | 'fno';
+/** Top-level tabs: the two Indian engines plus the separate US stocks engine. */
+export type TopTabId = EngineTabId | 'us';
+
+export interface EnginePowerView {
+  equity: 'ON' | 'DRAINING' | 'OFF';
+  fno: 'ON' | 'DRAINING' | 'OFF';
+  us: 'ON' | 'DRAINING' | 'OFF';
+}
 
 export interface TopBarEngineSummary {
   mode: 'PAPER' | 'LIVE' | string;
@@ -14,6 +22,8 @@ export interface TopBarEngineSummary {
   paperOpenCount?: number;
   pnlTotal: number;
   hasTrip: boolean;
+  /** Defaults to INR. */
+  currency?: 'INR' | 'USD';
 }
 
 export interface TransportDiagnostics {
@@ -52,7 +62,9 @@ export interface TransportDiagnostics {
   };
 }
 
-const fmtPnl = (n: number): string => `${n >= 0 ? '+' : ''}₹${Math.round(n).toLocaleString('en-IN')}`;
+const fmtPnl = (n: number, currency: 'INR' | 'USD' = 'INR'): string => currency === 'USD'
+  ? `${n >= 0 ? '+' : '−'}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  : `${n >= 0 ? '+' : ''}₹${Math.round(n).toLocaleString('en-IN')}`;
 
 /**
  * Institutional 56px Global Top Bar.
@@ -67,16 +79,22 @@ export default function TopBar({
   onSelectEngine,
   equitySummary,
   fnoSummary,
+  usSummary,
+  power,
+  onPowerChanged,
   transport,
   auth,
   isOffline,
   onOpenGlobalKill,
   onToast,
 }: {
-  activeEngine: EngineTabId;
-  onSelectEngine: (tab: EngineTabId) => void;
+  activeEngine: TopTabId;
+  onSelectEngine: (tab: TopTabId) => void;
   equitySummary: TopBarEngineSummary | null;
   fnoSummary: TopBarEngineSummary | null;
+  usSummary?: TopBarEngineSummary | null;
+  power?: EnginePowerView | undefined;
+  onPowerChanged?: () => void;
   transport: TransportDiagnostics | null;
   auth?: { hasTradingToken: boolean; tradingExpiresInMs: number | null; loginUrl: string };
   isOffline: boolean;
@@ -86,7 +104,20 @@ export default function TopBar({
   const popoverId = useId();
   const [transportBusy, setTransportBusy] = useState(false);
 
-  const anyLive = equitySummary?.mode === 'LIVE' || fnoSummary?.mode === 'LIVE';
+  const anyLive = equitySummary?.mode === 'LIVE' || fnoSummary?.mode === 'LIVE' || usSummary?.mode === 'LIVE';
+  const [powerBusy, setPowerBusy] = useState(false);
+  const allOff = power ? power.equity !== 'ON' && power.fno !== 'ON' && power.us !== 'ON' : false;
+
+  const toggleAllPower = async () => {
+    const turnOn = allOff;
+    if (!turnOn && !window.confirm('Turn ALL engines OFF (Equity, F&O, US)?\n\nAuto-trading stops, LIVE is disarmed, and no analysis, scans, AI or market data run. Open positions stay managed until they close.')) return;
+    setPowerBusy(true);
+    const r = await api('/api/proxy/engines/power', { power: turnOn ? 'ON' : 'OFF' });
+    setPowerBusy(false);
+    if (!r.ok) return onToast(`Power: ${r.error}`, 'error');
+    onToast(turnOn ? 'All engines powered ON' : 'All engines powered OFF');
+    onPowerChanged?.();
+  };
 
   const triggerTransport = async (path: '/transport/retry-ws' | '/transport/force-http', body: Record<string, unknown>, msg: string) => {
     setTransportBusy(true);
@@ -96,7 +127,7 @@ export default function TopBar({
     onToast(msg, 'ok');
   };
 
-  const renderEngineTab = (id: EngineTabId, title: string, subtitle: string, sum: TopBarEngineSummary | null) => {
+  const renderEngineTab = (id: TopTabId, title: string, subtitle: string, sum: TopBarEngineSummary | null) => {
     const selected = activeEngine === id;
     const isLive = sum?.mode === 'LIVE';
     return (
@@ -144,9 +175,9 @@ export default function TopBar({
                 fontFamily: 'ui-monospace, monospace',
                 color: sum.pnlTotal > 0 ? 'var(--ok)' : sum.pnlTotal < 0 ? 'var(--danger)' : 'var(--muted)',
               }}
-              title={`${isLive ? 'LIVE (Real ₹)' : 'PAPER (Simulated)'} total P&L today`}
+              title={`${isLive ? `LIVE (Real ${sum.currency === 'USD' ? '$' : '₹'})` : 'PAPER (Simulated)'} total P&L today`}
             >
-              {fmtPnl(sum.pnlTotal)}
+              {fmtPnl(sum.pnlTotal, sum.currency)}
             </span>
             {(sum.liveOpenCount ?? 0) > 0 && (
               <span
@@ -240,11 +271,32 @@ export default function TopBar({
           <div role="tablist" aria-label="Trading engines" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             {renderEngineTab('equity', 'Equity', 'Intraday & Swing', equitySummary)}
             {renderEngineTab('fno', 'F&O', 'Futures & Options', fnoSummary)}
+            {renderEngineTab('us', 'US Stocks', power?.us === 'OFF' ? 'Powered off' : 'Upstox US', usSummary ?? null)}
           </div>
         </div>
 
         {/* Right: Transport Telemetry Popover + Auth + Kill All Live + Theme */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {power && (
+            <button
+              type="button"
+              disabled={powerBusy}
+              onClick={() => void toggleAllPower()}
+              title="Power every engine ON or OFF. OFF engines use no data, API or AI resources."
+              style={{
+                padding: '5px 10px',
+                borderRadius: 8,
+                border: `1px solid ${allOff ? 'var(--muted)' : 'var(--line)'}`,
+                background: 'var(--panel-subtle)',
+                color: allOff ? 'var(--muted)' : 'var(--fg)',
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {allOff ? 'All engines ON' : 'All engines OFF'}
+            </button>
+          )}
           <button
             type="button"
             popoverTarget={popoverId}

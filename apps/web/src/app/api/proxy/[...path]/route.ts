@@ -30,6 +30,11 @@ const GET_PATHS = new Set([
   '/engines/fno/analysis',
   '/engines/equity/auto/config',
   '/engines/fno/auto/config',
+  // US stocks engine + engine power
+  '/engines/us/state',
+  '/engines/us/config',
+  '/engines/us/trades',
+  '/engines/power',
 ]);
 
 const POST_PATHS = new Set([
@@ -89,6 +94,20 @@ const POST_PATHS = new Set([
   '/engines/fno/positions/resolve',
   '/engines/fno/kill',
   '/engines/fno/halt/reset',
+  // Engine power (one engine, or all three)
+  '/engines/power',
+  '/engines/equity/power',
+  '/engines/fno/power',
+  // US stocks engine
+  '/engines/us/power',
+  '/engines/us/config',
+  '/engines/us/autotrade',
+  '/engines/us/mode/arm',
+  '/engines/us/mode/disarm',
+  '/engines/us/positions/exit',
+  '/engines/us/positions/resolve',
+  '/engines/us/kill',
+  '/engines/us/halt/reset',
   // Transport failover controls
   '/transport/retry-ws',
   '/transport/force-http',
@@ -155,7 +174,8 @@ async function forward(
 
   const target = `${engineUrl.replace(/\/+$/, '')}${subpath}${req.nextUrl.search}`;
   const controller = new AbortController();
-  const isKill = subpath === '/kill' || subpath.endsWith('/kill');
+  // US exits wait for the fill (no broker stop orders), and power OFF may flatten: same room as a kill.
+  const isKill = subpath === '/kill' || subpath.endsWith('/kill') || subpath.endsWith('/power') || subpath === '/engines/us/positions/exit';
   const isFnoHeavyPost =
     subpath === '/engines/fno/settings' ||
     subpath === '/fno/toggle' ||

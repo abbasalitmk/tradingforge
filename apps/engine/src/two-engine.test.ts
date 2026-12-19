@@ -711,4 +711,24 @@ describe('Two-Engine Concurrency & Isolation (Equity + F&O)', () => {
     expect(restored.fnoConfig.autoUniverse).toBe(true);
     expect(restored.fnoConfig.autoUniverseSize).toBe(10);
   });
+
+  it('persists engine power and reports DRAINING only while positions are open', () => {
+    const clock = new FixedClock(new Date('2026-12-01T10:15:00+05:30'));
+    const deps = {
+      clock, cfg: makeCfg(), client: makeFakeClient().client, machine: makeMachine().machine,
+      accountCapitalPaise: () => rupeesToPaise(200_000), onDryRun: () => undefined, onPositionClosed: () => undefined,
+    };
+    const eq = new EngineUnit({ id: 'equity', ...deps });
+    expect(eq.power).toBe('ON');
+    eq.power = 'OFF';
+    expect(eq.powerStatus()).toBe('OFF');
+    const restored = new EngineUnit({ id: 'equity', ...deps });
+    restored.hydratePersisted(eq.toPersisted());
+    expect(restored.power).toBe('OFF');
+    // Settings saved before the power switch existed keep the engine ON.
+    const { power: _p, ...legacy } = eq.toPersisted();
+    const old = new EngineUnit({ id: 'equity', ...deps });
+    old.hydratePersisted(legacy);
+    expect(old.power).toBe('ON');
+  });
 });

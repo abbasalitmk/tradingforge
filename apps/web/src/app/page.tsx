@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import TopBar, { type EngineTabId, type TransportDiagnostics } from './components/TopBar.tsx';
+import TopBar, { type EngineTabId, type EnginePowerView, type TransportDiagnostics } from './components/TopBar.tsx';
+import UsDesk from './components/UsDesk.tsx';
+import EnginePower from './components/EnginePower.tsx';
 import EngineHero, { type EngineUnitSnapshot } from './components/EngineHero.tsx';
 import EquityFilterStrip, { type TradeSide } from './components/EquityFilterStrip.tsx';
 import FnoSettingsPanel, { type FnoAutoUniverseView, type FnoEngineConfig } from './components/FnoSettingsPanel.tsx';
@@ -145,7 +147,9 @@ interface EngineState {
   engines?: {
     equity: FullEngineUnitState;
     fno: FullEngineUnitState;
+    us?: { power: 'ON' | 'OFF'; status: 'ON' | 'DRAINING' | 'OFF'; mode: 'PAPER' | 'LIVE'; autoTrading: boolean; halt: string | null; marketOpen: boolean; openPositions: number; pnlTodayUsd: number };
   };
+  power?: EnginePowerView;
   transport?: TransportDiagnostics;
   ai?: {
     localModels: number;
@@ -230,6 +234,8 @@ export default function Dashboard() {
   const [activeEngine, setActiveEngine] = useState<EngineTabId>('equity');
   const [eqSubTab, setEqSubTab] = useState<EquitySubTab>('desk');
   const [fnoSubTab, setFnoSubTab] = useState<FnoSubTab>('settings');
+  /** The separate US stocks engine's tab; it has its own panel instead of the Equity/F&O workspace. */
+  const [showUs, setShowUs] = useState(false);
 
   const [state, setState] = useState<EngineState | null>(null);
   const [offlineReason, setOfflineReason] = useState<string | null>(null);
@@ -281,6 +287,9 @@ export default function Dashboard() {
     const syncFromHash = () => {
       const h = window.location.hash.slice(1).toLowerCase();
       if (!h) return;
+      const us = h === 'us' || h.startsWith('us/');
+      setShowUs(us);
+      if (us) return;
       if (h === 'fno' || h.startsWith('fno/')) {
         setActiveEngine('fno');
         const sub = h.split('/')[1] as FnoSubTab | undefined;
@@ -304,9 +313,9 @@ export default function Dashboard() {
 
   useEffect(() => {
     const sub = activeEngine === 'fno' ? fnoSubTab : eqSubTab;
-    const want = `#${activeEngine}/${sub}`;
+    const want = showUs ? '#us' : `#${activeEngine}/${sub}`;
     if (window.location.hash !== want) window.history.replaceState(null, '', want);
-  }, [activeEngine, eqSubTab, fnoSubTab]);
+  }, [activeEngine, eqSubTab, fnoSubTab, showUs]);
 
   // Poll engine state every 1.5s
   const fetchEngineState = useCallback(async () => {
@@ -380,7 +389,7 @@ export default function Dashboard() {
 
   // Load strategy records when opening Strategy Lab sub-tab
   useEffect(() => {
-    const inLab = (activeEngine === 'equity' && eqSubTab === 'lab') || (activeEngine === 'fno' && fnoSubTab === 'lab');
+    const inLab = !showUs && ((activeEngine === 'equity' && eqSubTab === 'lab') || (activeEngine === 'fno' && fnoSubTab === 'lab'));
     if (!inLab) return;
     let active = true;
     const loadRecs = async () => {
@@ -402,7 +411,7 @@ export default function Dashboard() {
       active = false;
       clearInterval(t);
     };
-  }, [activeEngine, eqSubTab, fnoSubTab]);
+  }, [activeEngine, eqSubTab, fnoSubTab, showUs]);
 
   // Announce fills and closes across BOTH engines
   useEffect(() => {
@@ -668,8 +677,25 @@ export default function Dashboard() {
   return (
     <>
       <TopBar
-        activeEngine={activeEngine}
-        onSelectEngine={setActiveEngine}
+        activeEngine={showUs ? 'us' : activeEngine}
+        onSelectEngine={(t) => {
+          setShowUs(t === 'us');
+          if (t !== 'us') setActiveEngine(t);
+        }}
+        usSummary={
+          state?.engines?.us
+            ? {
+                mode: state.engines.us.mode,
+                autoTrading: state.engines.us.autoTrading,
+                openCount: state.engines.us.openPositions,
+                pnlTotal: state.engines.us.pnlTodayUsd,
+                currency: 'USD',
+                hasTrip: state.engines.us.halt !== null,
+              }
+            : null
+        }
+        power={state?.power}
+        onPowerChanged={() => void fetchEngineState()}
         equitySummary={
           equityEngine
             ? {
@@ -774,8 +800,18 @@ export default function Dashboard() {
           refreshing={manualRefreshing}
         />
 
-        {/* Active Engine Hero Control Strip */}
-        <EngineHero
+        {showUs && <UsDesk onToast={showToast} />}
+
+        {/* Active Engine Power + Hero Control Strip */}
+        {!showUs && (
+          <EnginePower
+            engine={activeEngine}
+            status={state?.power?.[activeEngine]}
+            onDone={() => void fetchEngineState()}
+            onToast={showToast}
+          />
+        )}
+        {!showUs && <EngineHero
           engine={activeEngine}
           snapshot={currentUnit}
           auth={state?.auth}
@@ -785,10 +821,10 @@ export default function Dashboard() {
           onResetHalt={() => void handleResetHalt(activeEngine)}
           onModeChanged={() => void fetchEngineState()}
           onToast={showToast}
-        />
+        />}
 
         {/* ════════════════════ TAB 1: EQUITY (INTRADAY & SWING) ════════════════════ */}
-        {activeEngine === 'equity' && (
+        {!showUs && activeEngine === 'equity' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <nav
               role="tablist"
@@ -987,7 +1023,7 @@ export default function Dashboard() {
         )}
 
         {/* ════════════════════ TAB 2: F&O (FUTURES & OPTIONS) ════════════════════ */}
-        {activeEngine === 'fno' && (
+        {!showUs && activeEngine === 'fno' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <nav
               role="tablist"

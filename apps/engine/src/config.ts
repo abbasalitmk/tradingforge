@@ -73,6 +73,13 @@ const schema = z.object({
   TF_FNO_MAX_LOTS: z.coerce.number().int().min(1).default(2),
   TF_FNO_TIME_STOP_MIN: z.coerce.number().int().min(0).default(60),
   TF_FNO_CHAIN_REFRESH_SEC: z.coerce.number().int().min(15).default(60),
+
+  // ── US stocks engine (docs/US-ENGINE-PLAN.md). Powered OFF unless enabled here or from the dashboard.
+  TF_US_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  /** US prices: Upstox has none. Yahoo needs no key; Alpaca needs ALPACA_KEY_ID / ALPACA_SECRET_KEY. */
+  TF_US_DATA: z.enum(['yahoo', 'alpaca']).default('yahoo'),
+  ALPACA_KEY_ID: z.string().optional(),
+  ALPACA_SECRET_KEY: z.string().optional(),
 });
 
 /** Ceiling on RISK_BASED sizing's risk per trade, % of capital — env and dashboard alike. */
