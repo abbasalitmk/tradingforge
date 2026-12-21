@@ -65,6 +65,12 @@ describe('claudeEntryPayload keeps each call small', () => {
     expect(CLAUDE_SYSTEM_PROMPT.length).toBeGreaterThan(2400);
     expect(CLAUDE_SYSTEM_PROMPT).not.toMatch(/RELIANCE|\d{4}-\d{2}-\d{2}/);
   });
+
+  it('does not let Claude call a with-NIFTY entry at the day extreme a chase on its own', () => {
+    // 129 LIVE-like trades: fills at the day's extreme with the NIFTY +0.11R vs -0.15R (21 Dec 2026 study).
+    expect(CLAUDE_SYSTEM_PROMPT).toMatch(/never mark LATE or EXHAUSTED_MOVE for the extreme alone/);
+    expect(CLAUDE_SYSTEM_PROMPT).toMatch(/with the NIFTY behind it is strength, not a chase/);
+  });
 });
 
 describe('decisionOf keeps the asymmetry', () => {

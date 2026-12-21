@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, ledgerFor, type TradeLogEntry } from './memory.ts';
 
@@ -1151,6 +1151,19 @@ describe('claudeStudy', () => {
     expect(rows.get('REJECT')).toEqual({ verdict: 'REJECT', trades: 2, expectancyR: 0.15, winRatePct: 50, sumR: 0.3 });
     expect(rows.get('CAUTION')).toMatchObject({ trades: 1, expectancyR: -1.2, winRatePct: 0 });
     expect(rows.get('CONFIRM')).toMatchObject({ trades: 1, expectancyR: 0.8, winRatePct: 100 });
+  });
+
+  it('counts as LIVE-decidable only trades LIVE\'s other filters would take, ranking setting aside', () => {
+    const cfg: AutoConfig = { ...DEFAULT_AUTO, marketFilter: true, rankLiveEligibleOnly: false, claudeMode: 'BOTH' };
+    const meta = { style: 'INTRADAY', segment: 'EQ' as const, stopPct: 1.0 };
+    // Bought against a falling NIFTY: LIVE never sees it, whatever Claude said.
+    expect(claudeDecidesInLive(['MARKET', 'CLAUDE_REJECT'], cfg, meta)).toBe(false);
+    // Claude's own reject is the verdict being judged, not a reason to drop the trade.
+    expect(claudeDecidesInLive(['CLAUDE_REJECT'], cfg, meta)).toBe(true);
+    // A filter LIVE does not enforce (relativeStrength off) leaves it decidable.
+    expect(claudeDecidesInLive(['REL_STRENGTH'], cfg, meta)).toBe(true);
+    // A stop under LIVE's floor is not a LIVE trade.
+    expect(claudeDecidesInLive([], cfg, { ...meta, stopPct: 0.5 })).toBe(false);
   });
 
   it('reports empty verdicts with null averages', () => {

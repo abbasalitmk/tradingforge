@@ -132,6 +132,7 @@ export default function ClaudePanel({
   stats,
   entries,
   study = [],
+  studyLive = [],
   engineMode,
   onSaved,
   onToast,
@@ -140,6 +141,8 @@ export default function ClaudePanel({
   stats?: ClaudeStatsView;
   entries: ClaudeLogEntry[];
   study?: ClaudeStudyRow[];
+  /** Only trades LIVE's other filters would have taken: what Claude would actually decide in LIVE. */
+  studyLive?: ClaudeStudyRow[];
   engineMode?: string;
   onSaved: () => void;
   onToast: (msg: string, kind?: 'ok' | 'error') => void;
@@ -237,6 +240,18 @@ export default function ClaudePanel({
                 {r.verdict}: {r.trades} trades{r.expectancyR !== null ? ` · ${r.expectancyR >= 0 ? '+' : ''}${r.expectancyR.toFixed(2)}R avg · ${r.winRatePct}% win` : ''}
               </Pill>
             ))}
+          </div>
+          <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)', margin: '8px 0 4px' }}>
+            LIVE-eligible trades only — the trades Claude would decide in LIVE (aggressive PAPER's against-NIFTY trades left out; judge Claude on this row)
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {studyLive.some((r) => r.trades > 0)
+              ? studyLive.map((r) => (
+                <Pill key={r.verdict} color={VERDICT_COLOR[r.verdict]}>
+                  {r.verdict}: {r.trades} trades{r.expectancyR !== null ? ` · ${r.expectancyR >= 0 ? '+' : ''}${r.expectancyR.toFixed(2)}R avg · ${r.winRatePct}% win` : ''}
+                </Pill>
+              ))
+              : <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>No LIVE-eligible trades with a Claude verdict yet.</span>}
           </div>
         </div>
       )}

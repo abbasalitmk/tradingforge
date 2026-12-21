@@ -36,7 +36,7 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, repriceToMarket, shouldRetestEntry, computeSectorBreadth,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, repriceToMarket, shouldRetestEntry, computeSectorBreadth,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
@@ -1857,6 +1857,8 @@ let pooledTargetR: number | null = null;
 let filterStudyRows: FilterStudyRow[] = [];
 /** Closed equity trades by Claude's verdict at entry. */
 let claudeStudyRows: ClaudeStudyRow[] = [];
+/** The same, over trades LIVE's other filters would have taken: what Claude would decide in LIVE. */
+let claudeStudyLiveRows: ClaudeStudyRow[] = [];
 /** How LIVE-eligible cash intraday entries did by half-hour of entry; weak slots pause LIVE (`slotFilter`). */
 let slotStudyRows: SlotStudyRow[] = [];
 /** Recent LIVE-eligible trades the slot study weighs, so a slot that recovers reopens. */
@@ -1992,9 +1994,12 @@ async function refreshStrategyRecords(): Promise<void> {
       : tags;
     return { rMultiple: t.rMultiple!, paperSkipped: effectiveTags };
   }));
-  claudeStudyRows = claudeStudy(all
-    .filter((t) => t.segment === 'EQ' && t.rMultiple !== null && t.claudeVerdict)
-    .map((t) => ({ rMultiple: t.rMultiple!, netPnl: t.netPnl, claudeVerdict: t.claudeVerdict ?? null })));
+  const claudeTrades = all.filter((t) => t.segment === 'EQ' && t.rMultiple !== null && t.claudeVerdict);
+  const asClaudeRow = (t: TradeLogEntry) => ({ rMultiple: t.rMultiple!, netPnl: t.netPnl, claudeVerdict: t.claudeVerdict ?? null });
+  claudeStudyRows = claudeStudy(claudeTrades.map(asClaudeRow));
+  claudeStudyLiveRows = equity
+    ? claudeStudy(claudeTrades.filter((t) => claudeDecidesInLive(t.paperSkipped, equity.auto, tradeMeta(t))).map(asClaudeRow))
+    : [];
   // The slot study judges each half-hour on trades LIVE's own strategies & filters would have taken
   // (ignoring its own WEAK_SLOT tag so a paused slot can collect evidence to reopen). Excluding
   // unpromoted/losing strategies prevents non-LIVE drags (e.g. ORB_SUPERTREND) from falsely pausing
@@ -3499,6 +3504,7 @@ function engineAnalysisView(eng: EngineUnit): Record<string, unknown> {
     pooledTargetR,
     filterStudy: filterStudyRows,
     claudeStudy: claudeStudyRows,
+    claudeStudyLive: claudeStudyLiveRows,
     slotStudy: slotStudyRows,
     recentTradeAnalyses: recentTradeAnalyses.filter((t) => (eng.id === 'fno' ? t.segment === 'FO' : t.segment !== 'FO')),
   };

@@ -117,6 +117,7 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
 | **2026-12-16** | Claude (audited 12-18) | `0` (not armed) | `13` / `23%` / `-0.165R` / — / `-₹8,571` | `0` (option-chain gate bug) | `c22d32a`, `375061d`, PAPER `STOP_FLOOR` | WS 403 all day; F&O starved by budget bug (fixed) |
 | **2026-12-17** | Claude (audited 12-18) | `0` (not armed) | `22` / `36%` / `-0.317R` / — / `-₹27,289` | `2` / `50%` / `-0.36R` / `-₹447` | `d64ea8b`, `4df3ef4`, `e2afd3d` stall exit off | Stall exit cut 5 Supertrend winners (fixed `e2afd3d`); other losses = entries with no follow-through |
 | **2026-12-18** (post-market) | Claude | `0` (not armed) | `23` / `48%` / `-0.141R` / — / `-₹9,679` | `6` / `67%` / `+0.223R` / `+₹225` | `b92bb61` Claude Haiku (PAPER, enforced from 12:46); this entry: LIVE `minRewardRisk 1.7`, Claude PAPER tag-only + `claudeStudy` | Trail exits +3.7R vs hold; Claude 2/3 right (see entry) |
+| **2026-12-21** (post-market) | Claude | `0` (not armed) | `12` / `33%` / `-0.389R` / — / `-₹17,699` | `3` / `33%` / `+0.204R` / `+₹2,394` | Claude prompt: with-NIFTY day-extreme entries not a chase; `claudeStudyLive` (LIVE-decidable trades only) | LIVE-like trades `2` / `+1.28R`; all 9 against-NIFTY longs `-4.85R` (see entry) |
 
 ---
 
@@ -309,3 +310,35 @@ EQ PAPER closed by 14:00: 8 trades, 2 winners (`HUBTOWN +1.47R`, `INA +1.83R`), 
   1. `claudeStudy`: after ≥ 20 Claude-verified PAPER trades, REJECT avg R < CONFIRM avg R by ≥ 0.2R on leave-one-day-out → then consider `claudeMode: BOTH` for LIVE. If REJECT ≥ CONFIRM, Claude adds nothing; keep it PAPER-only or off.
   2. LIVE-eligible shadow trades (R:R ≥ 1.7, with NIFTY) average ≥ 0R; `LOW_RR`-tagged PAPER trades (1.55–1.7) keep averaging below untagged.
   3. With-NIFTY vs `MARKET`-tagged guarded PAPER: re-check the Dec 15–18 reversal on Dec 19–24 data before any filter talk.
+
+---
+
+### 2026-12-21 (Post-Market, 19:45 IST) — Every trade replayed on Upstox 1-min candles; Claude graded on all 25 calls (Model: Claude)
+- **KPIs:** EQ LIVE: **not armed** (no `ARM` in `audit_log`). EQ PAPER `12` / `33%` WR / `-0.389R` / `-₹17,699`. F&O PAPER `3` / `+0.204R` / `+₹2,394`. NIFTY `-0.65%`, high at 09:15, low 14:29 — a one-way down day.
+- **Grading Dec 18 hypotheses:**
+  - [OPEN — measure was flawed, fixed today] Claude ≥ 20 trades, REJECT < CONFIRM: 17 trades (REJECT `-0.50R` 9, CAUTION `-0.42R` 7, CONFIRM `+0.73R` 1), but **all 9 REJECTs were on `MARKET`-tagged trades** LIVE never takes. See below.
+  - [CONFIRMED] `LOW_RR` below untagged: EQ today `-0.57R` (7) vs `-0.14R` (5).
+  - [REVERT the Dec 15–18 "reversal" watch] With-NIFTY vs `MARKET`: today `+0.06R` (3) vs `-0.44R` (13); Dec 1–14 `-0.07R` (203) vs `-0.36R` (140). The NIFTY filter stays; `filterStudy` MARKET = HELPS (`-0.281` vs `-0.128`, 444t).
+- **Trade-by-trade (1-min candles):**
+  - All **9 equity longs bought against the falling NIFTY** (`MARKET`): `-4.85R`; 7 lost, 6 full stops. They entered at 73–98% of the day's range after a 0.5–3.7R run-up. After the stop, none came back to entry (best after-stop move `+0.27R`, POLICYBZR) — stops were right, entries were wrong *for the market*.
+  - The 3 shorts (with the NIFTY): UJJIVANSFB `+0.73R`, IRFC `+0.55R`, REDINGTON `-1.10R` (filled at the day low, never went `+0.04R`).
+  - **LIVE rules would have taken 2 trades, `+1.28R`** (UJJIVANSFB, IRFC; IRFC's strategy is not in the LIVE top 10, so LIVE ranking: 1 trade, `+0.73R`). LIVE was not armed.
+  - Exits: actual `-4.67R` vs held-to-stop/target/EOD `≈ -4.74R` gross — not the problem. ENCUBE trailed out at 12:02 (`+0.57R`) two minutes before its target (`+1.74R`); DRREDDY PE `+0.88R` vs `+1.54R` held; INFY CE time stop saved `0.8R`. Trail variants are in the Do-Not-Repeat registry; no change.
+  - Strategies: `SUPERTREND_MOMENTUM` 4 longs `-2.43R`, `VWAP_PULLBACK` 3 longs `-1.84R`, all against the NIFTY. `VWAP_PULLBACK` fills 0.5–0.9R above VWAP are its resume-bar trigger working as coded, not a bug. Since Dec 7 both lose even with the NIFTY (`-0.20R` 20, `-0.35R` 16); neither is in the LIVE top 10.
+- **Claude — all 25 calls graded on candles (entry at the call, to stop / target / 15:05), not only the 12 that traded:**
+  - Against the NIFTY (LIVE never sees these): REJECT mostly right, but `AGAINST_MARKET` is the market filter LIVE already applies.
+  - **With the NIFTY (what LIVE would ask it): REJECT `+0.31R` (4: JIOFIN `+1.52R` and VAML `+0.86R` rejected winners), CAUTION `+0.34R` (6), CONFIRM `+0.82R` (1).** Following Claude's REJECTs in LIVE today would have given up ~`+1.2R`.
+  - Its main with-NIFTY reasons were `LATE_CHASE` / `STOP_IN_NOISE`. Multi-day test of "late entry" (425 EQ intraday trades Dec 1–21, 1-min candles): over the **129 LIVE-like trades, fills in the top 15% of the day's range earned `+0.109R` (52) vs `-0.153R` (77); top 5% `+0.313R` (20)** — filtering them hurts on 13/13 leave-one-day-out splits. Chasing strength only loses against the NIFTY. 30-min run-up ≥ 0.75R: `-0.108R` vs `-0.006R` but not monotonic (≥ 1.5R `+0.198R`) — watch only.
+  - Latency: median ~6.1 s, 2 of 25 calls timed out at 10 s (NTPC, INDHOTEL). Cost `$0.015` for the day.
+  - Consensus AI (3 local + LLMs) on LIVE-like trades: CONFIRM `-0.046R` (97), CAUTION `-0.474R` (13), REJECT `-0.314R` (4) — it separates; grade A+ vs A does not (`-0.217R` vs `-0.162R` overall). No change.
+- **Ranking:** LIVE top set = SMC_STRUCTURE, INSIDE_BAR_15M, EMA_CROSS_9_21, PDH_PDL_CPR, HOLY_GRAIL_15M, GAP_PULLBACK_15M; two of them on 2 LIVE-eligible trades (owner policy: promote from 1 trade). No change.
+- **Changes applied:**
+  1. **Claude prompt:** a with-NIFTY entry at the day's high/low is strength, not a chase; LATE needs the bars to show the move turning, or a trade against the NIFTY after a spike. Evidence numbers added. Claude stays PAPER-only (`claudeMode` unchanged).
+  2. **`claudeStudyLive`** (`/engines/equity/analysis` + Claude panel): Claude's study over trades LIVE's other filters would have taken (`claudeDecidesInLive`), the only trades its verdict could decide in LIVE. Judge Claude for LIVE on this row only.
+- **VPS Config & Verification:** `tsc` (engine + web) clean; `897/897` tests (2 new); no `AutoConfig` default changed (no VPS config sync needed); deployed 19:5x IST, no position open on any engine, before the US 20:00 open.
+- **Owner action:** LIVE was not armed again. Log in to Upstox and arm equity LIVE before 09:15 if LIVE trading is wanted.
+- **Hypotheses to verify (Dec 22–26):**
+  1. With the prompt change, Claude's with-NIFTY `LATE_CHASE` share falls and `claudeStudyLive` REJECT averages below CONFIRM by ≥ 0.2R over ≥ 20 LIVE-decidable trades, leave-one-day-out. If not, keep Claude PAPER-only or turn it off.
+  2. LIVE-like fills in the top 15% of the day's range keep beating the rest (re-run the 1-min study on Dec 22–26).
+  3. Claude timeouts stay ≤ 1 in 20 calls at the 10 s limit; if not, raise `CLAUDE_TIMEOUT_MS` before any LIVE use.
+

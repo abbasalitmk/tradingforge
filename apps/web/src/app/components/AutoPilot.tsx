@@ -250,6 +250,7 @@ interface LiveAnalysisResponse {
   claude?: ClaudeStatsView;
   claudeLog?: ClaudeLogEntry[];
   claudeStudy?: ClaudeStudyRow[];
+  claudeStudyLive?: ClaudeStudyRow[];
   priceSource?: 'WEBSOCKET' | 'REST_POLL' | 'NONE';
   feedIssue?: string | null;
   breakers?: Array<{ id: string; detail: string }>;
@@ -1227,6 +1228,7 @@ export default function AutoPilot({
           stats={live.claude}
           entries={live.claudeLog ?? []}
           study={live.claudeStudy ?? []}
+          studyLive={live.claudeStudyLive ?? []}
           engineMode={live.mode}
           onSaved={() => void loadLive()}
           onToast={onToast}

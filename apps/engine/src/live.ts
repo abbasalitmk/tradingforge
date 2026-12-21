@@ -983,6 +983,21 @@ export function rankEligible(
   return !paperSkipped.some((f) => enforced.has(f as PaperSkip));
 }
 
+/**
+ * Whether LIVE's current filters, Claude's own aside, would have taken this
+ * trade — the only trades Claude's verdict could decide in LIVE. Aggressive
+ * PAPER also trades against the NIFTY, where Claude's REJECT mostly repeats
+ * the market filter LIVE already applies (21 Dec 2026: 9 of 9 graded REJECTs),
+ * so a study over all PAPER trades overstates what Claude would add in LIVE.
+ */
+export function claudeDecidesInLive(
+  paperSkipped: readonly string[] | undefined,
+  cfg: AutoConfig,
+  trade?: { readonly style?: string; readonly segment?: 'EQ' | 'FO'; readonly stopPct?: number | null },
+): boolean {
+  return rankEligible(paperSkipped?.filter((s) => s !== 'CLAUDE_REJECT'), { ...cfg, rankLiveEligibleOnly: true }, trade);
+}
+
 /** Trades each side of a filter needs before the study gives a verdict. */
 export const MIN_TRADES_FOR_FILTER_VERDICT = 20;
 
