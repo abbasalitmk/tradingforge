@@ -71,6 +71,13 @@ describe('claudeEntryPayload keeps each call small', () => {
     expect(CLAUDE_SYSTEM_PROMPT).toMatch(/never mark LATE or EXHAUSTED_MOVE for the extreme alone/);
     expect(CLAUDE_SYSTEM_PROMPT).toMatch(/with the NIFTY behind it is strength, not a chase/);
   });
+
+  it('does not mark normal trend targets, swing stops or rr alone as problems', () => {
+    // 21 Dec 2026: 1 CONFIRM in 23 calls; on with-NIFTY calls FAR targets / TIGHT stops were winners.
+    expect(CLAUDE_SYSTEM_PROMPT).toMatch(/target beyond today's high \(BUY\) \/ low \(SELL\) is normal and OK/);
+    expect(CLAUDE_SYSTEM_PROMPT).toMatch(/never mark NEAR or POOR_RR for rr alone/);
+    expect(CLAUDE_SYSTEM_PROMPT).toMatch(/TIGHT only by the numbers/);
+  });
 });
 
 describe('decisionOf keeps the asymmetry', () => {
