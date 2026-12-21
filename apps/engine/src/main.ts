@@ -1029,7 +1029,8 @@ async function enterFno(
     ...(vetoes.includes('IV_ABOVE_CEILING') || vetoes.includes('THETA_ABOVE_CEILING') ? ['OPTION_COST'] : []),
   ];
   // Enforce option plan's own post-flag confidence floor in LIVE mode (so WALL_BEFORE_TARGET / CHAIN_BIAS penalties matter).
-  if (isLiveOrder && plan.confidence < Math.min(engine.auto.minQuality, 60)) {
+  // A rule, not a limit: PAPER under LIVE's rules (`paperMirrorLive`) enforces it too.
+  if ((isLiveOrder || engine.auto.paperMirrorLive) && plan.confidence < Math.min(engine.auto.minQuality, 60)) {
     const reason = `option plan confidence ${plan.confidence} too low after flags (${plan.flags.join(', ') || 'none'})`;
     fnoDesk.record(fnoDesk.view(symbol, signal, plan, 'REJECTED', reason));
     return { ok: false, reason };
@@ -1103,7 +1104,7 @@ async function enterFno(
   const fnoRiskRs = Math.abs(entryRs - stopRs) * funded.quantity;
   const fnoRewardRs = Math.abs(targetRs - entryRs) * funded.quantity;
   const fnoNetRR = (fnoRewardRs - fnoCostAtTarget) / Math.max(1, fnoRiskRs + fnoCostAtStop);
-  if (isLiveOrder && fnoNetRR < engine.auto.minNetRewardRisk) {
+  if ((isLiveOrder || engine.auto.paperMirrorLive) && fnoNetRR < engine.auto.minNetRewardRisk) {
     return fail(`F&O net R:R after ₹${fnoCostAtTarget.toFixed(2)} charges is ${fnoNetRR.toFixed(2)} (min ${engine.auto.minNetRewardRisk})`);
   }
 
@@ -2194,7 +2195,8 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
 
   if (engine.auto.aiReview) {
     // LIVE uses full LLM + quantitative consensus; PAPER defaults to free local models unless aiLlmInPaper is on.
-    const useRemote = isLiveOrder ? true : engine.auto.aiLlmInPaper;
+    // PAPER under LIVE's rules asks the same models LIVE does, so the same consensus decides.
+    const useRemote = liveRules ? true : engine.auto.aiLlmInPaper;
     const consensus = await aiReviewer.review(lead, { remote: useRemote });
     ai = consensus;
     consensusLabel = `${consensus.verdict} ${consensus.consensusGrade} ${consensus.agreeCount}/${consensus.totalModels}`;
