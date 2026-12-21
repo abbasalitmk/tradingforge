@@ -73,6 +73,7 @@ interface AutoConfig {
   paperAggressive: boolean;
   paperMirrorLive: boolean;
   claudeConfirmUnranked: boolean;
+  liveTopFill: boolean;
   paperMaxEntriesPerDay: number;
   paperMaxOpenPositions: number;
   paperCapital: number;
@@ -289,7 +290,7 @@ type Draft = Pick<AutoConfig,
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
-  | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
@@ -321,6 +322,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   paperAggressive: a.paperAggressive ?? true,
   paperMirrorLive: a.paperMirrorLive ?? true,
   claudeConfirmUnranked: a.claudeConfirmUnranked ?? true,
+  liveTopFill: a.liveTopFill ?? true,
   paperMaxEntriesPerDay: a.paperMaxEntriesPerDay ?? 1000,
   paperMaxOpenPositions: a.paperMaxOpenPositions ?? 1000,
   paperCapital: a.paperCapital ?? 200_000,
@@ -587,6 +589,7 @@ export default function AutoPilot({
       paperAggressive: draft.paperAggressive,
       paperMirrorLive: draft.paperMirrorLive,
       claudeConfirmUnranked: draft.claudeConfirmUnranked,
+      liveTopFill: draft.liveTopFill,
       paperMaxEntriesPerDay: draft.paperMaxEntriesPerDay,
       paperMaxOpenPositions: draft.paperMaxOpenPositions,
       paperCapital: draft.paperCapital,
@@ -904,6 +907,10 @@ export default function AutoPilot({
               <Chip on={draft.claudeConfirmUnranked ?? true} onClick={() => setDraft({ ...draft, claudeConfirmUnranked: !(draft.claudeConfirmUnranked ?? true) })}
                 title="The LIVE top N strategies trade first. A strategy outside it may still trade an equity entry when Claude answers CONFIRM (Claude is asked for it even when Claude mode is off for that broker). PAPER and LIVE alike; losing or failed strategies stay blocked">
                 Outside top {draft.liveTopStrategies}: Claude CONFIRM {(draft.claudeConfirmUnranked ?? true) ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.liveTopFill} onClick={() => setDraft({ ...draft, liveTopFill: !draft.liveTopFill })}
+                title="On: the top list always holds the best strategies by ranking score (profitable ones first, then the next best with trades). Off: only net-profitable strategies make the list">
+                Fill top {draft.liveTopStrategies} by performance {draft.liveTopFill ? 'on' : 'off'}
               </Chip>
               <Chip on={draft.paperAggressive} onClick={() => setDraft({ ...draft, paperAggressive: !draft.paperAggressive })}
                 title="PAPER skips the market-context filters (NIFTY direction, relative strength, 15-min trend, VWAP stretch, price range) so every strategy trades as often as it signals; quality, R:R, stop, chase and staleness gates still apply. Each paper trade records the filters it skipped, for the filter study">

@@ -299,6 +299,13 @@ export const AutoConfigSchema = z.object({
    */
   claudeConfirmUnranked: z.boolean().default(true),
   /**
+   * Always fill the top `liveTopStrategies` by performance (owner, 21 Dec 2026):
+   * after the qualified (net-profitable) strategies, the next best by ranking
+   * score with at least `liveTopMinTrades` trades take the remaining slots. The
+   * top list only sets priority; others trade on Claude CONFIRM.
+   */
+  liveTopFill: z.boolean().default(true),
+  /**
    * Aggressive PAPER: skip the market-context filters (NIFTY direction,
    * relative strength, 15-min trend, VWAP stretch, price range) so every
    * strategy trades as often as it signals. The setup-quality gates — quality,
@@ -569,6 +576,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMaxEntriesPerDay: 1000,
   paperMirrorLive: true,
   claudeConfirmUnranked: true,
+  liveTopFill: true,
   paperMaxOpenPositions: 1000,
   paperMaxPerStrategy: 1000,
   paperMaxSameSide: 1000,
@@ -839,7 +847,7 @@ export function studyPriorR(strategyId: string): number {
  */
 export function paperLiveRanking(
   records: ReadonlyMap<string, StrategyRecord>,
-  cfg: Pick<AutoConfig, 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'> & Partial<Pick<AutoConfig, 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades'>>
+  cfg: Pick<AutoConfig, 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'> & Partial<Pick<AutoConfig, 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveTopFill'>>
     & { readonly priorOf?: (strategyId: string) => number },
 ): PaperRank[] {
   const k = cfg.rankPriorTrades ?? 0;
@@ -896,8 +904,10 @@ export function paperLiveRanking(
     || b.trades - a.trades,
   );
   let liveSlots = cfg.liveTopStrategies;
+  const fillMinTrades = Math.max(1, cfg.liveTopMinTrades ?? 1);
   return enriched.map((r) => {
-    const live = r.qualified && liveSlots > 0;
+    // Qualified strategies sort first; with `liveTopFill` the next best by score fill the rest.
+    const live = liveSlots > 0 && (r.qualified || (cfg.liveTopFill === true && r.trades >= fillMinTrades));
     if (live) liveSlots--;
     return { ...r, live };
   });
@@ -1595,13 +1605,14 @@ function strategyBlockers(
   // PAPER includes every strategy unconditionally so forward data decides. In LIVE,
   // a stale Strategy Lab REJECTED verdict never overrides a strategy that proved itself
   // into the LIVE top N on real forward trades (`paperLive`).
-  if (ctx.mode === 'LIVE' && cfg.skipFailedStrategies && verdict?.status === 'REJECTED' && !promotedByForward) {
+  // Claude's CONFIRM stands in for the ranking, the validation verdict and the losing-record pause alike.
+  if (ctx.mode === 'LIVE' && cfg.skipFailedStrategies && verdict?.status === 'REJECTED' && !promotedByForward && !claudeOverride) {
     const oos = verdict.oosExpectancyR;
     blockers.push(`${strategyId} failed validation${oos !== null ? ` (${oos.toFixed(2)}R out-of-sample)` : ''} — improve it in Strategy Lab`);
   }
   const rec = ctx.record?.(strategyId) ?? null;
   // LIVE only: in PAPER a strategy must keep trading to reach the ranking's sample.
-  if (ctx.mode === 'LIVE' && cfg.pauseLosingStrategies && rec && rec.trades >= MIN_TRADES_TO_JUDGE && rec.expectancyR < 0) {
+  if (ctx.mode === 'LIVE' && cfg.pauseLosingStrategies && rec && rec.trades >= MIN_TRADES_TO_JUDGE && rec.expectancyR < 0 && !claudeOverride) {
     blockers.push(`${strategyId} paused: ${rec.expectancyR.toFixed(2)}R expectancy over its last ${rec.trades} ${ctx.mode === 'LIVE' ? 'live' : 'paper'} trades`);
   }
   return blockers;

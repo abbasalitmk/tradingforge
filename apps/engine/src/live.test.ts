@@ -53,6 +53,18 @@ describe('autonomous entry decision', () => {
     expect(decide(setup(), equity, on, { ...live, approved: () => true }).blockers).toEqual([]);
   });
 
+  it('fills the top N by score when fewer strategies qualify (liveTopFill)', () => {
+    const rec = (expectancyR: number, trades: number) => ({ trades, expectancyR, profitFactor: expectancyR > 0 ? 1.5 : 0.7 });
+    const records = new Map([['A', rec(0.4, 10)], ['B', rec(-0.1, 12)], ['C', rec(-0.3, 8)], ['D', rec(0, 0)]]);
+    const cfg = { liveTopStrategies: 3, liveMinPaperTrades: 30, liveMinPaperExpectancyR: 0.1, liveTopUnconditional: true, liveTopMinTrades: 1 };
+    expect(paperLiveRanking(records, cfg).filter((r) => r.live).map((r) => r.strategyId)).toEqual(['A']);
+    const filled = paperLiveRanking(records, { ...cfg, liveTopFill: true }).filter((r) => r.live).map((r) => r.strategyId);
+    expect(filled).toHaveLength(3);
+    expect(filled[0]).toBe('A');
+    // A strategy with no trades never fills a slot.
+    expect(filled).not.toContain('D');
+  });
+
   it('lets a strategy outside the top N through only for Claude to CONFIRM (claudeConfirmUnranked)', () => {
     const cfg = { ...on, claudeConfirmUnranked: true };
     const live = { ...paper, mode: 'LIVE' as const, paperLive: () => false };
@@ -61,10 +73,12 @@ describe('autonomous entry decision', () => {
     expect(d.needsClaudeConfirm).toBe(true);
     // A top-N strategy needs no Claude.
     expect(decide(setup(), equity, cfg, { ...live, paperLive: () => true }).needsClaudeConfirm).toBeUndefined();
-    // A strategy paused for a losing record stays blocked: Claude cannot rescue it.
+    // The top list only sets priority: a paused (losing) strategy also trades on Claude's CONFIRM.
     const losing = decide(setup(), equity, cfg, { ...live, record: () => ({ trades: 25, expectancyR: -0.2 }) as never });
-    expect(losing.needsClaudeConfirm).toBeUndefined();
-    expect(losing.blockers.join()).toMatch(/paused/);
+    expect(losing.needsClaudeConfirm).toBe(true);
+    expect(losing.blockers).toEqual([]);
+    // The owner's own enabled-strategy list still blocks.
+    expect(decide(setup(), equity, { ...cfg, strategies: ['VWAP_PULLBACK'] }, live).blockers.join()).toContain('not enabled');
     // Off: the old strict top-N.
     expect(decide(setup(), equity, on, live).blockers.join()).toContain('APPROVED');
   });
@@ -993,7 +1007,7 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
       ['FIVE', rec(5)],
       ['COLLAPSED', rec(15, -0.4)],
       ['LOSER', { trades: 12, expectancyR: -0.1, winRatePct: 40, profitFactor: 0.8 }],
-    ]), DEFAULT_AUTO);
+    ]), { ...DEFAULT_AUTO, liveTopFill: false });
     expect(ranked.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['FIVE', 'ONE']);
     expect(ranked.find((r) => r.strategyId === 'COLLAPSED')!.live).toBe(false);
     expect(ranked.find((r) => r.strategyId === 'LOSER')!.live).toBe(false);
