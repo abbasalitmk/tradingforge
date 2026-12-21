@@ -748,6 +748,20 @@ export default function AutoPilot({
         )}
       </Panel>
 
+      {/* Claude's checks sit above the trade blotter: they decide which entries become trades. */}
+      {!isFno && (
+        <ClaudePanel
+          settings={live.auto ? { claudeMode: live.auto.claudeMode ?? 'OFF', claudeEnforcePaper: live.auto.claudeEnforcePaper ?? false, claudeOnError: live.auto.claudeOnError ?? 'BLOCK' } : null}
+          stats={live.claude}
+          entries={live.claudeLog ?? []}
+          study={live.claudeStudy ?? []}
+          studyLive={live.claudeStudyLive ?? []}
+          engineMode={live.mode}
+          onSaved={() => void loadLive()}
+          onToast={onToast}
+        />
+      )}
+
       {afterStatus}
 
       <Panel
@@ -1198,6 +1212,8 @@ export default function AutoPilot({
 
         {!isFno ? (
           <Panel
+            collapsible
+            collapseKey="equity:watchlist"
             title="Live watchlist"
             subtitle={`Every stock here is streamed, analysed each cycle and eligible for "All watched" scope. ${watch ? `${watch.default.length} default + ${watch.added.length}/${watch.max} added.` : ''}`}
           >
@@ -1242,19 +1258,6 @@ export default function AutoPilot({
           <AiReviewPanel engineLabel="F&O" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} />
         )}
       </div>
-
-      {!isFno && (
-        <ClaudePanel
-          settings={live.auto ? { claudeMode: live.auto.claudeMode ?? 'OFF', claudeEnforcePaper: live.auto.claudeEnforcePaper ?? false, claudeOnError: live.auto.claudeOnError ?? 'BLOCK' } : null}
-          stats={live.claude}
-          entries={live.claudeLog ?? []}
-          study={live.claudeStudy ?? []}
-          studyLive={live.claudeStudyLive ?? []}
-          engineMode={live.mode}
-          onSaved={() => void loadLive()}
-          onToast={onToast}
-        />
-      )}
 
       {!isFno && (
         <AiReviewPanel engineLabel="Equity" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} />
