@@ -593,7 +593,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   liveTopUnconditional: true,
   liveTopMinTrades: 1,
   rankPriorTrades: 5,
-  liveStrongOverride: true,
+  // Off 21 Dec 2026: outside the top list, quality ≥ 86 lost -0.31R (47 LIVE-like trades); outsiders go through Claude CONFIRM instead.
+  liveStrongOverride: false,
   liveStrongMinQuality: 88,
   liveStrongMinAgreeing: 1,
   offWindowQuality: true,

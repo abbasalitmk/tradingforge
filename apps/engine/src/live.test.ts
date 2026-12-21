@@ -23,7 +23,7 @@ const equity: Target = { instrumentKey: 'NSE_EQ|X', symbol: 'X', fnoUnderlying: 
 const index: Target = { instrumentKey: 'NSE_FO|1', symbol: 'NIFTY', fnoUnderlying: true, cashTradeable: false };
 /** Aggressive PAPER off, so PAPER cases see every filter LIVE does. */
 // The pre-21-Dec-2026 caps and strict top-N, which most decision tests were written against.
-const LEGACY = { claudeConfirmUnranked: false, paperMaxEntriesPerDay: 100, paperMaxOpenPositions: 40, paperMaxPerStrategy: 3, paperMaxSameSide: 20, paperMaxPerSector: 8 };
+const LEGACY = { liveStrongOverride: true, claudeConfirmUnranked: false, paperMaxEntriesPerDay: 100, paperMaxOpenPositions: 40, paperMaxPerStrategy: 3, paperMaxSameSide: 20, paperMaxPerSector: 8 };
 const on: AutoConfig = { ...DEFAULT_AUTO, ...LEGACY, enabled: true, paperAggressive: false };
 const paper = { mode: 'PAPER' as const, approved: () => false, entriesToday: 0 };
 /** LIVE with the approval gate satisfied, for the LIVE-only caps. */
