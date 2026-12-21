@@ -1014,7 +1014,7 @@ async function enterFno(
 
   // Aggressive PAPER records the planner's judgement vetoes (chain bias, IV, theta) and trades anyway;
   // LIVE obeys them. Such paper trades are tagged so the LIVE ranking leaves them out.
-  const recordOnly = !isLiveOrder && engine.auto.paperAggressive;
+  const recordOnly = !isLiveOrder && engine.auto.paperAggressive && !engine.auto.paperMirrorLive;
   const planned = await fnoDesk.plan(symbol, signal, { recordOnly });
   if (!planned.ok) {
     const reason = planned.reasons.join('; ');
@@ -1036,7 +1036,7 @@ async function enterFno(
   }
   // The filter is on the view: a put is a bearish (SELL) view even though the order buys.
   // Aggressive PAPER collects both CE (BUY) and PE (SELL) option trades for the F&O ranking.
-  const allowPaperPut = !isLiveOrder && engine.auto.paperAggressive;
+  const allowPaperPut = !isLiveOrder && engine.auto.paperAggressive && !engine.auto.paperMirrorLive;
   if (!allowPaperPut && !sideAllowed(signal.side, engine.auto.tradeSide)) {
     const reason = `direction filter is ${engine.auto.tradeSide} — ${signal.side === 'BUY' ? 'bullish' : 'bearish'} setup refused`;
     fnoDesk.record(fnoDesk.view(symbol, signal, plan, 'REJECTED', reason));
@@ -2064,9 +2064,12 @@ function decisionContext(engine: EngineUnit, broker: BrokerId = engine.trader.ac
     FNO: new Map(rankingFor(engine, 'FNO').map((r) => [r.strategyId, r])),
   };
   const tally = engine.entryTally(broker);
-  const records = broker === 'UPSTOX' ? strategyRecordsLive : strategyRecordsPaper;
+  // A PAPER entry judged by LIVE's rules sees exactly what LIVE sees, records included.
+  const mirror = broker === 'PAPER' && engine.auto.paperMirrorLive;
+  const records = broker === 'UPSTOX' || mirror ? strategyRecordsLive : strategyRecordsPaper;
   return {
-    mode: broker === 'UPSTOX' ? 'LIVE' : 'PAPER',
+    mode: broker === 'UPSTOX' || mirror ? 'LIVE' : 'PAPER',
+    ...(mirror ? { paperMirror: true } : {}),
     approved: (id) => registry.approved(id) !== null,
     paperLive: (id, style) => rankMap[style].get(id)?.live ?? false,
     strategyRank: (id, style) => rankMap[style].get(id) ?? null,
@@ -2142,6 +2145,8 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   if (!lead) return;
   const isLiveOrder = broker === 'UPSTOX';
   const orderMode: Mode = isLiveOrder ? 'LIVE' : 'PAPER';
+  /** PAPER under LIVE's rules: the AI and R:R gates bind as they do in LIVE. */
+  const liveRules = isLiveOrder || engine.auto.paperMirrorLive;
   const route = engine.id === 'fno' ? 'FNO' : (s.route ?? '-');
   /** This entry's Claude verification row; `log` records how the entry ended. */
   let claudeEntry: ClaudeLogEntry | null = null;
@@ -2193,7 +2198,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     const consensus = await aiReviewer.review(lead, { remote: useRemote });
     ai = consensus;
     consensusLabel = `${consensus.verdict} ${consensus.consensusGrade} ${consensus.agreeCount}/${consensus.totalModels}`;
-    const enforced = isLiveOrder ? true : engine.auto.aiEnforcePaper;
+    const enforced = liveRules || engine.auto.aiEnforcePaper;
     engine.logAiReview({
       at: clock.ms(),
       mode: orderMode,
@@ -2256,7 +2261,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
         return `${stage} R:R ${postRr.toFixed(2)} < ${engine.auto.minRewardRisk}`;
       }
       if (postRr < engine.auto.minRewardRisk) {
-        const enforceLowRr = isLiveOrder || !engine.auto.paperAggressive || (engine.auto.paperRespectFilters as readonly string[]).includes('LOW_RR');
+        const enforceLowRr = liveRules || !engine.auto.paperAggressive || (engine.auto.paperRespectFilters as readonly string[]).includes('LOW_RR');
         if (enforceLowRr) return `${stage} R:R ${postRr.toFixed(2)} < ${engine.auto.minRewardRisk}`;
         postAiLowRr = true;
       }
@@ -2271,10 +2276,12 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   // REJECT blocks and CAUTION halves size when enforced; un-enforced PAPER tags CLAUDE_REJECT.
   let claudeSkippedReject = false;
   let claudeTag = '';
-  if (engine.id === 'equity' && claudeAppliesTo(engine.auto.claudeMode, orderMode)) {
+  // A strategy outside the LIVE top N trades only on Claude's CONFIRM, whatever `claudeMode` says.
+  const unranked = engine.id === 'equity' && s.needsClaudeConfirm === true;
+  if (engine.id === 'equity' && (unranked || claudeAppliesTo(engine.auto.claudeMode, orderMode))) {
     const checked = claudeInputFor(engine, s, consensusLabel);
     const cd = await claudeVerifier.verify(checked);
-    const enforced = isLiveOrder || engine.auto.claudeEnforcePaper;
+    const enforced = isLiveOrder || engine.auto.claudeEnforcePaper || unranked;
     claudeEntry = {
       at: clock.ms(),
       mode: orderMode,
@@ -2300,12 +2307,16 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       tagged: false,
     };
     engine.logClaude(claudeEntry);
+    const outside = `${s.primaryStrategyId} is outside the LIVE top ${engine.auto.liveTopStrategies}`;
+    if (unranked && (!cd.ok || cd.verdict !== 'CONFIRM')) {
+      return log('AI_BLOCKED', `${outside}: needs Claude CONFIRM, got ${cd.ok ? `${cd.verdict} — ${cd.why}` : `no answer (${cd.why})`}`);
+    }
     if (!cd.ok) {
       if (enforced && engine.auto.claudeOnError === 'BLOCK') return log('AI_BLOCKED', `${cd.why} — no Claude verification, no trade`);
       claudeTag = ' · Claude n/a';
     } else {
       const levels = `entry ${cd.entry} · SL ${cd.stop} · target ${cd.target}`;
-      const claude = { verdict: cd.verdict, entry: cd.entry, stop: cd.stop, target: cd.target, codes: cd.codes, confidence: cd.confidence, enforced };
+      const claude = { verdict: cd.verdict, entry: cd.entry, stop: cd.stop, target: cd.target, codes: cd.codes, confidence: cd.confidence, enforced, ...(unranked ? { unranked: true } : {}) };
       aiMeta = aiMeta
         ? { ...aiMeta, models: { ...(aiMeta.models ?? {}), [CLAUDE_MODEL]: cd.verdict }, claude }
         : { verdict: cd.verdict, grade: null, confidence: cd.confidence, enforced, models: { [CLAUDE_MODEL]: cd.verdict }, claude };
@@ -2316,7 +2327,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
         claudeSkippedReject = true;
         claudeEntry.tagged = true;
       }
-      claudeTag = ` · Claude ${cd.verdict}`;
+      claudeTag = ` · Claude ${cd.verdict}${unranked ? ` (${outside}, traded on CONFIRM)` : ''}`;
     }
     if (!cd.reused && cd.latencyMs > 0) {
       const postClaude = postAiBlocker('post-Claude');
@@ -2416,9 +2427,11 @@ async function maybeActOnRanked(
 
   const isPaper = broker === 'PAPER';
   const priority = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, engine.id === 'fno' ? 'FNO' : s.style) ?? null);
+  // The LIVE top N first; a setup that needs Claude's CONFIRM only when none of theirs is eligible.
   let ranked = results
     .flatMap((a) => a.setups.filter((s) => s.eligible).map((s) => ({ a, s })))
-    .sort((x, y) => priority(y.s) - priority(x.s) || y.s.quality - x.s.quality);
+    .sort((x, y) => Number(Boolean(x.s.needsClaudeConfirm)) - Number(Boolean(y.s.needsClaudeConfirm))
+      || priority(y.s) - priority(x.s) || y.s.quality - x.s.quality);
 
   if (engine.id === 'equity' && engine.auto.targetMode === 'SINGLE_STOCK' && engine.auto.targetSymbol) {
     const sym = engine.auto.targetSymbol.toUpperCase();
@@ -2427,7 +2440,7 @@ async function maybeActOnRanked(
 
   if (engine.id === 'equity'
     && (engine.auto.minPrice > 0 || (engine.auto.maxPrice > 0 && engine.auto.maxPrice < 500000))
-    && !(isPaper && engine.auto.paperAggressive)) {
+    && !(isPaper && engine.auto.paperAggressive && !engine.auto.paperMirrorLive)) {
     const minP = engine.auto.minPrice ?? 0;
     const maxP = (engine.auto.maxPrice ?? 0) > 0 ? engine.auto.maxPrice : Number.MAX_SAFE_INTEGER;
     ranked = ranked.filter(({ s }) => s.entry >= minP && s.entry <= maxP);

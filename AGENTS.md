@@ -13,7 +13,7 @@ Any AI assistant working on this repository (Antigravity, Claude, Gemini, Codex,
 - **Respect Hard Policy Rules:**
   - Equity LIVE `marketFilter: true` with `marketStrongExempt: false` (owner-approved 2026-12-15 on data: trades against or without the NIFTY direction lost −0.37R/trade on every leave-one-day-out split, and stocks leading NIFTY did no better). PAPER keeps taking them (tag `MARKET`) so the filter study keeps measuring it; F&O keeps `marketFilter: false`. Do not turn it off without new multi-week data and the owner's OK.
   - Keep `relativeStrength: false` unless new multi-week data overturns its proven `HURTS` verdict.
-  - Keep `PAPER` aggressive across all strategies so LIVE's automatic Top-10 ranking (`liveTopStrategies: 10`) continuously learns, while enforcing proven structural loss-trap guards (`MIN_VIABLE_STOP_PCT = 0.75%`, `HTF_BIAS`, `DAILY_TREND`, `ENTRY_LOCATION`, `LATE_ENTRY`).
+  - **PAPER = LIVE rules (owner, 2026-12-21):** `paperMirrorLive: true` — PAPER trades by every LIVE filter, LIVE's strategy list and LIVE targets, with its own virtual capital and no entry/position limits (caps 1000), so PAPER profit forecasts LIVE. The LIVE top 10 (`liveTopStrategies: 10`) trade first; a strategy outside it trades an equity entry only on Claude CONFIRM (`claudeConfirmUnranked: true`), PAPER and LIVE alike. Trade-off: strategies outside the top 10 now get new trades only through Claude CONFIRM, so the ranking learns slowly; switch `paperMirrorLive` off (old aggressive PAPER) for a research week if it goes stale. Before 2026-12-21 the rule was "keep PAPER aggressive across all strategies".
   - Keep LIVE `minStopPct >= 0.85%` to preserve net R:R after Indian statutory charges on small accounts.
 
 ## 3. Critical Operational Rules

@@ -342,3 +342,12 @@ EQ PAPER closed by 14:00: 8 trades, 2 winners (`HUBTOWN +1.47R`, `INA +1.83R`), 
   2. LIVE-like fills in the top 15% of the day's range keep beating the rest (re-run the 1-min study on Dec 22–26).
   3. Claude timeouts stay ≤ 1 in 20 calls at the 10 s limit; if not, raise `CLAUDE_TIMEOUT_MS` before any LIVE use.
 
+#### 2026-12-21 (20:15 IST addendum) — PAPER = LIVE rules, unlimited; top 10 first, others only on Claude CONFIRM (owner request; Model: Claude)
+- **Owner request:** PAPER must follow LIVE's settings, without LIVE's capital and trade limits, so both can be judged on the same rules; the LIVE top 10 strategies trade first, and another strategy may trade a strong entry — "Claude confirmation or score more than 75" — in PAPER and LIVE.
+- **Data behind it (EQ intraday Dec 1–21, LIVE-like = passes today's LIVE filters, 129 trades, net R):** today's LIVE top set `+0.251R` (47) vs other strategies `-0.218R` (82) — in-sample (the ranking was built on these trades), but the gap is large, so PAPER should trade LIVE's strategy list.
+- **"Score > 75" not adopted, data against it:** outside the top set, quality > 75 `-0.270R` (66, `-17.8R`) vs ≤ 75 `-0.002R` (16); both halves negative (`-0.22R` Dec 1–10, `-0.67R` Dec 11–21); quality 86–100 `-0.31R` (47), so the existing strong-setup override (`liveStrongOverride`, quality ≥ 88) is in the losing bucket too. Left as the owner set it (on, 88); owner to decide whether to turn it off.
+- **Rejected idea:** "only buy near the day's high" (fills in the top 15% of the range, LIVE-like trend strategies `+0.115R` vs `-0.116R`) — the gain is all Dec 1–4; from Dec 7 `-0.29R`, non-monotonic across thresholds. Noise; not a filter.
+- **Changes:** `paperMirrorLive` (on) and `claudeConfirmUnranked` (on), see `SYSTEM_CONTEXT.md` §7; PAPER caps default 1000 (entries/day, open, per strategy/side/sector). Dashboard: "PAPER = LIVE rules" and "Outside top 10: Claude CONFIRM" chips. VPS equity + F&O config persisted.
+- **Trade-off:** strategies outside the top 10 now trade only on Claude CONFIRM (1 in 23 calls today), so their records change slowly and the ranking learns slowly. If the LIVE set goes stale, switch `paperMirrorLive` off for a research week.
+- **Hypotheses (Dec 22–31):** (1) PAPER avg R ≥ the Dec 1–21 LIVE-like `-0.047R` and positive over 10 sessions; (2) Claude-CONFIRMed outsider trades (`metadata.ai.claude.unranked`) average ≥ 0R over ≥ 15 trades, else turn `claudeConfirmUnranked` off; (3) PAPER trades/day ≈ LIVE-eligible setups (2–10), no runaway bursts with the caps lifted.
+

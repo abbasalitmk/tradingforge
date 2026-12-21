@@ -22,7 +22,9 @@ const setup = (over: Partial<Parameters<typeof decide>[0]> = {}): Parameters<typ
 const equity: Target = { instrumentKey: 'NSE_EQ|X', symbol: 'X', fnoUnderlying: false, cashTradeable: true };
 const index: Target = { instrumentKey: 'NSE_FO|1', symbol: 'NIFTY', fnoUnderlying: true, cashTradeable: false };
 /** Aggressive PAPER off, so PAPER cases see every filter LIVE does. */
-const on: AutoConfig = { ...DEFAULT_AUTO, enabled: true, paperAggressive: false };
+// The pre-21-Dec-2026 caps and strict top-N, which most decision tests were written against.
+const LEGACY = { claudeConfirmUnranked: false, paperMaxEntriesPerDay: 100, paperMaxOpenPositions: 40, paperMaxPerStrategy: 3, paperMaxSameSide: 20, paperMaxPerSector: 8 };
+const on: AutoConfig = { ...DEFAULT_AUTO, ...LEGACY, enabled: true, paperAggressive: false };
 const paper = { mode: 'PAPER' as const, approved: () => false, entriesToday: 0 };
 /** LIVE with the approval gate satisfied, for the LIVE-only caps. */
 const liveOk = { ...paper, mode: 'LIVE' as const, approved: () => true };
@@ -49,6 +51,38 @@ describe('autonomous entry decision', () => {
     const live = { ...paper, mode: 'LIVE' as const };
     expect(decide(setup(), equity, on, live).blockers.join()).toContain('APPROVED');
     expect(decide(setup(), equity, on, { ...live, approved: () => true }).blockers).toEqual([]);
+  });
+
+  it('lets a strategy outside the top N through only for Claude to CONFIRM (claudeConfirmUnranked)', () => {
+    const cfg = { ...on, claudeConfirmUnranked: true };
+    const live = { ...paper, mode: 'LIVE' as const, paperLive: () => false };
+    const d = decide(setup(), equity, cfg, live);
+    expect(d.blockers).toEqual([]);
+    expect(d.needsClaudeConfirm).toBe(true);
+    // A top-N strategy needs no Claude.
+    expect(decide(setup(), equity, cfg, { ...live, paperLive: () => true }).needsClaudeConfirm).toBeUndefined();
+    // A strategy paused for a losing record stays blocked: Claude cannot rescue it.
+    const losing = decide(setup(), equity, cfg, { ...live, record: () => ({ trades: 25, expectancyR: -0.2 }) as never });
+    expect(losing.needsClaudeConfirm).toBeUndefined();
+    expect(losing.blockers.join()).toMatch(/paused/);
+    // Off: the old strict top-N.
+    expect(decide(setup(), equity, on, live).blockers.join()).toContain('APPROVED');
+  });
+
+  it('judges a mirrored PAPER entry by LIVE rules but with PAPER caps', () => {
+    const cfg = { ...on, paperMaxEntriesPerDay: 1000, paperMaxOpenPositions: 1000, paperMaxPerStrategy: 1000, paperMaxSameSide: 1000, paperMaxPerSector: 1000 };
+    const busy = {
+      entriesToday: 50,
+      open: { total: 30, byStrategy: { ORB_SUPERTREND: 10 }, bySide: { BUY: 30, SELL: 0 }, bySector: {} },
+      entriesBySession: { MORNING: 20, AFTERNOON: 0 },
+      session: 'MORNING' as const,
+    };
+    const mirrored = decide(setup(), equity, cfg, { ...liveOk, ...busy, paperMirror: true });
+    expect(mirrored.blockers).toEqual([]);
+    // The same entry on the LIVE broker hits LIVE's caps.
+    expect(decide(setup(), equity, cfg, { ...liveOk, ...busy }).blockers.join()).toMatch(/daily entry cap|positions open/);
+    // LIVE rules still bind the mirrored entry: the strategy list, for one.
+    expect(decide(setup(), equity, cfg, { ...liveOk, ...busy, approved: () => false, paperMirror: true }).blockers.join()).toContain('APPROVED');
   });
 
   it('routes index setups to F&O only when the F&O segment is on', () => {

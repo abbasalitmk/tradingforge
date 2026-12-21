@@ -71,6 +71,8 @@ interface AutoConfig {
   retestBars: number;
   liveFromPaper: boolean;
   paperAggressive: boolean;
+  paperMirrorLive: boolean;
+  claudeConfirmUnranked: boolean;
   paperMaxEntriesPerDay: number;
   paperMaxOpenPositions: number;
   paperCapital: number;
@@ -287,7 +289,7 @@ type Draft = Pick<AutoConfig,
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
-  | 'liveFromPaper' | 'paperAggressive' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
@@ -317,8 +319,10 @@ const draftOf = (a: AutoConfig): Draft => ({
   retestBars: a.retestBars ?? 3,
   liveFromPaper: a.liveFromPaper ?? true,
   paperAggressive: a.paperAggressive ?? true,
-  paperMaxEntriesPerDay: a.paperMaxEntriesPerDay ?? 100,
-  paperMaxOpenPositions: a.paperMaxOpenPositions ?? 40,
+  paperMirrorLive: a.paperMirrorLive ?? true,
+  claudeConfirmUnranked: a.claudeConfirmUnranked ?? true,
+  paperMaxEntriesPerDay: a.paperMaxEntriesPerDay ?? 1000,
+  paperMaxOpenPositions: a.paperMaxOpenPositions ?? 1000,
   paperCapital: a.paperCapital ?? 200_000,
   liveTopStrategies: a.liveTopStrategies ?? 10,
   liveMinPaperTrades: a.liveMinPaperTrades ?? 30,
@@ -581,6 +585,8 @@ export default function AutoPilot({
       retestBars: draft.retestBars,
       liveFromPaper: draft.liveFromPaper,
       paperAggressive: draft.paperAggressive,
+      paperMirrorLive: draft.paperMirrorLive,
+      claudeConfirmUnranked: draft.claudeConfirmUnranked,
       paperMaxEntriesPerDay: draft.paperMaxEntriesPerDay,
       paperMaxOpenPositions: draft.paperMaxOpenPositions,
       paperCapital: draft.paperCapital,
@@ -884,13 +890,21 @@ export default function AutoPilot({
             <Note>Paper builds the strategy ranking, so it trades far more freely than LIVE: no session caps, no losing-streak or daily-loss stop.</Note>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
               {numberFields([
-                ['paperMaxEntriesPerDay', 'PAPER: max entries per day', 1, 500, 1, 'paper builds the ranking, so it trades far more than LIVE'],
-                ['paperMaxOpenPositions', 'PAPER: max open positions', 1, 50, 1, 'also the per-strategy, per-side and per-sector cap in paper'],
+                ['paperMaxEntriesPerDay', 'PAPER: max entries per day', 1, 1000, 1, '1000 = no practical limit; PAPER takes every entry LIVE\'s rules allow'],
+                ['paperMaxOpenPositions', 'PAPER: max open positions', 1, 1000, 1, '1000 = no practical limit'],
                 ['paperCapital', 'PAPER: capital (₹)', 10000, 10000000, 10000, 'virtual capital used for PAPER sizing; no ₹10k spend or deployed cap in paper'],
               ] as const)}
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
               <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Paper &amp; Shadow:</span>
+              <Chip on={draft.paperMirrorLive ?? true} onClick={() => setDraft({ ...draft, paperMirrorLive: !(draft.paperMirrorLive ?? true) })}
+                title="On: PAPER trades by LIVE's rules — every LIVE filter, the LIVE strategy list (top N, or Claude CONFIRM for others), LIVE targets, entry sessions and AI checks — but with its own virtual capital and no entry or position limits, so PAPER profit forecasts LIVE. Off: aggressive PAPER (all strategies, filters only tagged)">
+                PAPER = LIVE rules {(draft.paperMirrorLive ?? true) ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.claudeConfirmUnranked ?? true} onClick={() => setDraft({ ...draft, claudeConfirmUnranked: !(draft.claudeConfirmUnranked ?? true) })}
+                title="The LIVE top N strategies trade first. A strategy outside it may still trade an equity entry when Claude answers CONFIRM (Claude is asked for it even when Claude mode is off for that broker). PAPER and LIVE alike; losing or failed strategies stay blocked">
+                Outside top {draft.liveTopStrategies}: Claude CONFIRM {(draft.claudeConfirmUnranked ?? true) ? 'on' : 'off'}
+              </Chip>
               <Chip on={draft.paperAggressive} onClick={() => setDraft({ ...draft, paperAggressive: !draft.paperAggressive })}
                 title="PAPER skips the market-context filters (NIFTY direction, relative strength, 15-min trend, VWAP stretch, price range) so every strategy trades as often as it signals; quality, R:R, stop, chase and staleness gates still apply. Each paper trade records the filters it skipped, for the filter study">
                 Aggressive PAPER {draft.paperAggressive ? 'on' : 'off'}

@@ -282,7 +282,22 @@ export const AutoConfigSchema = z.object({
    * per-strategy, per-side and per-sector caps), with no session caps. LIVE
    * keeps maxEntriesPerDay / maxOpenPositions and the rest.
    */
-  paperMaxEntriesPerDay: z.number().int().min(1).max(500).default(100),
+  paperMaxEntriesPerDay: z.number().int().min(1).max(1000).default(1000),
+  /**
+   * PAPER judged by LIVE's rules (owner, 21 Dec 2026): every LIVE filter, the
+   * LIVE strategy list (top N / approved / Claude override), LIVE's targets,
+   * entry sessions and AI enforcement — so PAPER P&L forecasts LIVE. PAPER
+   * keeps its own virtual capital and its own (effectively unlimited) entry and
+   * position caps. Off = the old aggressive PAPER (`paperAggressive`).
+   */
+  paperMirrorLive: z.boolean().default(true),
+  /**
+   * The LIVE top N lead first; a strategy outside it may still lead an equity
+   * entry when Claude answers CONFIRM (Claude is called for it whatever
+   * `claudeMode` says). PAPER and LIVE alike. Losing (`pauseLosingStrategies`)
+   * and failed (`skipFailedStrategies`) strategies stay blocked.
+   */
+  claudeConfirmUnranked: z.boolean().default(true),
   /**
    * Aggressive PAPER: skip the market-context filters (NIFTY direction,
    * relative strength, 15-min trend, VWAP stretch, price range) so every
@@ -299,11 +314,11 @@ export const AutoConfigSchema = z.object({
    * EQ −0.31R a trade (43) vs −0.07R (217) after the other guards, F&O −0.36R (15).
    */
   paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING', 'TWO_SIDED_CHOP', 'SECTOR_AGAINST'])).default(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY', 'STOP_FLOOR']),
-  paperMaxOpenPositions: z.number().int().min(1).max(50).default(40),
-  /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER (aggressive enough to build fast records without locking out strategies). */
-  paperMaxPerStrategy: z.number().int().min(1).max(50).default(3),
-  paperMaxSameSide: z.number().int().min(1).max(50).default(20),
-  paperMaxPerSector: z.number().int().min(1).max(50).default(8),
+  paperMaxOpenPositions: z.number().int().min(1).max(1000).default(1000),
+  /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER; unlimited by default (owner, 21 Dec 2026). */
+  paperMaxPerStrategy: z.number().int().min(1).max(1000).default(1000),
+  paperMaxSameSide: z.number().int().min(1).max(1000).default(1000),
+  paperMaxPerSector: z.number().int().min(1).max(1000).default(1000),
   /** Latest IST minute (e.g. 875 = 14:35 IST) for new LIVE cash intraday entries so positions have >=30m runway before 15:05 square-off (tagged LATE_ENTRY in aggressive PAPER). 0 = use SESSION.ENTRY_END (14:45). */
   lastIntradayEntryMin: z.number().int().min(0).max(905).default(875),
   /** Virtual capital (₹) for PAPER sizing; PAPER also skips spend-per-trade and deployed ceilings. */
@@ -551,11 +566,13 @@ export const DEFAULT_AUTO: AutoConfig = {
   retestBars: 3,
   retestBreakoutsOnly: true,
   liveFromPaper: true,
-  paperMaxEntriesPerDay: 100,
-  paperMaxOpenPositions: 40,
-  paperMaxPerStrategy: 3,
-  paperMaxSameSide: 20,
-  paperMaxPerSector: 8,
+  paperMaxEntriesPerDay: 1000,
+  paperMirrorLive: true,
+  claudeConfirmUnranked: true,
+  paperMaxOpenPositions: 1000,
+  paperMaxPerStrategy: 1000,
+  paperMaxSameSide: 1000,
+  paperMaxPerSector: 1000,
   lastIntradayEntryMin: 875,
   paperAggressive: true,
   // STOP_FLOOR added 16 Dec: 0.75–0.85% stops lost -0.269R (19) vs +0.045R (117) in guarded EQ PAPER since
@@ -1203,6 +1220,8 @@ export interface LiveSetup extends HybridSetup {
   paperSkipped?: PaperSkip[];
   /** Strong enough to trade against the NIFTY direction, at `marketExemptSize` (see `marketStrongExempt`). */
   marketExempt?: boolean;
+  /** Led by a strategy outside the LIVE top N: trades only on Claude CONFIRM (`claudeConfirmUnranked`). */
+  needsClaudeConfirm?: boolean;
 }
 
 /**
@@ -1268,7 +1287,10 @@ export function jumpyDayBlocker(style: 'INTRADAY' | 'SWING', route: Route | null
 export type RankCategory = 'INTRADAY' | 'SWING' | 'FNO';
 
 export interface DecisionContext {
+  /** Rules applied: `LIVE` also for a PAPER entry judged by LIVE's rules (`paperMirror`). */
   readonly mode: Mode;
+  /** A PAPER entry under LIVE's rules: LIVE filters and strategy list, PAPER's own caps. */
+  readonly paperMirror?: boolean;
   /** Strategy has a human-APPROVED registry version. */
   readonly approved: (strategyId: string) => boolean;
   /** In the top N of its style/route paper ranking (intraday, swing, and F&O rank separately). */
@@ -1553,7 +1575,7 @@ export function sectorBreadthBlocker(
 
 /** Blockers that belong to the strategy itself, whatever the instrument. */
 function strategyBlockers(
-  strategyId: string, style: RankCategory, cfg: AutoConfig, ctx: DecisionContext, strong = false,
+  strategyId: string, style: RankCategory, cfg: AutoConfig, ctx: DecisionContext, strong = false, claudeOverride = false,
 ): string[] {
   const blockers: string[] = [];
   if (cfg.strategies.length > 0 && !cfg.strategies.includes(strategyId)) {
@@ -1563,7 +1585,7 @@ function strategyBlockers(
   const promotedByForward = cfg.liveFromPaper && Boolean(ctx.paperLive?.(strategyId, style));
   // Paper is where unproven strategies earn their record; real money only
   // follows a strategy a human approved or one that earned a LIVE slot on forward data.
-  if (ctx.mode === 'LIVE' && !approved && !(promotedByForward || (cfg.liveFromPaper && strong))) {
+  if (ctx.mode === 'LIVE' && !approved && !(promotedByForward || (cfg.liveFromPaper && strong) || claudeOverride)) {
     const label = style === 'FNO' ? 'f&o' : style.toLowerCase();
     blockers.push(cfg.liveFromPaper
       ? `${strategyId} has no APPROVED version (required in LIVE) and is not in the top ${cfg.liveTopStrategies} ${label} paper strategies${cfg.liveTopUnconditional ? '' : ` (needs ${cfg.liveMinPaperTrades}+ paper trades at ≥ ${cfg.liveMinPaperExpectancyR}R)`}${cfg.liveStrongOverride ? ` or a strong setup (quality ≥ ${cfg.liveStrongMinQuality}, ${cfg.liveStrongMinAgreeing}+ agreeing or positive profitability, none against)` : ''}`
@@ -1585,6 +1607,11 @@ function strategyBlockers(
   return blockers;
 }
 
+/** `claudeConfirmUnranked` applies: LIVE rules (LIVE or mirrored PAPER), a cash equity route. */
+function claudeMayRescue(route: Route | null, cfg: AutoConfig, ctx: DecisionContext): boolean {
+  return cfg.claudeConfirmUnranked && ctx.mode === 'LIVE' && (route === 'EQ_INTRADAY' || route === 'EQ_SWING');
+}
+
 /**
  * May this vote lead a setup on this target? Only one that `decide()` would
  * not block for who it is or which way it points — so a tradeable signal is
@@ -1592,7 +1619,7 @@ function strategyBlockers(
  */
 export function canLead(
   vote: StrategyVote, target: Target, cfg: AutoConfig, ctx: DecisionContext, bias: TrendBias | null = null, stretch: number | null = null,
-  closed: readonly Candle[] | null = null, peers?: readonly StrategyVote[], strict = false,
+  closed: readonly Candle[] | null = null, peers?: readonly StrategyVote[], strict = false, claudeOverride = true,
 ): boolean {
   if (!vote.side) return false;
   const allowPaperFno = ctx.mode !== 'LIVE' && cfg.paperAggressive;
@@ -1621,6 +1648,8 @@ export function canLead(
   }
   const rankKey: RankCategory = route === 'FNO' ? 'FNO' : vote.style;
   if (strategyBlockers(vote.strategyId, rankKey, cfg, ctx).length === 0) return true;
+  // Outside the top N: may lead an equity entry that Claude will have to CONFIRM.
+  if (claudeOverride && claudeMayRescue(route, cfg, ctx) && strategyBlockers(vote.strategyId, rankKey, cfg, ctx, false, true).length === 0) return true;
   // Outside the top N in LIVE: allow a high-conviction vote to lead when it forms
   // a strong setup with agreeing peers or proven positive profitability.
   if (ctx.mode !== 'LIVE' || !cfg.liveFromPaper || !cfg.liveStrongOverride) return false;
@@ -1675,10 +1704,12 @@ export function decide(
   target: Target,
   cfg: AutoConfig,
   ctx: DecisionContext,
-): { route: Route | null; blockers: string[]; paperSkipped?: PaperSkip[]; marketExempt?: boolean } {
+): { route: Route | null; blockers: string[]; paperSkipped?: PaperSkip[]; marketExempt?: boolean; needsClaudeConfirm?: boolean } {
   const blockers: string[] = [];
-  // PAPER builds the ranking's records, so it has its own, much wider caps.
+  // Which rules: PAPER's relaxed ones only for aggressive PAPER.
   const paper = ctx.mode !== 'LIVE';
+  // Which caps: PAPER keeps its own (unlimited) caps also when judged by LIVE's rules.
+  const paperCaps = paper || ctx.paperMirror === true;
   const allowPaperFno = paper && cfg.paperAggressive;
   const skipped: PaperSkip[] = [];
   // Aggressive PAPER tags every market-context filter as if it were on, so the
@@ -1773,8 +1804,12 @@ export function decide(
     ]);
   }
   const rankKey: RankCategory = route === 'FNO' ? 'FNO' : setup.style;
-  blockers.push(...strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, isStrongSetup(setup, cfg, ctx, rankKey)));
-  const dailyCap = paper ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
+  const strong = isStrongSetup(setup, cfg, ctx, rankKey);
+  const stratBlocks = strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, strong);
+  const needsClaudeConfirm = stratBlocks.length > 0 && claudeMayRescue(route, cfg, ctx)
+    && strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, strong, true).length === 0;
+  if (!needsClaudeConfirm) blockers.push(...stratBlocks);
+  const dailyCap = paperCaps ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
   if (ctx.entriesToday >= dailyCap) blockers.push(`daily entry cap ${dailyCap} reached`);
   if (setup.style === 'INTRADAY' && route !== 'FNO' && ctx.minutesIst !== undefined && ctx.minutesIst < 565) {
     blockers.push('opening whip window (09:15–09:24 IST) — waiting for 09:25 opening range liquidity');
@@ -1802,7 +1837,7 @@ export function decide(
     }
     if (setup.conflicting.length > 0) blockers.push(`outside the entry sessions: ${setup.conflicting.length} strateg${setup.conflicting.length === 1 ? 'y disagrees' : 'ies disagree'}`);
   }
-  if (setup.style === 'INTRADAY' && !paper && ctx.session && ctx.entriesBySession) {
+  if (setup.style === 'INTRADAY' && !paperCaps && ctx.session && ctx.entriesBySession) {
     const cap = ctx.session === 'MORNING' ? cfg.maxEntriesMorning : cfg.maxEntriesAfternoon;
     if (ctx.entriesBySession[ctx.session] >= cap) blockers.push(`${ctx.session.toLowerCase()} entry cap ${cap} reached`);
   }
@@ -1815,8 +1850,8 @@ export function decide(
   // Portfolio: several entries from one strategy, or all on one side, are one
   // correlated bet sized as several. Cap the concentration, not just the count.
   if (ctx.open) {
-    const maxOpen = paper ? cfg.paperMaxOpenPositions : cfg.maxOpenPositions;
-    const [perStrategy, perSide, perSector] = paper
+    const maxOpen = paperCaps ? cfg.paperMaxOpenPositions : cfg.maxOpenPositions;
+    const [perStrategy, perSide, perSector] = paperCaps
       ? [cfg.paperMaxPerStrategy, cfg.paperMaxSameSide, cfg.paperMaxPerSector]
       : [cfg.maxPerStrategy, cfg.maxSameSide, cfg.maxPerSector];
     if (ctx.open.total >= maxOpen) blockers.push(`${ctx.open.total} positions open (max ${maxOpen})`);
@@ -1830,7 +1865,10 @@ export function decide(
 
   // Deduplicate any repeated skip tags (e.g. STOP_FLOOR from both % and daily ATR).
   const uniqueSkipped = skipped.length > 0 ? [...new Set(skipped)] : undefined;
-  return { route, blockers, ...(uniqueSkipped ? { paperSkipped: uniqueSkipped } : {}), ...(marketExempt ? { marketExempt } : {}) };
+  return {
+    route, blockers, ...(uniqueSkipped ? { paperSkipped: uniqueSkipped } : {}), ...(marketExempt ? { marketExempt } : {}),
+    ...(needsClaudeConfirm ? { needsClaudeConfirm } : {}),
+  };
 }
 
 // Shared with the dashboard and scanner so every view prices a setup the same way.
@@ -2331,9 +2369,12 @@ export class LiveAnalyzer {
         {
           canLead: (v, peers) => canLead(v, t, cfg, ctx, bias, stretch, closed, peers),
           // Aggressive PAPER: when a vote LIVE would also take fires, it leads over a relaxed one.
+          // Under LIVE rules: a top-N strategy leads over one that would need Claude's CONFIRM.
           ...(ctx.mode !== 'LIVE' && cfg.paperAggressive
             ? { preferLead: (v: StrategyVote, peers?: readonly StrategyVote[]) => canLead(v, t, cfg, ctx, bias, stretch, closed, peers, true) }
-            : {}),
+            : cfg.claudeConfirmUnranked
+              ? { preferLead: (v: StrategyVote, peers?: readonly StrategyVote[]) => canLead(v, t, cfg, ctx, bias, stretch, closed, peers, false, false) }
+              : {}),
           canVote: (v) => {
             if (ctx.mode !== 'LIVE' || !cfg.skipFailedStrategies) return true;
             if (ctx.verdict?.(v.strategyId)?.status !== 'REJECTED') return true;
@@ -2416,6 +2457,7 @@ export class LiveAnalyzer {
           ...base, route: d.route, blockers: d.blockers, eligible: d.route !== null && d.blockers.length === 0,
           ...(d.paperSkipped ? { paperSkipped: d.paperSkipped } : {}),
           ...(d.marketExempt ? { marketExempt: true } : {}),
+          ...(d.needsClaudeConfirm ? { needsClaudeConfirm: true } : {}),
         });
       }
     }
