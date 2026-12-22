@@ -5,3 +5,4 @@ export * from './ml-expectancy-analyzer.ts';
 export * from './consensus.ts';
 export * from './reviewer.ts';
 export * from './claude.ts';
+export * from './plan-review.ts';

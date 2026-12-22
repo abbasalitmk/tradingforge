@@ -97,6 +97,9 @@ TradeForger runs a **single-process, dual-engine trading daemon** (`apps/engine`
 | `POST` | `/engines/:engine/kill` | Engine-scoped `SOFT` / `HARD` / `NUCLEAR` kill (segment-isolated) |
 | `POST` | `/engines/:engine/halt/reset` | Clear `manualHalt` for that engine |
 
+### Stock Analysis trade plan (dashboard only, read-only — 2026-12-22)
+`GET /api/market/stock/plan?symbol=X` (Next.js, analytics token; never reaches the engine) builds the best **intraday** and **swing** plan: every strategy's signal priced at the LTP (`apps/web/src/lib/market/plan.ts`), ranked by that strategy's backtest on this stock (`stockEdge`: ~45 days of 5-min, ~1.5 years daily) plus confidence, agreement and R:R; when no intraday strategy fires (market closed), a next-session breakout trigger in the daily-trend direction, backtested as a rule on the stock; the AI consensus on each winner. `GET /api/market/stock/plan/review?symbol=X` sends both plans to Claude (`ClaudePlanReviewer`, `packages/ai/src/plan-review.ts`; `CLAUDE_PLAN_MODEL` default `claude-opus-5-5`, effort `medium`, server-side fallback, structured output) for CONFIRM / CAUTION / REJECT per plan and the best pick; cached 10 min per plan. The web container needs `ANTHROPIC_API_KEY` (docker-compose passes it). UI: `StockPlan.tsx`; the per-strategy realtime view is folded under "All strategies (advanced)".
+
 ### US Engine & Power Routes
 `GET /engines/us/state` · `GET|POST /engines/us/config` · `GET /engines/us/trades` · `POST /engines/us/{power,autotrade,mode/arm,mode/disarm,positions/exit,positions/resolve,kill,halt/reset}` · `GET|POST /engines/power` · `POST /engines/{equity,fno}/power`.
 

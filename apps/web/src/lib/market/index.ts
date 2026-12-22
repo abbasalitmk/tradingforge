@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { SystemClock } from '@tradeforger/core';
 import { TokenStore, UpstoxClient } from '@tradeforger/upstox';
-import { AiReviewer } from '@tradeforger/ai';
+import { AiReviewer, ClaudePlanReviewer, PLAN_REVIEW_MODEL_DEFAULT } from '@tradeforger/ai';
 import { MarketService, MarketError } from './service.ts';
 
 export { MarketService, MarketError } from './service.ts';
@@ -20,6 +20,9 @@ const schema = z.object({
   GROQ_API_KEY: z.string().min(1).optional(),
   GROQ_MODEL: z.string().min(1).default('qwen/qwen3.8-27b'),
   GROQ_BASE_URL: z.string().url().default('https://api.groq.com/openai/v1'),
+  ANTHROPIC_API_KEY: z.string().min(1).optional(),
+  CLAUDE_PLAN_MODEL: z.string().min(1).default(PLAN_REVIEW_MODEL_DEFAULT),
+  CLAUDE_PLAN_EFFORT: z.enum(['low', 'medium', 'high']).default('medium'),
 });
 
 let service: MarketService | null = null;
@@ -43,6 +46,9 @@ export function market(): MarketService | null {
     GROQ_API_KEY: process.env['GROQ_API_KEY'] || undefined,
     GROQ_MODEL: process.env['GROQ_MODEL'] || undefined,
     GROQ_BASE_URL: process.env['GROQ_BASE_URL'] || undefined,
+    ANTHROPIC_API_KEY: process.env['ANTHROPIC_API_KEY'] || undefined,
+    CLAUDE_PLAN_MODEL: process.env['CLAUDE_PLAN_MODEL'] || undefined,
+    CLAUDE_PLAN_EFFORT: process.env['CLAUDE_PLAN_EFFORT'] || undefined,
   });
   if (!cfg.UPSTOX_ANALYTICS_TOKEN) return null;
 
@@ -63,6 +69,9 @@ export function market(): MarketService | null {
         ? { apiKey: cfg.GROQ_API_KEY, model: cfg.GROQ_MODEL, baseUrl: cfg.GROQ_BASE_URL, timeoutMs: 4_000 }
         : null,
     }),
+    planReviewer: cfg.ANTHROPIC_API_KEY
+      ? new ClaudePlanReviewer({ apiKey: cfg.ANTHROPIC_API_KEY, model: cfg.CLAUDE_PLAN_MODEL, effort: cfg.CLAUDE_PLAN_EFFORT })
+      : null,
   });
   return service;
 }

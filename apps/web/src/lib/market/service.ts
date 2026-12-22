@@ -1,16 +1,17 @@
-import { type Candle, type Clock, type Signal, istMinutes, istDateKey, SESSION, paiseToRupees, computeIndianCharges } from '@tradeforger/core';
+import { type Candle, type Clock, type Signal, istMinutes, istDateKey, istHHMM, SESSION, paiseToRupees, rupeesToPaise, newSignalId, computeIndianCharges } from '@tradeforger/core';
 import type { UpstoxClient, schemas } from '@tradeforger/upstox';
 import {
-  StockScanner, DEFAULT_UNIVERSE, STRATEGY_CATALOG, analyzeHybrid, prefilter, screen,
+  StockScanner, DEFAULT_UNIVERSE, STRATEGY_CATALOG, analyzeHybrid, prefilter, screen, dailyTrendSide, trendBias15,
   type ScoredStock, type UniverseItem, type ScanFilters, type QuoteLite, type ScanCandidate, type HybridSetup,
 } from '@tradeforger/strategy';
 import { closes, latest, ema, rsi, atr, adx, supertrend, relativeVolume } from '@tradeforger/indicators';
 import { runBacktest, computeMetrics, defaultBacktestFor } from '@tradeforger/backtest';
 import { backfill } from '@tradeforger/data';
-import type { AiReviewer } from '@tradeforger/ai';
+import type { AiReviewer, ClaudePlanReviewer, PlanReviewInput, PlanReviewLevels } from '@tradeforger/ai';
 import { FnoDesk, DEFAULT_OPTION_PLAN } from '@tradeforger/fno';
 import { MarketData, MarketError, mergeCandles, pool, type Session } from './data.ts';
 import { INDEX_CATEGORIES, loadIndex, type IndexList } from './indices.ts';
+import { backtestBreakoutRule, candidatesFromVotes, nextSessionIntraday, rankCandidates, type EdgeRow, type PlanBacktest, type PlanCandidate, type PlanStyle } from './plan.ts';
 
 export { MarketError, type Session } from './data.ts';
 
@@ -33,6 +34,8 @@ export interface MarketDeps {
   readonly loadMasterRows?: () => Promise<readonly unknown[]>;
   /** Injected in tests; production fetches NSE's constituent files. */
   readonly loadIndex?: (id: string) => Promise<IndexList>;
+  /** Claude's final review of a stock's trade plan; null when no ANTHROPIC_API_KEY. */
+  readonly planReviewer?: ClaudePlanReviewer | null;
 }
 
 export interface ScanRequest {
@@ -107,10 +110,12 @@ export class MarketService {
   private readonly scanner = new StockScanner();
   private readonly desk: FnoDesk;
   private readonly fetchIndex: (id: string) => Promise<IndexList>;
+  private readonly planReviewer: ClaudePlanReviewer | null;
 
   constructor(deps: MarketDeps) {
     this.clock = deps.clock;
     this.ai = deps.ai;
+    this.planReviewer = deps.planReviewer ?? null;
     this.data = new MarketData(deps.client, deps.clock, deps.loadMasterRows);
     this.fetchIndex = deps.loadIndex ?? ((id) => loadIndex(id));
     // Options only: futures planning needs a live feed and margin, which needs the static IP.
@@ -452,17 +457,7 @@ export class MarketService {
     const eq = await this.resolve(symbol);
     const key = eq.instrumentKey;
     return this.cache.get(`edge:${key}:${istDateKey(this.clock.now())}`, 30 * 60_000, async () => {
-      const day = (n: number) => istDateKey(new Date(this.clock.ms() + n * DAY));
-      const [daily, five] = await Promise.all([
-        this.data.daily(key),
-        // Upstox caps 5-minute history at 30 days per request; backfill chunks it.
-        backfill(this.data.client, key, 'minutes', 5, day(-45), day(-1)).then((r) => {
-          if (r.ok) return r.value;
-          throw /429|rate/i.test(r.error.message)
-            ? new MarketError(429, 'rate_limited', 'Upstox rate limit reached; try again in a minute')
-            : new MarketError(502, 'upstox_candles', `Upstox candles: ${r.error.message}`);
-        }),
-      ]);
+      const { daily, five } = await this.edgeBars(key);
       const edges = STRATEGY_CATALOG.map((def) => {
         const bars = def.timeframe !== '1d' ? five : daily;
         if (bars.length < 60) {
@@ -485,6 +480,143 @@ export class MarketService {
       });
       return { symbol: eq.symbol, asOf: this.clock.ms(), edges };
     });
+  }
+
+  /** ~45 days of 5-min bars and ~1.5 years of daily bars for backtests, cached for the day. */
+  private edgeBars(key: string): Promise<{ daily: Candle[]; five: Candle[] }> {
+    return this.cache.get(`edgebars:${key}:${istDateKey(this.clock.now())}`, 30 * 60_000, async () => {
+      const day = (n: number) => istDateKey(new Date(this.clock.ms() + n * DAY));
+      const [daily, five] = await Promise.all([
+        this.data.daily(key),
+        // Upstox caps 5-minute history at 30 days per request; backfill chunks it.
+        backfill(this.data.client, key, 'minutes', 5, day(-45), day(-1)).then((r) => {
+          if (r.ok) return r.value;
+          throw /429|rate/i.test(r.error.message)
+            ? new MarketError(429, 'rate_limited', 'Upstox rate limit reached; try again in a minute')
+            : new MarketError(502, 'upstox_candles', `Upstox candles: ${r.error.message}`);
+        }),
+      ]);
+      return { daily, five };
+    });
+  }
+
+  // ─────────────────────────── trade plan (Stock Analysis) ───────────────────────────
+
+  /**
+   * The best intraday and the best swing entry for one stock, each with entry,
+   * stop and target: every strategy's signal at the live price, ranked by that
+   * strategy's backtest on this stock, plus the other models' consensus on the
+   * winner. When no intraday strategy signals now (market closed or nothing
+   * firing), the intraday plan is a next-session breakout trigger, backtested
+   * as a rule on this stock. Read-only; cached a minute in session, 15 min after.
+   */
+  async stockPlan(symbol: string) {
+    const eq = await this.resolve(symbol);
+    const open = marketOpenAt(this.clock.now());
+    const bucket = Math.floor(this.clock.ms() / (open ? 60_000 : 15 * 60_000));
+    return this.cache.get(`plan:${eq.instrumentKey}:${bucket}`, open ? 60_000 : 15 * 60_000, async () => {
+      const a = await this.analyzeLive(symbol);
+      const [{ edges }, bars] = await Promise.all([this.stockEdge(symbol), this.edgeBars(eq.instrumentKey)]);
+      const edgeOf = new Map<string, EdgeRow>(edges.map((e) => [e.strategyId, e]));
+      const strategyBacktest = (id: string): PlanBacktest | null => {
+        const e = edgeOf.get(id);
+        const days = (edges.find((x) => x.strategyId === id) as { days?: number } | undefined)?.days ?? null;
+        return e && e.trades !== null ? { trades: e.trades, winRatePct: e.winRate !== null ? Math.round(e.winRate * 1000) / 10 : null, expectancyR: e.expectancyR, profitFactor: e.profitFactor, source: 'STRATEGY', days } : null;
+      };
+      const ruleBacktest = backtestBreakoutRule(bars.five, bars.daily);
+      const today = istDateKey(this.clock.now());
+
+      const intradayNow = candidatesFromVotes(a.r.votes, 'INTRADAY', a.ltp);
+      const intradayCands = intradayNow.length > 0 ? intradayNow : [nextSessionIntraday(mergeCandles(bars.five, a.intra), bars.daily, today)].filter((c) => c !== null);
+      const intraday = rankCandidates(intradayCands, (c) => (c.kind === 'NEXT_SESSION' ? ruleBacktest : strategyBacktest(c.strategyId)));
+      const swing = rankCandidates(candidatesFromVotes(a.r.votes, 'SWING', a.ltp), (c) => strategyBacktest(c.strategyId));
+
+      // The other models' consensus on each style's best candidate (local quant models + configured LLMs).
+      const consensusOf = async (c: PlanCandidate | undefined) => {
+        if (!c) return null;
+        const sig: Signal = {
+          id: newSignalId(), instrumentKey: eq.instrumentKey, symbol: eq.symbol, style: c.style, side: c.side,
+          entry: rupeesToPaise(c.entry), stopLoss: rupeesToPaise(c.stop), target: rupeesToPaise(c.target),
+          atr: latest(atr(c.style === 'SWING' ? a.daily : a.intraday, 14)) ?? 0,
+          confidence: c.confidence, reasons: [...c.reasons], indicators: {}, generatedAt: this.clock.ms(), strategyId: c.strategyId,
+        };
+        const d = await this.cache.get(`plan-ai:${eq.instrumentKey}:${c.style}:${c.side}:${c.strategyId}:${c.entry}`, 5 * 60_000, () => this.ai.review(sig));
+        return { verdict: d.verdict, grade: d.consensusGrade ?? null, agree: d.agreeCount ?? null, total: d.totalModels ?? null, rationale: d.rationale };
+      };
+      const [intradayAi, swingAi] = await Promise.all([consensusOf(intraday[0]), consensusOf(swing[0])]);
+
+      const q = a.q;
+      const cD = closes(a.daily);
+      const year = a.daily.slice(-250);
+      const prevDay = a.daily.filter((c) => istDateKey(new Date(c.ts)) < today).at(-1) ?? null;
+      const change = q?.net_change ?? null;
+      const prevClose = a.ltp !== null && change !== null ? a.ltp - change : null;
+      return {
+        symbol: eq.symbol,
+        name: eq.name,
+        instrumentKey: eq.instrumentKey,
+        asOf: this.clock.ms(),
+        marketOpen: open,
+        ltp: a.ltp,
+        changePct: prevClose ? round((change! / prevClose) * 100) : null,
+        day: q?.ohlc && q.ohlc.open && q.ohlc.high && q.ohlc.low ? { open: q.ohlc.open, high: q.ohlc.high, low: q.ohlc.low } : null,
+        prevSession: prevDay ? { high: prevDay.high, low: prevDay.low, close: prevDay.close } : null,
+        context: {
+          dailyTrend: dailyTrendSide(a.daily, today),
+          htf15m: trendBias15(a.intraday).side,
+          dailyAtr: round(latest(atr(a.daily, 14))),
+          ema: { e20: round(latest(ema(cD, 20))), e50: round(latest(ema(cD, 50))), e200: round(latest(ema(cD, 200))) },
+          range52w: { high: year.length ? Math.max(...year.map((c) => c.high)) : null, low: year.length ? Math.min(...year.map((c) => c.low)) : null },
+        },
+        intraday: { best: intraday[0] ?? null, alternatives: intraday.slice(1), consensus: intradayAi },
+        swing: { best: swing[0] ?? null, alternatives: swing.slice(1), consensus: swingAi },
+        backtestWindow: { intradayDays: ruleBacktest.days, dailyBars: bars.daily.length },
+        claudeConfigured: this.planReviewer !== null,
+        bars5m: a.intraday.slice(-12).map((c) => [c.open, c.high, c.low, c.close, Math.round(c.volume / 100) / 10] as const),
+        bars1d: a.daily.slice(-20).map((c) => [c.open, c.high, c.low, c.close] as const),
+      };
+    });
+  }
+
+  /** Claude's final read on the plan: per style CONFIRM / CAUTION / REJECT, and which entry to take. Cached per plan. */
+  async stockPlanReview(symbol: string) {
+    const plan = await this.stockPlan(symbol);
+    if (!this.planReviewer) return { symbol: plan.symbol, ok: false as const, error: 'ANTHROPIC_API_KEY is not set on the dashboard' };
+    const levels = (side: { best: PlanCandidate | null; consensus: { verdict: string; grade: string | null; agree: number | null; total: number | null } | null }): PlanReviewLevels | null => {
+      const c = side.best;
+      if (!c) return null;
+      return {
+        kind: c.kind, side: c.side, strategy: c.strategyName, entry: c.entry, stop: c.stop, target: c.target,
+        rewardRisk: c.rewardRisk, riskPct: c.riskPct, trigger: c.trigger, agreeing: c.agreeing, conflicting: c.conflicting,
+        backtest: c.backtest ? { trades: c.backtest.trades, winRatePct: c.backtest.winRatePct, expectancyR: c.backtest.expectancyR, profitFactor: c.backtest.profitFactor, source: c.backtest.source } : null,
+        consensus: side.consensus ? `${side.consensus.verdict}${side.consensus.grade ? ` ${side.consensus.grade}` : ''}${side.consensus.agree !== null ? ` ${side.consensus.agree}/${side.consensus.total}` : ''}` : null,
+      };
+    };
+    const input: PlanReviewInput = {
+      symbol: plan.symbol,
+      asOfIst: istHHMM(new Date(plan.asOf)),
+      marketOpen: plan.marketOpen,
+      ltp: plan.ltp,
+      dayChangePct: plan.changePct,
+      day: plan.day,
+      prevSession: plan.prevSession,
+      dailyAtr: plan.context.dailyAtr,
+      dailyTrend: plan.context.dailyTrend,
+      htf15m: plan.context.htf15m,
+      ema: plan.context.ema,
+      range52w: plan.context.range52w,
+      bars5m: plan.bars5m,
+      bars1d: plan.bars1d,
+      intraday: levels(plan.intraday),
+      swing: levels(plan.swing),
+    };
+    const sig = `${plan.symbol}|${JSON.stringify([input.intraday, input.swing])}`;
+    const r = await this.cache.get(`plan-claude:${sig}`, 10 * 60_000, async () => {
+      const res = await this.planReviewer!.review(input);
+      if (!res.ok) throw new MarketError(502, 'claude_failed', res.error);
+      return res;
+    });
+    return { symbol: plan.symbol, ok: true as const, review: r.review, model: r.model, latencyMs: r.latencyMs, costUsd: r.costUsd };
   }
 
   /** The AI consensus on the stock's best current setup. Cached while the setup holds. */

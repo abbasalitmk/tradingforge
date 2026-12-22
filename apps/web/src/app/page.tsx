@@ -9,6 +9,7 @@ import EquityFilterStrip, { type TradeSide } from './components/EquityFilterStri
 import FnoSettingsPanel, { type FnoAutoUniverseView, type FnoEngineConfig } from './components/FnoSettingsPanel.tsx';
 import FnoChainDesk, { type FnoAnalyzeResult, type FnoPlanView, type FnoUnderlying } from './components/FnoChainDesk.tsx';
 import StockAnalysis from './components/StockAnalysis.tsx';
+import StockPlan from './components/StockPlan.tsx';
 import MarketScanner from './components/MarketScanner.tsx';
 import AutoPilot from './components/AutoPilot.tsx';
 import OrphanResolver from './components/OrphanResolver.tsx';
@@ -1020,7 +1021,13 @@ export default function Dashboard() {
             )}
 
             {eqSubTab === 'analysis' && (
-              <StockAnalysis symbol={focusSymbol} onSymbolChange={setFocusSymbol} catalog={catalog} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <StockPlan symbol={focusSymbol} onSymbolChange={setFocusSymbol} />
+                {/* The per-strategy realtime view stays available, folded away (mounted only when opened). */}
+                <Panel collapsible collapseKey="equity:analysis-strategies" title="All strategies (advanced)" subtitle="Every strategy's realtime vote, indicators and per-strategy backtest on this stock.">
+                  <StockAnalysis symbol={focusSymbol} onSymbolChange={setFocusSymbol} catalog={catalog} />
+                </Panel>
+              </div>
             )}
 
             {eqSubTab === 'lab' && (
