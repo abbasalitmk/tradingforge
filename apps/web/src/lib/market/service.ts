@@ -11,7 +11,7 @@ import type { AiReviewer, ClaudePlanReviewer, PlanReviewInput, PlanReviewLevels 
 import { FnoDesk, DEFAULT_OPTION_PLAN } from '@tradeforger/fno';
 import { MarketData, MarketError, mergeCandles, pool, type Session } from './data.ts';
 import { INDEX_CATEGORIES, loadIndex, type IndexList } from './indices.ts';
-import { backtestBreakoutRule, candidatesFromVotes, nextSessionIntraday, rankCandidates, type EdgeRow, type PlanBacktest, type PlanCandidate, type PlanStyle } from './plan.ts';
+import { backtestBreakoutRule, backtestSwingRule, candidatesFromVotes, nextSessionIntraday, nextSessionSwing, rankCandidates, withSessionBar, type EdgeRow, type PlanBacktest, type PlanCandidate } from './plan.ts';
 
 export { MarketError, type Session } from './data.ts';
 
@@ -524,16 +524,23 @@ export class MarketService {
         return e && e.trades !== null ? { trades: e.trades, winRatePct: e.winRate !== null ? Math.round(e.winRate * 1000) / 10 : null, expectancyR: e.expectancyR, profitFactor: e.profitFactor, source: 'STRATEGY', days } : null;
       };
       const ruleBacktest = backtestBreakoutRule(bars.five, bars.daily);
+      const swingRuleBacktest = backtestSwingRule(bars.daily);
       const today = istDateKey(this.clock.now());
+      const five = mergeCandles(bars.five, a.intra);
+      // Daily bars including today's session, so a stock that broke down today no longer reads as an uptrend.
+      const dailyNow = withSessionBar(a.daily, five, a.ltp);
 
       const intradayNow = candidatesFromVotes(a.r.votes, 'INTRADAY', a.ltp);
-      const intradayCands = intradayNow.length > 0 ? intradayNow : [nextSessionIntraday(mergeCandles(bars.five, a.intra), bars.daily, today)].filter((c) => c !== null);
+      const intradayCands = intradayNow.length > 0 ? intradayNow : [nextSessionIntraday(five, dailyNow, a.ltp)].filter((c) => c !== null);
       const intraday = rankCandidates(intradayCands, (c) => (c.kind === 'NEXT_SESSION' ? ruleBacktest : strategyBacktest(c.strategyId)));
-      const swing = rankCandidates(candidatesFromVotes(a.r.votes, 'SWING', a.ltp), (c) => strategyBacktest(c.strategyId));
+      const swingNow = candidatesFromVotes(a.r.votes, 'SWING', a.ltp);
+      const swingCands = swingNow.length > 0 ? swingNow : [nextSessionSwing(dailyNow, a.ltp)].filter((c) => c !== null);
+      const swing = rankCandidates(swingCands, (c) => (c.kind === 'NEXT_SESSION' ? swingRuleBacktest : strategyBacktest(c.strategyId)));
 
       // The other models' consensus on each style's best candidate (local quant models + configured LLMs).
       const consensusOf = async (c: PlanCandidate | undefined) => {
-        if (!c) return null;
+        // The models judge an entry at the live price; a trigger to wait for is not that, so they are not asked.
+        if (!c || c.kind === 'NEXT_SESSION') return null;
         const sig: Signal = {
           id: newSignalId(), instrumentKey: eq.instrumentKey, symbol: eq.symbol, style: c.style, side: c.side,
           entry: rupeesToPaise(c.entry), stopLoss: rupeesToPaise(c.stop), target: rupeesToPaise(c.target),
@@ -562,7 +569,7 @@ export class MarketService {
         day: q?.ohlc && q.ohlc.open && q.ohlc.high && q.ohlc.low ? { open: q.ohlc.open, high: q.ohlc.high, low: q.ohlc.low } : null,
         prevSession: prevDay ? { high: prevDay.high, low: prevDay.low, close: prevDay.close } : null,
         context: {
-          dailyTrend: dailyTrendSide(a.daily, today),
+          dailyTrend: dailyTrendSide(dailyNow, `${today}~`),
           htf15m: trendBias15(a.intraday).side,
           dailyAtr: round(latest(atr(a.daily, 14))),
           ema: { e20: round(latest(ema(cD, 20))), e50: round(latest(ema(cD, 50))), e200: round(latest(ema(cD, 200))) },
@@ -573,7 +580,7 @@ export class MarketService {
         backtestWindow: { intradayDays: ruleBacktest.days, dailyBars: bars.daily.length },
         claudeConfigured: this.planReviewer !== null,
         bars5m: a.intraday.slice(-12).map((c) => [c.open, c.high, c.low, c.close, Math.round(c.volume / 100) / 10] as const),
-        bars1d: a.daily.slice(-20).map((c) => [c.open, c.high, c.low, c.close] as const),
+        bars1d: dailyNow.slice(-20).map((c) => [c.open, c.high, c.low, c.close] as const),
       };
     });
   }

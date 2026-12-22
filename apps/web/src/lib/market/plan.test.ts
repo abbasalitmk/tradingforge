@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Candle, Signal } from '@tradeforger/core';
 import type { StrategyVote } from '@tradeforger/strategy';
-import { backtestBreakoutRule, breakoutLevels, candidatesFromVotes, nextSessionIntraday, rankCandidates, scoreCandidate } from './plan.ts';
+import { backtestBreakoutRule, backtestSwingRule, breakoutLevels, candidatesFromVotes, nextSessionIntraday, nextSessionSwing, rankCandidates, scoreCandidate, withSessionBar } from './plan.ts';
 
 const sig = (side: 'BUY' | 'SELL', entry: number, stop: number, target: number): Signal => ({
   id: 'sig_x' as Signal['id'], instrumentKey: 'NSE_EQ|X', symbol: 'X', style: 'INTRADAY', side,
@@ -66,10 +66,31 @@ describe('breakout rule', () => {
 
   it('plans a next-session breakout in the daily-trend direction, none when the trend is mixed', () => {
     const five = session(79, Array.from({ length: 60 }, () => 181));
-    const plan = nextSessionIntraday(five, daily, '2026-11-20');
+    const plan = nextSessionIntraday(five, daily, 181);
     expect(plan).toMatchObject({ kind: 'NEXT_SESSION', side: 'BUY', strategyId: 'SESSION_BREAKOUT' });
     expect(plan!.trigger).toMatch(/Buy above/);
     const flat = daily.map((c) => ({ ...c, open: 150, high: 151, low: 149, close: 150 }));
-    expect(nextSessionIntraday(five, flat, '2026-11-20')).toBeNull();
+    expect(nextSessionIntraday(five, flat, 181)).toBeNull();
+    // A trigger more than a daily ATR from the price is not a plan.
+    expect(nextSessionIntraday(five, daily, 150)).toBeNull();
+  });
+
+  it("adds today's session as a daily bar so a crash day flips the trend", () => {
+    const crash = session(80, [179, 170, 160, 150, 140, 130]);
+    const withToday = withSessionBar(daily, crash, 130);
+    expect(withToday).toHaveLength(81);
+    expect(withToday.at(-1)).toMatchObject({ open: 179, close: 130 });
+    // Already present: unchanged.
+    expect(withSessionBar(withToday, crash, 130)).toHaveLength(81);
+  });
+
+  it('plans and backtests a swing breakout on daily bars', () => {
+    const s = nextSessionSwing(daily, 180);
+    expect(s).toMatchObject({ style: 'SWING', kind: 'NEXT_SESSION', side: 'BUY', strategyId: 'DAILY_BREAKOUT', rewardRisk: 2 });
+    const bt = backtestSwingRule(daily);
+    expect(bt.source).toBe('RULE');
+    // A steady uptrend breaks out every day and reaches the 2R target.
+    expect(bt.trades).toBeGreaterThan(0);
+    expect(bt.expectancyR!).toBeGreaterThan(0);
   });
 });

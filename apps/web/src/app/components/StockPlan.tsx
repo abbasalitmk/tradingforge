@@ -83,7 +83,7 @@ function PlanCard({ title, plan, review, reviewLoading }: { title: string; plan:
       right={c ? <Pill color={sideColor(c.side)}>{sideWord(c.side)}</Pill> : undefined}
     >
       {!c ? (
-        <Note>No strategy has a valid {title.toLowerCase()} setup on this stock right now{title === 'Intraday' ? ', and the daily trend is mixed, so there is no breakout trigger either' : ''}.</Note>
+        <Note>No strategy has a valid {title.toLowerCase()} setup on this stock right now, and there is no realistic breakout trigger either (the daily trend is mixed, or the trigger is more than a day's average range from the price). Better to wait.</Note>
       ) : (
         <>
           {c.trigger && <Note kind="warn">{c.trigger}</Note>}
@@ -116,7 +116,7 @@ function PlanCard({ title, plan, review, reviewLoading }: { title: string; plan:
             <span style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600 }}>AI models:</span>
             {plan.consensus
               ? <Pill color={VERDICT_COLOR[plan.consensus.verdict] ?? 'var(--muted)'}>{plan.consensus.verdict}{plan.consensus.grade ? ` ${plan.consensus.grade}` : ''}{plan.consensus.agree !== null ? ` · ${plan.consensus.agree}/${plan.consensus.total} agree` : ''}</Pill>
-              : <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>—</span>}
+              : <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>{c.kind === 'NEXT_SESSION' ? 'not asked for a trigger plan (they judge entries at the live price)' : '—'}</span>}
             <span style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, marginLeft: 6 }}>Claude:</span>
             {review
               ? <Pill color={VERDICT_COLOR[review.v] ?? 'var(--muted)'}>{review.v} · {review.conf}%</Pill>

@@ -220,17 +220,21 @@ export function backtestBreakoutRule(five: readonly Candle[], daily: readonly Ca
  * closed, or nothing firing): a breakout through the last session's extreme in
  * the direction of the daily trend. Null when the daily trend is mixed.
  */
-export function nextSessionIntraday(five: readonly Candle[], daily: readonly Candle[], nowKey: string): Omit<PlanCandidate, 'backtest' | 'score' | 'scoreParts'> | null {
+export function nextSessionIntraday(
+  five: readonly Candle[], daily: readonly Candle[], ltp: number | null,
+): Omit<PlanCandidate, 'backtest' | 'score' | 'scoreParts'> | null {
   const days = sessions(five);
   const lastSession = days[days.length - 1];
   if (!lastSession) return null;
-  // Plan for the session after the last complete one (today's bars, if any, are the last session).
-  const side = dailyTrendSide(daily, nowKey > lastSession.day ? nowKey : `${lastSession.day}~`);
+  // `daily` must include the last session (see `withSessionBar`): the trend is judged after it.
+  const side = dailyTrendSide(daily, `${lastSession.day}~`);
   const dAtr = latest(atr(daily, 14));
   if (!side || dAtr === null) return null;
   const hi = Math.max(...lastSession.bars.map((b) => b.high));
   const lo = Math.min(...lastSession.bars.map((b) => b.low));
   const lv = breakoutLevels(side, hi, lo, dAtr);
+  // A trigger more than a day's average range from the price is not a plan for tomorrow.
+  if (ltp !== null && Math.abs(lv.entry - ltp) > dAtr) return null;
   const risk = Math.abs(lv.entry - lv.stop);
   return {
     style: 'INTRADAY',
@@ -248,6 +252,108 @@ export function nextSessionIntraday(five: readonly Candle[], daily: readonly Can
     agreeing: 0,
     conflicting: 0,
     reasons: [`Daily trend ${side === 'BUY' ? 'up' : 'down'} (close vs EMA20 vs EMA50)`, `Stop 0.35× daily ATR or 0.85%, target 2R`],
+  };
+}
+
+/**
+ * Today's session as a daily bar when the daily series does not have it yet
+ * (Upstox publishes the day's daily candle after the close): a stock that fell
+ * 6% today must not still read as a daily uptrend.
+ */
+export function withSessionBar(daily: readonly Candle[], five: readonly Candle[], ltp: number | null): Candle[] {
+  const days = sessions(five);
+  const last = days[days.length - 1];
+  const lastDaily = daily[daily.length - 1];
+  if (!last || (lastDaily && istDateKey(new Date(lastDaily.ts)) >= last.day)) return [...daily];
+  const b = last.bars;
+  return [...daily, {
+    ts: new Date(`${last.day}T00:00:00+05:30`).getTime(),
+    open: b[0]!.open,
+    high: Math.max(...b.map((x) => x.high)),
+    low: Math.min(...b.map((x) => x.low)),
+    close: ltp ?? b[b.length - 1]!.close,
+    volume: b.reduce((a, x) => a + x.volume, 0),
+  }];
+}
+
+/** Swing breakout levels: through the last daily bar's extreme, stop 1.5× daily ATR, target 2R (3× ATR). */
+export function swingLevels(side: Side, lastHigh: number, lastLow: number, dailyAtr: number): { entry: number; stop: number; target: number } {
+  const long = side === 'BUY';
+  const entry = long ? lastHigh * 1.001 : lastLow * 0.999;
+  const risk = 1.5 * dailyAtr;
+  return { entry: r2(entry), stop: r2(long ? entry - risk : entry + risk), target: r2(long ? entry + 2 * risk : entry - 2 * risk) };
+}
+
+/**
+ * Replay the swing breakout rule on daily bars: side = the daily trend before
+ * the day; enter when the day trades through the prior day's extreme; exit at
+ * the stop (first when one bar spans both), the target, or the 10th day's
+ * close. Net of ~0.25% delivery round-trip costs.
+ */
+export function backtestSwingRule(daily: readonly Candle[]): PlanBacktest {
+  const rs: number[] = [];
+  for (let i = 60; i < daily.length; i++) {
+    const prev = daily[i - 1]!;
+    const dayKey = istDateKey(new Date(daily[i]!.ts));
+    const side = dailyTrendSide(daily, dayKey);
+    const dAtr = latest(atr(daily.slice(0, i), 14));
+    if (!side || dAtr === null) continue;
+    const lv = swingLevels(side, prev.high, prev.low, dAtr);
+    const long = side === 'BUY';
+    if (!(long ? daily[i]!.high >= lv.entry : daily[i]!.low <= lv.entry)) continue;
+    const risk = Math.abs(lv.entry - lv.stop);
+    let result: number | null = null;
+    let j = i;
+    for (; j < Math.min(daily.length, i + 10); j++) {
+      const b = daily[j]!;
+      if (long ? b.low <= lv.stop : b.high >= lv.stop) { result = -1; break; }
+      if (long ? b.high >= lv.target : b.low <= lv.target) { result = 2; break; }
+    }
+    if (result === null) {
+      if (i + 10 > daily.length) continue; // still open at the end of the data
+      result = ((daily[i + 9]!.close - lv.entry) / risk) * (long ? 1 : -1);
+    }
+    rs.push(result - (lv.entry * 0.0025) / risk);
+    i = j; // one position at a time
+  }
+  const wins = rs.filter((r) => r > 0);
+  const grossLoss = -rs.filter((r) => r <= 0).reduce((a, r) => a + r, 0);
+  return {
+    trades: rs.length,
+    winRatePct: rs.length ? Math.round((wins.length / rs.length) * 1000) / 10 : null,
+    expectancyR: rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null,
+    profitFactor: grossLoss > 0 ? Math.round((wins.reduce((a, r) => a + r, 0) / grossLoss) * 100) / 100 : null,
+    source: 'RULE',
+    days: daily.length,
+  };
+}
+
+/** The swing plan when no daily strategy signals: a breakout through the last daily bar in the trend direction. */
+export function nextSessionSwing(daily: readonly Candle[], ltp: number | null): Omit<PlanCandidate, 'backtest' | 'score' | 'scoreParts'> | null {
+  const last = daily[daily.length - 1];
+  if (!last) return null;
+  const lastKey = istDateKey(new Date(last.ts));
+  const side = dailyTrendSide(daily, `${lastKey}~`);
+  const dAtr = latest(atr(daily, 14));
+  if (!side || dAtr === null) return null;
+  const lv = swingLevels(side, last.high, last.low, dAtr);
+  if (ltp !== null && Math.abs(lv.entry - ltp) > dAtr) return null;
+  return {
+    style: 'SWING',
+    kind: 'NEXT_SESSION',
+    side,
+    strategyId: 'DAILY_BREAKOUT',
+    strategyName: 'Daily breakout with the trend',
+    entry: lv.entry,
+    stop: lv.stop,
+    target: lv.target,
+    rewardRisk: 2,
+    riskPct: r2((Math.abs(lv.entry - lv.stop) / lv.entry) * 100),
+    trigger: `${side === 'BUY' ? 'Buy above' : 'Sell below'} ${fmt(lv.entry)} (through ${lastKey}'s ${side === 'BUY' ? 'high' : 'low'}) on a daily close basis; hold up to 10 sessions`,
+    confidence: 50,
+    agreeing: 0,
+    conflicting: 0,
+    reasons: [`Daily trend ${side === 'BUY' ? 'up' : 'down'} (close vs EMA20 vs EMA50)`, 'Stop 1.5× daily ATR, target 2R, exit after 10 sessions'],
   };
 }
 
