@@ -162,6 +162,10 @@ function PlanCard({ title, plan, review, reviewLoading }: { title: string; plan:
  */
 export default function StockPlan({ symbol, onSymbolChange }: { symbol: string; onSymbolChange: (s: string) => void }) {
   const [text, setText] = useState(symbol);
+  /** Suggestions for what is being typed (symbol or company name), with the keyboard-highlighted row. */
+  const [hits, setHits] = useState<Array<{ symbol: string; name: string }>>([]);
+  const [showHits, setShowHits] = useState(false);
+  const [hi, setHi] = useState(-1);
   const [plan, setPlan] = useState<PlanView | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -192,11 +196,44 @@ export default function StockPlan({ symbol, onSymbolChange }: { symbol: string; 
     if (symbol) void run(symbol);
   }, [symbol, run]);
 
-  const submit = () => {
-    const s = text.trim().toUpperCase();
+  useEffect(() => {
+    const term = text.trim();
+    if (!showHits || term.length < 1) {
+      setHits([]);
+      return;
+    }
+    const t = setTimeout(async () => {
+      const r = await api<{ results: Array<{ symbol: string; name: string }> }>(`/api/market/search?q=${encodeURIComponent(term)}`);
+      if (r.ok) {
+        setHits(r.data.results.slice(0, 8));
+        setHi(-1);
+      }
+    }, 180);
+    return () => clearTimeout(t);
+  }, [text, showHits]);
+
+  const analyse = (sym: string) => {
+    const s = sym.trim().toUpperCase();
     if (!s) return;
+    setText(s);
+    setShowHits(false);
+    setHits([]);
     if (s === symbol) void run(s);
     else onSymbolChange(s);
+  };
+
+  // Enter: the highlighted suggestion, else an exact symbol match, else the top suggestion, else the text as typed.
+  const submit = () => {
+    const typed = text.trim().toUpperCase();
+    const pickHit = hits[hi] ?? hits.find((h) => h.symbol === typed) ?? (hits.length > 0 && showHits ? hits[0] : undefined);
+    analyse(pickHit ? pickHit.symbol : typed);
+  };
+
+  const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown' && hits.length) { e.preventDefault(); setShowHits(true); setHi((h) => (h + 1) % hits.length); }
+    else if (e.key === 'ArrowUp' && hits.length) { e.preventDefault(); setHi((h) => (h <= 0 ? hits.length - 1 : h - 1)); }
+    else if (e.key === 'Enter') { e.preventDefault(); submit(); }
+    else if (e.key === 'Escape') setShowHits(false);
   };
 
   const rv = review?.ok ? review.review ?? null : null;
@@ -221,17 +258,52 @@ export default function StockPlan({ symbol, onSymbolChange }: { symbol: string; 
         subtitle="Type an NSE stock and press Enter: the best intraday and swing entry with stop loss and target, from every strategy, a backtest on this stock, the AI models and Claude's final review. Read-only — nothing here places an order."
       >
         <div style={{ display: 'flex', gap: 8 }}>
-          <input
-            value={text}
-            onChange={(e) => setText(e.target.value.toUpperCase())}
-            onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
-            placeholder="e.g. RELIANCE, CUPID, TATASTEEL"
-            aria-label="Stock symbol"
-            style={{ ...inputStyle, flex: 1, fontSize: 14, fontWeight: 700 }}
-          />
+          <div style={{ position: 'relative', flex: 1 }}>
+            <input
+              value={text}
+              onChange={(e) => { setText(e.target.value); setShowHits(true); }}
+              onFocus={() => { if (text.trim() && text.trim().toUpperCase() !== symbol) setShowHits(true); }}
+              onBlur={() => setTimeout(() => setShowHits(false), 150)}
+              onKeyDown={onKey}
+              placeholder="Type a stock name or symbol, e.g. Reliance, CUPID, Tata Steel"
+              aria-label="Stock name or symbol"
+              aria-autocomplete="list"
+              aria-expanded={showHits && hits.length > 0}
+              role="combobox"
+              autoComplete="off"
+              style={{ ...inputStyle, width: '100%', boxSizing: 'border-box', fontSize: 14, fontWeight: 700 }}
+            />
+            {showHits && hits.length > 0 && (
+              <ul
+                role="listbox"
+                style={{
+                  position: 'absolute', zIndex: 20, top: '100%', left: 0, right: 0, margin: '4px 0 0', padding: 4, listStyle: 'none',
+                  background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 8, boxShadow: 'var(--card-shadow)', maxHeight: 320, overflowY: 'auto',
+                }}
+              >
+                {hits.map((h, i) => (
+                  <li
+                    key={h.symbol}
+                    role="option"
+                    aria-selected={i === hi}
+                    // onMouseDown, not onClick: it fires before the input's blur closes the list.
+                    onMouseDown={(e) => { e.preventDefault(); analyse(h.symbol); }}
+                    onMouseEnter={() => setHi(i)}
+                    style={{
+                      display: 'flex', gap: 10, alignItems: 'baseline', padding: '7px 9px', borderRadius: 6, cursor: 'pointer',
+                      background: i === hi ? 'var(--accent-subtle)' : 'transparent',
+                    }}
+                  >
+                    <strong style={{ fontFamily: 'ui-monospace, monospace', minWidth: 96 }}>{h.symbol}</strong>
+                    <span style={{ fontSize: 12, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.name}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
           <button type="button" onClick={submit} disabled={loading} style={buttonStyle}>{loading ? 'Analysing…' : 'Analyse'}</button>
         </div>
-        {loading && <Note>Analysing {text}: strategies, backtest on ~45 days of 5-min and ~1.5 years of daily bars, AI models… (first run on a stock takes a few seconds)</Note>}
+        {loading && <Note>Analysing {symbol}: strategies, backtest on ~45 days of 5-min and ~1.5 years of daily bars, AI models… (first run on a stock takes a few seconds)</Note>}
         {planError && <Note kind="danger">{planError}</Note>}
 
         {plan && (
