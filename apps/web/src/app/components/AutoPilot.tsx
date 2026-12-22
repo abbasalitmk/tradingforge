@@ -254,6 +254,9 @@ interface LiveAnalysisResponse {
   claudeLog?: ClaudeLogEntry[];
   claudeStudy?: ClaudeStudyRow[];
   claudeStudyLive?: ClaudeStudyRow[];
+  /** Entries that passed every rule and were refused, graded on real bars (last 30 days). */
+  refusedStudy?: Array<{ reason: 'CLAUDE' | 'AI' | 'RR' | 'OTHER'; refused: number; graded: number; wouldHaveR: number | null; winners: number }>;
+  refusedToday?: Array<{ at: number; broker: 'PAPER' | 'UPSTOX'; symbol: string; side: Side; strategyId: string; entry: number; stop: number; target: number; reason: string; detail: string; outcomeR: number | null; outcome: string | null }>;
   priceSource?: 'WEBSOCKET' | 'REST_POLL' | 'NONE';
   feedIssue?: string | null;
   breakers?: Array<{ id: string; detail: string }>;
@@ -1209,6 +1212,48 @@ export default function AutoPilot({
             </Panel>
           );
         })()}
+
+        <Panel
+          collapsible
+          collapseKey={`${engine}:refused`}
+          title={`${engineLabel} Refused entries — what happened`}
+          subtitle="Entries that passed every rule and were then refused (Claude, AI, R:R at the live price, sizing), graded on real 5-min bars to their stop, target or 15:05. Below 0R = the refusals saved money."
+        >
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {(live.refusedStudy ?? []).filter((r) => r.refused > 0).map((r) => (
+              <Pill key={r.reason} color={r.wouldHaveR === null ? 'var(--muted)' : r.wouldHaveR < 0 ? 'var(--ok)' : 'var(--danger)'}>
+                {({ CLAUDE: 'Claude', AI: 'AI consensus', RR: 'R:R at live price', OTHER: 'Other' } as const)[r.reason]}: {r.refused} refused
+                {r.wouldHaveR !== null ? ` · would have made ${r.wouldHaveR >= 0 ? '+' : ''}${r.wouldHaveR.toFixed(2)}R avg · ${r.winners}/${r.graded} winners` : ' · grading…'}
+              </Pill>
+            ))}
+            {(live.refusedStudy ?? []).every((r) => r.refused === 0) && <Note>No refused entries recorded yet (recording started 22 Dec 2026).</Note>}
+          </div>
+          {(live.refusedToday ?? []).length > 0 && (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5 }}>
+                <thead>
+                  <tr style={{ color: 'var(--muted)', textAlign: 'left' }}>
+                    {['Time', 'Stock', 'Strategy', 'Entry / SL / TG', 'Refused by', 'Would have'].map((h) => <th key={h} style={{ padding: '4px 6px', fontWeight: 600 }}>{h}</th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...(live.refusedToday ?? [])].reverse().map((r) => (
+                    <tr key={`${r.at}-${r.symbol}`} style={{ borderTop: '1px solid var(--line)' }}>
+                      <td style={{ padding: '4px 6px', whiteSpace: 'nowrap' }}>{new Date(r.at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false })}</td>
+                      <td style={{ padding: '4px 6px', whiteSpace: 'nowrap' }}><strong style={{ color: sideColor(r.side) }}>{r.side}</strong> {r.symbol}</td>
+                      <td style={{ padding: '4px 6px' }}>{r.strategyId}</td>
+                      <td style={{ padding: '4px 6px', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>{num(r.entry)} / {num(r.stop)} / {num(r.target)}</td>
+                      <td style={{ padding: '4px 6px', color: 'var(--muted)', maxWidth: 320 }} title={r.detail}>{r.detail.slice(0, 90)}</td>
+                      <td style={{ padding: '4px 6px', fontWeight: 700, whiteSpace: 'nowrap', color: r.outcomeR === null ? 'var(--muted)' : r.outcomeR > 0 ? 'var(--danger)' : 'var(--ok)' }}>
+                        {r.outcomeR === null ? 'open' : `${r.outcomeR >= 0 ? '+' : ''}${r.outcomeR.toFixed(2)}R ${r.outcome}`}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
 
         {!isFno ? (
           <Panel

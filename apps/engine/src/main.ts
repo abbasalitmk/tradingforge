@@ -51,6 +51,7 @@ import { AlpacaUsData, YahooUsData, type UsMarketData } from './us/data.ts';
 import { PgUsStore } from './us/store.ts';
 import { loadUsMaster } from './us/universe.ts';
 import { usRoute } from './us/routes.ts';
+import { RefusedStore, gradeRefused, refusedReason, refusedStudy, type RefusedEntry } from './refused.ts';
 
 const clock = SystemClock;
 let cfg: EngineConfig;
@@ -1494,6 +1495,55 @@ function usSummary(): Record<string, unknown> {
   };
 }
 
+// ───────────────────────────── refused entries ─────────────────────────────
+
+const refusedStore = new RefusedStore(sql);
+/** Refusals of the last 30 days, graded in place as their outcome becomes known. */
+let refusedRows: RefusedEntry[] = [];
+const REFUSED_WINDOW_MS = 30 * 86_400_000;
+
+async function loadRefused(): Promise<void> {
+  try {
+    refusedRows = await refusedStore.since(clock.ms() - REFUSED_WINDOW_MS);
+  } catch (e) {
+    console.warn('[refused] not loaded:', e instanceof Error ? e.message : e);
+  }
+}
+
+/** Keep the first refusal per broker, stock, side and strategy each day: repeats would weight one setup many times. */
+function recordRefused(engine: EngineUnit, broker: BrokerId, a: LiveAnalysis, s: LiveSetup, outcome: 'REJECTED' | 'AI_BLOCKED', detail: string): void {
+  const today = istDateKey(clock.now());
+  const dup = refusedRows.some((r) => r.broker === broker && r.symbol === a.symbol && r.side === s.side
+    && r.strategyId === s.primaryStrategyId && istDateKey(new Date(r.at)) === today);
+  if (dup) return;
+  const row: RefusedEntry = {
+    at: clock.ms(), engine: engine.id, broker, symbol: a.symbol, instrumentKey: a.instrumentKey, side: s.side,
+    strategyId: s.primaryStrategyId, entry: s.entry, stop: s.stopLoss, target: s.target,
+    reason: refusedReason(outcome, detail), detail, outcomeR: null, outcome: null,
+  };
+  refusedRows.push(row);
+  void refusedStore.add(row)
+    .then((id) => { (row as { id?: number }).id = id; })
+    .catch((e) => console.warn('[refused] not saved:', e instanceof Error ? e.message : e));
+}
+
+/** Grade today's open refusals on the engine's own 5-min bars (stop first when one bar spans both). */
+function gradeRefusals(): void {
+  const now = clock.ms();
+  const today = istDateKey(clock.now());
+  const squareOff = new Date(`${today}T15:05:00+05:30`).getTime();
+  refusedRows = refusedRows.filter((r) => r.at >= now - REFUSED_WINDOW_MS);
+  for (const r of refusedRows) {
+    if (r.outcomeR !== null || r.id === undefined || istDateKey(new Date(r.at)) !== today) continue;
+    const bars = mergedIntradayFor(r.instrumentKey).filter((b) => istDateKey(new Date(b.ts)) === today);
+    const g = gradeRefused(r, bars, squareOff, now);
+    if (!g) continue;
+    r.outcomeR = g.outcomeR;
+    r.outcome = g.outcome;
+    void refusedStore.settle(r.id, g.outcomeR, g.outcome).catch((e) => console.warn('[refused] not graded:', e instanceof Error ? e.message : e));
+  }
+}
+
 const powerView = () => ({
   equity: equity?.powerStatus() ?? 'ON',
   fno: fno?.powerStatus() ?? 'ON',
@@ -2161,6 +2211,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       at: clock.ms(), symbol: a.symbol, style: s.style, side: s.side, route,
       quality: s.quality, strategyId: s.primaryStrategyId, broker, outcome, detail,
     });
+    if (outcome === 'REJECTED' || outcome === 'AI_BLOCKED') recordRefused(engine, broker, a, s, outcome, detail);
     // LIVE dispositions must always leave a durable log + audit trail so post-AI drops
     // (brokerage/net-R:R, funds, chase, AI block) are never invisible after a restart.
     if (isLiveOrder) {
@@ -2887,6 +2938,10 @@ function startLoops(): void {
     if (journalBacklog.size > 0) void flushJournal();
   }, 5_000);
   setInterval(() => void persistExcursions(), 5_000);
+  setInterval(() => {
+    const mins = istMinutes(clock.now());
+    if (mins >= SESSION.OPEN && mins <= SESSION.CLOSE + 10) gradeRefusals();
+  }, 60_000);
 
   // Market-hours WebSocket lifecycle: close cleanly (code 1000) after 15:40 IST so Upstox's
   // 00:00–05:30 IST nightly feeder maintenance never causes 1006/502 slot leaks, and reconnect at 08:55 IST.
@@ -3520,6 +3575,9 @@ function engineAnalysisView(eng: EngineUnit): Record<string, unknown> {
     filterStudy: filterStudyRows,
     claudeStudy: claudeStudyRows,
     claudeStudyLive: claudeStudyLiveRows,
+    // Entries that passed every rule and were refused, and what they would have made.
+    refusedStudy: refusedStudy(refusedRows.filter((r) => r.engine === eng.id)),
+    refusedToday: refusedRows.filter((r) => r.engine === eng.id && istDateKey(new Date(r.at)) === istDateKey(clock.now())).slice(-60),
     slotStudy: slotStudyRows,
     recentTradeAnalyses: recentTradeAnalyses.filter((t) => (eng.id === 'fno' ? t.segment === 'FO' : t.segment !== 'FO')),
   };
@@ -4493,6 +4551,7 @@ async function main(): Promise<void> {
   // Before the loops start: nothing may enter until every journaled position is accounted for.
   await recoverPositions();
   await usEngine.init();
+  await loadRefused();
   console.log(`[power] equity ${equity.powerStatus()} · fno ${fno.powerStatus()} · us ${usEngine.status()}`);
 
   if (fno.power === 'ON' && (fno.fnoConfig.deskEnabled || !fno.isLive() || fno.fnoConfig.symbols.length > 0)) {

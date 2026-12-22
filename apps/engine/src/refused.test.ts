@@ -1,0 +1,54 @@
+import { describe, expect, it } from 'vitest';
+import type { Candle } from '@tradeforger/core';
+import { gradeRefused, refusedReason, refusedStudy } from './refused.ts';
+
+const T0 = Date.parse('2026-12-22T04:30:00Z'); // 10:00 IST
+const SQ = Date.parse('2026-12-22T09:35:00Z'); // 15:05 IST
+const bar = (i: number, o: number, h: number, l: number, c: number): Candle => ({ ts: T0 + i * 300_000, open: o, high: h, low: l, close: c, volume: 1 });
+
+describe('refusedReason', () => {
+  it('classifies the gate from the decision log', () => {
+    expect(refusedReason('REJECTED', 'post-AI R:R 1.64 < 1.7')).toBe('RR');
+    expect(refusedReason('REJECTED', 'post-Claude R:R 1.61 < 1.7')).toBe('RR');
+    expect(refusedReason('AI_BLOCKED', 'ORB_SUPERTREND is outside the LIVE top 10: needs Claude CONFIRM, got CAUTION')).toBe('CLAUDE');
+    expect(refusedReason('AI_BLOCKED', 'consensus REJECT: 3/5 models')).toBe('AI');
+    expect(refusedReason('REJECTED', 'insufficient funds')).toBe('OTHER');
+  });
+});
+
+describe('gradeRefused', () => {
+  const sell = { at: T0, side: 'SELL' as const, entry: 100, stop: 101, target: 98 };
+
+  it('ends at the target or the stop, whichever the bars reach first', () => {
+    expect(gradeRefused(sell, [bar(0, 100, 100.5, 99.5, 99.8), bar(1, 99.8, 99.9, 97.9, 98.2)], SQ, T0 + 3_600_000))
+      .toEqual({ outcomeR: 2, outcome: 'TARGET' });
+    expect(gradeRefused(sell, [bar(0, 100, 101.2, 99.8, 101)], SQ, T0 + 3_600_000)).toEqual({ outcomeR: -1, outcome: 'STOP' });
+  });
+
+  it('counts the stop first when one bar spans both', () => {
+    expect(gradeRefused(sell, [bar(0, 100, 101.5, 97.5, 99)], SQ, T0 + 3_600_000)).toEqual({ outcomeR: -1, outcome: 'STOP' });
+  });
+
+  it('waits for the square-off before closing an undecided one at the last close', () => {
+    const bars = [bar(0, 100, 100.4, 99.6, 99.5)];
+    expect(gradeRefused(sell, bars, SQ, T0 + 3_600_000)).toBeNull();
+    expect(gradeRefused(sell, bars, SQ, SQ + 60_000)).toEqual({ outcomeR: 0.5, outcome: 'EOD' });
+  });
+
+  it('ignores bars that closed before the refusal', () => {
+    expect(gradeRefused({ ...sell, at: T0 + 600_000 }, [bar(0, 100, 101.5, 99, 100), bar(2, 100, 100.2, 97.9, 98)], SQ, SQ))
+      .toEqual({ outcomeR: 2, outcome: 'TARGET' });
+  });
+});
+
+describe('refusedStudy', () => {
+  it('averages what each gate refused, over graded rows only', () => {
+    const rows = new Map(refusedStudy([
+      { reason: 'CLAUDE', outcomeR: -1 }, { reason: 'CLAUDE', outcomeR: 0.5 }, { reason: 'CLAUDE', outcomeR: null },
+      { reason: 'RR', outcomeR: 0.9 },
+    ]).map((r) => [r.reason, r]));
+    expect(rows.get('CLAUDE')).toEqual({ reason: 'CLAUDE', refused: 3, graded: 2, wouldHaveR: -0.25, winners: 1 });
+    expect(rows.get('RR')).toMatchObject({ refused: 1, wouldHaveR: 0.9, winners: 1 });
+    expect(rows.get('AI')).toMatchObject({ refused: 0, wouldHaveR: null });
+  });
+});
