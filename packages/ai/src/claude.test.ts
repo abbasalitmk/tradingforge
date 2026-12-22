@@ -3,7 +3,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { FixedClock } from '@tradeforger/core';
 import {
   ClaudeVerifier, claudeAppliesTo, claudeEntryPayload, claudeSetupKey, decisionOf,
-  CLAUDE_MODEL, CLAUDE_REUSE_MS, CLAUDE_SYSTEM_PROMPT, type ClaudeEntryInput, type ClaudeMessagesClient,
+  CLAUDE_MODEL, contradictedCodes, CLAUDE_REUSE_MS, CLAUDE_SYSTEM_PROMPT, type ClaudeEntryInput, type ClaudeMessagesClient,
 } from './claude.ts';
 
 const bar = (c: number) => ({ open: c - 1, high: c + 1, low: c - 2, close: c, volume: 12_345 });
@@ -77,6 +77,16 @@ describe('claudeEntryPayload keeps each call small', () => {
     expect(CLAUDE_SYSTEM_PROMPT).toMatch(/target beyond today's high \(BUY\) \/ low \(SELL\) is normal and OK/);
     expect(CLAUDE_SYSTEM_PROMPT).toMatch(/never mark NEAR or POOR_RR for rr alone/);
     expect(CLAUDE_SYSTEM_PROMPT).toMatch(/TIGHT only by the numbers/);
+  });
+});
+
+describe('contradictedCodes', () => {
+  it('flags an "against" code the input itself contradicts', () => {
+    const sell = { side: 'SELL' as const, marketSide: 'SELL' as const, htfSide: 'BUY' as const, dailyTrend: null };
+    expect(contradictedCodes(sell, ['CHOPPY', 'AGAINST_MARKET', 'AGAINST_HTF'])).toEqual(['AGAINST_MARKET']);
+    // Missing context is not a contradiction: Claude may have read it from the bars.
+    expect(contradictedCodes({ ...sell, marketSide: null }, ['AGAINST_MARKET'])).toEqual([]);
+    expect(contradictedCodes({ ...sell, dailyTrend: 'SELL' as const }, ['AGAINST_DAILY_TREND'])).toEqual(['AGAINST_DAILY_TREND']);
   });
 });
 

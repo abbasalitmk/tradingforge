@@ -102,6 +102,10 @@ export interface ClaudeLogEntry {
   detail: string | null;
   /** PAPER traded a Claude REJECT anyway, tagged CLAUDE_REJECT (`claudeEnforcePaper` off). */
   tagged: boolean;
+  /** Exactly what Claude was sent (the compact payload), to trace a wrong reason to bad input or a misread. */
+  readonly input?: string;
+  /** "Against" codes Claude gave that its own input contradicted (dropped from `codes`). */
+  readonly contradicted?: readonly string[];
 }
 
 export interface SignalWithAi {

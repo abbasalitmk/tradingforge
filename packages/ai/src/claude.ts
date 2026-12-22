@@ -182,7 +182,7 @@ REJECT when any level is BAD, when two or more serious problems combine (for exa
 CAUTION for one moderate concern you can point to in the bars; the engine halves the size.
 CONFIRM when the levels are sound and the context is supportive or neutral. A minor note that the rules above call normal is no reason to withhold CONFIRM; a CONFIRM lets a strategy outside the engine's top list trade, so give it when the bars support the trade.
 Be decisive: CAUTION is not a default. Do not invent data. conf is your confidence 0-100.
-c lists at most 3 codes, most important first; CLEAN_SETUP only with CONFIRM; STOP_WRONG_SIDE and BAD only when a level is on the wrong side of the entry price, not merely badly placed. why is at most 15 words.`;
+AGAINST_MARKET only when mkt is the opposite side of d, AGAINST_HTF only when htf is, AGAINST_DAILY_TREND only when dt is; never when it matches d or is missing. c lists at most 3 codes, most important first; CLEAN_SETUP only with CONFIRM; STOP_WRONG_SIDE and BAD only when a level is on the wrong side of the entry price, not merely badly placed. why is at most 15 words.`;
 
 export interface ClaudeVerifierConfig {
   readonly apiKey: string;
@@ -226,6 +226,8 @@ export interface ClaudeDecision {
   /** Answer reused from a call for the same setup within `CLAUDE_REUSE_MS`. */
   readonly reused: boolean;
   readonly error?: string;
+  /** Codes Claude gave that its own input contradicts (removed from `codes`), e.g. AGAINST_MARKET on a trade with the NIFTY. */
+  readonly contradicted?: readonly string[];
 }
 
 export interface ClaudeStats {
@@ -259,6 +261,20 @@ export const CLAUDE_REUSE_MS = 5 * 60_000;
 export function claudeSetupKey(x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId' | 'entry' | 'stop' | 'target'>): string {
   const bucket = x.entry > 0 ? Math.round(Math.log(x.entry) / Math.log(1.0025)) : 0;
   return `${x.symbol}|${x.side}|${x.strategyId}|${r2(x.stop)}|${r2(x.target)}|${bucket}`;
+}
+
+/**
+ * "Against" codes the input itself contradicts: AGAINST_MARKET when the NIFTY
+ * side Claude was given (mkt) is the trade's side, and the same for the 15-min
+ * trend (htf) and the daily trend (dt). 22 Dec 2026: NAM-INDIA SELL was cautioned
+ * AGAINST_MARKET with the NIFTY down 0.76% and the engine's market filter passed.
+ */
+export function contradictedCodes(input: Pick<ClaudeEntryInput, 'side' | 'marketSide' | 'htfSide' | 'dailyTrend'>, codes: readonly string[]): string[] {
+  const out: string[] = [];
+  if (codes.includes('AGAINST_MARKET') && input.marketSide === input.side) out.push('AGAINST_MARKET');
+  if (codes.includes('AGAINST_HTF') && input.htfSide === input.side) out.push('AGAINST_HTF');
+  if (codes.includes('AGAINST_DAILY_TREND') && input.dailyTrend === input.side) out.push('AGAINST_DAILY_TREND');
+  return out;
 }
 
 /** A level Claude calls BAD is a REJECT whatever verdict it gave. */
@@ -376,7 +392,12 @@ export class ClaudeVerifier {
       }
       const parsed = replySchema.safeParse(raw);
       if (!parsed.success) return this.fail('schema mismatch', latency);
-      const decision = decisionOf(parsed.data, latency);
+      const answered = decisionOf(parsed.data, latency);
+      // Drop reasons the input contradicts and keep them for the log; the verdict stands.
+      const contradicted = contradictedCodes(input, answered.codes);
+      const decision = contradicted.length
+        ? { ...answered, codes: answered.codes.filter((c) => !contradicted.includes(c)), contradicted }
+        : answered;
       this.verdicts[decision.verdict]++;
       return decision;
     } catch (e) {

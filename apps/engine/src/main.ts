@@ -19,7 +19,7 @@ import { PositionMachine, reconcile } from '@tradeforger/execution';
 import {
   StrategyManager, type AutoTradingStrategyMode, IntradayProfile, SwingProfile, StockScanner, DEFAULT_UNIVERSE,
 } from '@tradeforger/strategy';
-import { AiReviewer, ClaudeVerifier, claudeAppliesTo, CLAUDE_MODEL, type AiDecision, type ClaudeEntryInput } from '@tradeforger/ai';
+import { AiReviewer, ClaudeVerifier, claudeAppliesTo, claudeEntryPayload, CLAUDE_MODEL, type AiDecision, type ClaudeEntryInput } from '@tradeforger/ai';
 import {
   DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseMaster, parseEquities, FnoDesk, reanchorOptionPlan,
   pickFnoAutoUnderlyings, daysToExpiry, optionTimeStopMinutes,
@@ -2358,6 +2358,8 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       outcome: null,
       detail: null,
       tagged: false,
+      input: claudeEntryPayload(checked),
+      ...(cd.contradicted?.length ? { contradicted: cd.contradicted } : {}),
     };
     engine.logClaude(claudeEntry);
     const outside = `${s.primaryStrategyId} is outside the LIVE top ${engine.auto.liveTopStrategies}`;
@@ -2369,7 +2371,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       claudeTag = ' · Claude n/a';
     } else {
       const levels = `entry ${cd.entry} · SL ${cd.stop} · target ${cd.target}`;
-      const claude = { verdict: cd.verdict, entry: cd.entry, stop: cd.stop, target: cd.target, codes: cd.codes, confidence: cd.confidence, enforced, ...(unranked ? { unranked: true } : {}) };
+      const claude = { verdict: cd.verdict, entry: cd.entry, stop: cd.stop, target: cd.target, codes: cd.codes, confidence: cd.confidence, enforced, ...(unranked ? { unranked: true } : {}), ...(cd.contradicted?.length ? { contradicted: cd.contradicted } : {}) };
       aiMeta = aiMeta
         ? { ...aiMeta, models: { ...(aiMeta.models ?? {}), [CLAUDE_MODEL]: cd.verdict }, claude }
         : { verdict: cd.verdict, grade: null, confidence: cd.confidence, enforced, models: { [CLAUDE_MODEL]: cd.verdict }, claude };

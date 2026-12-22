@@ -53,6 +53,8 @@ export interface ClaudeLogEntry {
   outcome: 'PLACED' | 'AI_BLOCKED' | 'REJECTED' | null;
   detail: string | null;
   tagged: boolean;
+  input?: string;
+  contradicted?: string[];
 }
 
 /** Closed equity trades by Claude's verdict at entry, from the engine's `claudeStudy`. */
@@ -323,6 +325,17 @@ export default function ClaudePanel({
                       </div>
                     )}
                     {e.why}
+                    {e.contradicted && e.contradicted.length > 0 && (
+                      <div style={{ fontSize: 10.5, color: 'var(--warn)', marginTop: 2 }}>
+                        Dropped {e.contradicted.join(', ')}: Claude's own input said otherwise
+                      </div>
+                    )}
+                    {e.input && (
+                      <details style={{ marginTop: 2 }}>
+                        <summary style={{ fontSize: 10.5, color: 'var(--muted)', cursor: 'pointer' }}>what Claude saw</summary>
+                        <code style={{ ...mono, fontSize: 10, wordBreak: 'break-all', color: 'var(--muted)' }}>{e.input}</code>
+                      </details>
+                    )}
                   </td>
                   <td style={td}><Result e={e} /></td>
                   <td style={{ ...td, ...mono, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
