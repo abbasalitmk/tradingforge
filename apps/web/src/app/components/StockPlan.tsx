@@ -172,11 +172,12 @@ export default function StockPlan({ symbol, onSymbolChange }: { symbol: string; 
   const [review, setReview] = useState<ReviewView | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
 
-  const run = useCallback(async (sym: string) => {
+  const run = useCallback(async (sym: string, fresh = false) => {
+    const q = `symbol=${encodeURIComponent(sym)}${fresh ? '&fresh=1' : ''}`;
     setLoading(true);
     setPlanError(null);
     setReview(null);
-    const r = await api<PlanView>(`/api/market/stock/plan?symbol=${encodeURIComponent(sym)}`);
+    const r = await api<PlanView>(`/api/market/stock/plan?${q}`);
     setLoading(false);
     if (!r.ok) {
       setPlan(null);
@@ -186,7 +187,7 @@ export default function StockPlan({ symbol, onSymbolChange }: { symbol: string; 
     setPlan(r.data);
     if (!r.data.claudeConfigured) return;
     setReviewLoading(true);
-    const rv = await api<ReviewView>(`/api/market/stock/plan/review?symbol=${encodeURIComponent(sym)}`);
+    const rv = await api<ReviewView>(`/api/market/stock/plan/review?${q}`);
     setReviewLoading(false);
     setReview(rv.ok ? rv.data : { ok: false, error: rv.error });
   }, []);
@@ -302,6 +303,17 @@ export default function StockPlan({ symbol, onSymbolChange }: { symbol: string; 
             )}
           </div>
           <button type="button" onClick={submit} disabled={loading} style={buttonStyle}>{loading ? 'Analysing…' : 'Analyse'}</button>
+          {plan && (
+            <button
+              type="button"
+              onClick={() => void run(plan.symbol, true)}
+              disabled={loading || reviewLoading}
+              title="Fetch the live price and today's bars again, rebuild the plan, and ask the AI models and Claude again"
+              style={{ ...buttonStyle, background: 'var(--panel-subtle)', color: 'var(--fg)', border: '1px solid var(--line)', boxShadow: 'none' }}
+            >
+              ↻ Refresh
+            </button>
+          )}
         </div>
         {loading && <Note>Analysing {symbol}: strategies, backtest on ~45 days of 5-min and ~1.5 years of daily bars, AI models… (first run on a stock takes a few seconds)</Note>}
         {planError && <Note kind="danger">{planError}</Note>}

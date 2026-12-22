@@ -8,7 +8,11 @@ import { z } from 'zod';
  * which to take. Read-only advice — it never reaches the trading engine.
  */
 
-export const PLAN_REVIEW_MODEL_DEFAULT = 'claude-opus-5-5';
+/** Owner's choice (22 Dec 2026): Haiku only for the plan review — fast and about $0.001 a call. */
+export const PLAN_REVIEW_MODEL_DEFAULT = 'claude-haiku-5-5';
+
+/** Models with a server-side refusal fallback; Haiku 5.5 has none, so the parameter is not sent for it. */
+const FALLBACK_MODELS: ReadonlySet<string> = new Set(['claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5', 'claude-fable-5-1']);
 
 export interface PlanReviewLevels {
   readonly kind: 'NOW' | 'NEXT_SESSION';
@@ -137,9 +141,8 @@ export class ClaudePlanReviewer {
         {
           model: this.model,
           max_tokens: 16000,
-          // On a policy decline the API re-runs the request on a fallback model in the same call.
-          betas: ['server-side-fallback-2026-07-01'],
-          fallbacks: 'default',
+          // On a policy decline the API re-runs the request on a fallback model in the same call (where one exists).
+          ...(FALLBACK_MODELS.has(this.model) ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
           system: [{ type: 'text', text: PLAN_REVIEW_SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
           messages: [{ role: 'user', content: JSON.stringify(input) }],
           output_config: { effort: this.effort, format: { type: 'json_schema', schema: OUTPUT_SCHEMA } },

@@ -510,11 +510,16 @@ export class MarketService {
    * firing), the intraday plan is a next-session breakout trigger, backtested
    * as a rule on this stock. Read-only; cached a minute in session, 15 min after.
    */
-  async stockPlan(symbol: string) {
+  async stockPlan(symbol: string, fresh = false) {
     const eq = await this.resolve(symbol);
     const open = marketOpenAt(this.clock.now());
     const bucket = Math.floor(this.clock.ms() / (open ? 60_000 : 15 * 60_000));
-    return this.cache.get(`plan:${eq.instrumentKey}:${bucket}`, open ? 60_000 : 15 * 60_000, async () => {
+    const planKey = `plan:${eq.instrumentKey}:${bucket}`;
+    if (fresh) {
+      // Refresh: a new live quote, today's 5-min and 1-min bars and a new analysis. Long history stays cached.
+      for (const k of [planKey, `quotes:${eq.instrumentKey}`, `intraday:${eq.instrumentKey}`, `1m:${eq.instrumentKey}`]) this.cache.delete(k);
+    }
+    return this.cache.get(planKey, open ? 60_000 : 15 * 60_000, async () => {
       const a = await this.analyzeLive(symbol);
       const [{ edges }, bars] = await Promise.all([this.stockEdge(symbol), this.edgeBars(eq.instrumentKey)]);
       const edgeOf = new Map<string, EdgeRow>(edges.map((e) => [e.strategyId, e]));
@@ -547,7 +552,9 @@ export class MarketService {
           atr: latest(atr(c.style === 'SWING' ? a.daily : a.intraday, 14)) ?? 0,
           confidence: c.confidence, reasons: [...c.reasons], indicators: {}, generatedAt: this.clock.ms(), strategyId: c.strategyId,
         };
-        const d = await this.cache.get(`plan-ai:${eq.instrumentKey}:${c.style}:${c.side}:${c.strategyId}:${c.entry}`, 5 * 60_000, () => this.ai.review(sig));
+        const aiKey = `plan-ai:${eq.instrumentKey}:${c.style}:${c.side}:${c.strategyId}:${c.entry}`;
+        if (fresh) this.cache.delete(aiKey);
+        const d = await this.cache.get(aiKey, 5 * 60_000, () => this.ai.review(sig));
         return { verdict: d.verdict, grade: d.consensusGrade ?? null, agree: d.agreeCount ?? null, total: d.totalModels ?? null, rationale: d.rationale };
       };
       const [intradayAi, swingAi] = await Promise.all([consensusOf(intraday[0]), consensusOf(swing[0])]);
@@ -586,7 +593,8 @@ export class MarketService {
   }
 
   /** Claude's final read on the plan: per style CONFIRM / CAUTION / REJECT, and which entry to take. Cached per plan. */
-  async stockPlanReview(symbol: string) {
+  async stockPlanReview(symbol: string, fresh = false) {
+    // The plan is fresh already when Refresh rebuilt it a moment ago; only Claude's cached answer is dropped.
     const plan = await this.stockPlan(symbol);
     if (!this.planReviewer) return { symbol: plan.symbol, ok: false as const, error: 'ANTHROPIC_API_KEY is not set on the dashboard' };
     const levels = (side: { best: PlanCandidate | null; consensus: { verdict: string; grade: string | null; agree: number | null; total: number | null } | null }): PlanReviewLevels | null => {
@@ -618,6 +626,7 @@ export class MarketService {
       swing: levels(plan.swing),
     };
     const sig = `${plan.symbol}|${JSON.stringify([input.intraday, input.swing])}`;
+    if (fresh) this.cache.delete(`plan-claude:${sig}`);
     const r = await this.cache.get(`plan-claude:${sig}`, 10 * 60_000, async () => {
       const res = await this.planReviewer!.review(input);
       if (!res.ok) throw new MarketError(502, 'claude_failed', res.error);

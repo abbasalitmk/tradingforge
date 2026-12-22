@@ -30,7 +30,7 @@ services:
       - GROK_MODEL=${GROK_MODEL:-grok-2-latest}
       # Stock Analysis trade-plan review (read-only; separate from the engine's entry verification).
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
-      - CLAUDE_PLAN_MODEL=${CLAUDE_PLAN_MODEL:-claude-opus-5-5}
+      - CLAUDE_PLAN_MODEL=${CLAUDE_PLAN_MODEL:-claude-haiku-5-5}
       - CLAUDE_PLAN_EFFORT=${CLAUDE_PLAN_EFFORT:-medium}
       - GROK_BASE_URL=${GROK_BASE_URL:-https://api.x.ai/v1}
     ports:

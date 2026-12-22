@@ -21,4 +21,9 @@ export class TtlCache {
     });
     return value;
   }
+
+  /** Forget a key so the next `get` loads it again (the dashboard's Refresh). */
+  delete(key: string): void {
+    this.entries.delete(key);
+  }
 }
