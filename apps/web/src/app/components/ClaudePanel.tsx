@@ -50,7 +50,8 @@ export interface ClaudeLogEntry {
   enforced: boolean;
   reused: boolean;
   latencyMs: number;
-  outcome: 'PLACED' | 'AI_BLOCKED' | 'REJECTED' | null;
+  /** REVIEW: a rule had already blocked it; Claude's opinion only, never traded. */
+  outcome: 'PLACED' | 'AI_BLOCKED' | 'REJECTED' | 'REVIEW' | null;
   detail: string | null;
   tagged: boolean;
   input?: string;
@@ -110,11 +111,13 @@ function Result({ e }: { e: ClaudeLogEntry }) {
       ? (e.tagged ? ['Placed · tagged CLAUDE_REJECT', 'var(--warn)'] : ['Placed', 'var(--ok)'])
       : e.outcome === 'AI_BLOCKED'
         ? (e.verdict === null ? ['Blocked · no answer', 'var(--danger)'] : ['Blocked by Claude', 'var(--danger)'])
-        : ['Rejected by a later check', 'var(--warn)'];
+        : e.outcome === 'REVIEW'
+          ? ['Review only · not traded', 'var(--muted)']
+          : ['Rejected by a later check', 'var(--warn)'];
   return (
     <div title={e.detail ?? undefined}>
       <span style={{ fontSize: 11.5, fontWeight: 700, color }}>{label}</span>
-      {e.outcome === 'REJECTED' && e.detail && (
+      {(e.outcome === 'REJECTED' || e.outcome === 'REVIEW') && e.detail && (
         <div style={{ fontSize: 10.5, color: 'var(--muted)', maxWidth: 200 }}>{e.detail}</div>
       )}
     </div>

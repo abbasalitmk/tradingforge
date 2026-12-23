@@ -13,7 +13,7 @@ import {
   fire, type KillLevel,
 } from '@tradeforger/safety';
 import { MarketFeed, PortfolioFeed } from '@tradeforger/feed';
-import { CandleAggregator } from '@tradeforger/data';
+import { CandleAggregator, isSessionTick } from '@tradeforger/data';
 import { size as sizePosition } from '@tradeforger/risk';
 import { PositionMachine, reconcile } from '@tradeforger/execution';
 import {
@@ -37,7 +37,7 @@ import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
   staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, repriceToMarket, shouldRetestEntry, computeSectorBreadth,
-  type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading,
+  type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
 import { MarketScanner } from './scan.ts';
 import { ResearchLab } from './research.ts';
@@ -51,7 +51,7 @@ import { AlpacaUsData, YahooUsData, type UsMarketData } from './us/data.ts';
 import { PgUsStore } from './us/store.ts';
 import { loadUsMaster } from './us/universe.ts';
 import { usRoute } from './us/routes.ts';
-import { RefusedStore, gradeRefused, refusedReason, refusedStudy, type RefusedEntry } from './refused.ts';
+import { RefusedStore, gradeRefused, isReview, refusedReason, refusedStudy, type RefusedEntry } from './refused.ts';
 
 const clock = SystemClock;
 let cfg: EngineConfig;
@@ -558,7 +558,8 @@ function applyTick(t: Tick): void {
     stock.lastUpdated = clock.ms();
   }
 
-  const closed = aggregator5m.push(t);
+  // Pre-open and post-close quotes still update prices above, but never build session candles.
+  const closed = isSessionTick(t.ts, nowMs) ? aggregator5m.push(t) : null;
   if (closed) {
     const arr = intradayCandlesCache.get(t.instrumentKey) ?? [];
     arr.push(closed);
@@ -1513,15 +1514,15 @@ async function loadRefused(): Promise<void> {
 }
 
 /** Keep the first refusal per broker, stock, side and strategy each day: repeats would weight one setup many times. */
-function recordRefused(engine: EngineUnit, broker: BrokerId, a: LiveAnalysis, s: LiveSetup, outcome: 'REJECTED' | 'AI_BLOCKED', detail: string): void {
+function recordRefused(engine: EngineUnit, broker: BrokerId, a: LiveAnalysis, s: LiveSetup, outcome: 'REJECTED' | 'AI_BLOCKED', detail: string, review?: 'REVIEW_CONFIRM' | 'REVIEW_OTHER'): void {
   const today = istDateKey(clock.now());
   const dup = refusedRows.some((r) => r.broker === broker && r.symbol === a.symbol && r.side === s.side
-    && r.strategyId === s.primaryStrategyId && istDateKey(new Date(r.at)) === today);
+    && r.strategyId === s.primaryStrategyId && isReview(r) === (review !== undefined) && istDateKey(new Date(r.at)) === today);
   if (dup) return;
   const row: RefusedEntry = {
     at: clock.ms(), engine: engine.id, broker, symbol: a.symbol, instrumentKey: a.instrumentKey, side: s.side,
     strategyId: s.primaryStrategyId, entry: s.entry, stop: s.stopLoss, target: s.target,
-    reason: refusedReason(outcome, detail), detail, outcomeR: null, outcome: null,
+    reason: review ?? refusedReason(outcome, detail), detail, outcomeR: null, outcome: null,
   };
   refusedRows.push(row);
   void refusedStore.add(row)
@@ -2519,6 +2520,55 @@ async function maybeActOnRanked(
   }
 }
 
+/** Review-only Claude calls per IST day, apart from entries: they must never use up the entries' call budget. */
+const CLAUDE_REVIEWS_PER_DAY = 150;
+const claudeReviews = { day: '', keys: new Set<string>(), running: false };
+
+/**
+ * Ask Claude about the best setup that only a market-context rule blocks
+ * (`claudeReviewBlocked`), once per stock, side and strategy a day. It never
+ * places, sizes or unblocks an order: the verdict is logged, saved and graded
+ * so the blocks themselves can be judged on evidence.
+ */
+async function reviewBlockedWithClaude(engine: EngineUnit, broker: BrokerId, results: readonly LiveAnalysis[]): Promise<void> {
+  if (engine.id !== 'equity' || !engine.auto.enabled || !engine.auto.claudeReviewBlocked) return;
+  if (!claudeVerifier.configured || claudeReviews.running) return;
+  const today = istDateKey(clock.now());
+  if (claudeReviews.day !== today) {
+    claudeReviews.day = today;
+    claudeReviews.keys = new Set(refusedRows.filter((r) => isReview(r) && istDateKey(new Date(r.at)) === today)
+      .map((r) => `${r.symbol}|${r.side}|${r.strategyId}`));
+  }
+  if (claudeReviews.keys.size >= CLAUDE_REVIEWS_PER_DAY) return;
+  const keyOf = (a: LiveAnalysis, s: LiveSetup): string => `${a.symbol}|${s.side}|${s.primaryStrategyId}`;
+  const next = results
+    .flatMap((a) => a.setups.filter(claudeReviewable).map((s) => ({ a, s })))
+    .filter(({ a, s }) => !claudeReviews.keys.has(keyOf(a, s)))
+    .sort((x, y) => y.s.quality - x.s.quality)[0];
+  if (!next) return;
+  const { a, s } = next;
+  claudeReviews.running = true;
+  claudeReviews.keys.add(keyOf(a, s));
+  try {
+    const checked = claudeInputFor(engine, { ...s, paperSkipped: s.contextBlocked ?? [] }, null);
+    const cd = await claudeVerifier.verify(checked, { review: true });
+    if (!cd.ok) return;
+    const detail = `Review only, not traded. Blocked by: ${s.blockers.join('; ')}`;
+    engine.logClaude({
+      at: clock.ms(), mode: broker === 'UPSTOX' ? 'LIVE' : 'PAPER', symbol: a.symbol, strategyId: s.primaryStrategyId, side: s.side,
+      entry: checked.entry, stop: checked.stop, target: checked.target, rewardRisk: checked.rewardRisk,
+      verdict: cd.verdict, entryGrade: cd.entry, stopGrade: cd.stop, targetGrade: cd.target,
+      codes: cd.codes, why: cd.why, confidence: cd.confidence, enforced: false, reused: cd.reused, latencyMs: cd.latencyMs,
+      outcome: 'REVIEW', detail, tagged: false, input: claudeEntryPayload(checked),
+      ...(cd.contradicted?.length ? { contradicted: cd.contradicted } : {}),
+    });
+    recordRefused(engine, broker, a, { ...s, entry: checked.entry, stopLoss: checked.stop, target: checked.target }, 'REJECTED',
+      `Claude ${cd.verdict}: ${cd.why} — ${detail}`, cd.verdict === 'CONFIRM' ? 'REVIEW_CONFIRM' : 'REVIEW_OTHER');
+  } finally {
+    claudeReviews.running = false;
+  }
+}
+
 async function runEngineCycle(engine: EngineUnit): Promise<void> {
   if (engine.reconcileArmExpiry()) {
     console.log(`[mode:${engine.id}] LIVE arm expired at session end — switched back to PAPER`);
@@ -2538,6 +2588,8 @@ async function runEngineCycle(engine: EngineUnit): Promise<void> {
   if (engine.id === 'equity') void refreshFocusAi();
 
   await maybeActOnRanked(engine, activeBroker, results, ctx);
+  // Not awaited: a review must never hold up an entry.
+  void reviewBlockedWithClaude(engine, activeBroker, results).catch((e) => console.warn('[claude] review failed:', e instanceof Error ? e.message : e));
 
   // Shadow PAPER while LIVE: runs on its own per-broker acting lock so it can NEVER block or
   // conflict with LIVE Upstox entries, while all 36 strategies keep building ranking evidence.

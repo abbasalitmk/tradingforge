@@ -73,6 +73,7 @@ interface AutoConfig {
   paperAggressive: boolean;
   paperMirrorLive: boolean;
   claudeConfirmUnranked: boolean;
+  claudeReviewBlocked: boolean;
   liveTopFill: boolean;
   paperMaxEntriesPerDay: number;
   paperMaxOpenPositions: number;
@@ -255,7 +256,7 @@ interface LiveAnalysisResponse {
   claudeStudy?: ClaudeStudyRow[];
   claudeStudyLive?: ClaudeStudyRow[];
   /** Entries that passed every rule and were refused, graded on real bars (last 30 days). */
-  refusedStudy?: Array<{ reason: 'CLAUDE' | 'AI' | 'RR' | 'OTHER'; refused: number; graded: number; wouldHaveR: number | null; winners: number }>;
+  refusedStudy?: Array<{ reason: 'CLAUDE' | 'AI' | 'RR' | 'OTHER' | 'REVIEW_CONFIRM' | 'REVIEW_OTHER'; refused: number; graded: number; wouldHaveR: number | null; winners: number }>;
   refusedToday?: Array<{ at: number; broker: 'PAPER' | 'UPSTOX'; symbol: string; side: Side; strategyId: string; entry: number; stop: number; target: number; reason: string; detail: string; outcomeR: number | null; outcome: string | null }>;
   priceSource?: 'WEBSOCKET' | 'REST_POLL' | 'NONE';
   feedIssue?: string | null;
@@ -293,7 +294,7 @@ type Draft = Pick<AutoConfig,
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
-  | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'claudeReviewBlocked' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
@@ -325,6 +326,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   paperAggressive: a.paperAggressive ?? true,
   paperMirrorLive: a.paperMirrorLive ?? true,
   claudeConfirmUnranked: a.claudeConfirmUnranked ?? true,
+  claudeReviewBlocked: a.claudeReviewBlocked ?? true,
   liveTopFill: a.liveTopFill ?? true,
   paperMaxEntriesPerDay: a.paperMaxEntriesPerDay ?? 1000,
   paperMaxOpenPositions: a.paperMaxOpenPositions ?? 1000,
@@ -592,6 +594,7 @@ export default function AutoPilot({
       paperAggressive: draft.paperAggressive,
       paperMirrorLive: draft.paperMirrorLive,
       claudeConfirmUnranked: draft.claudeConfirmUnranked,
+      claudeReviewBlocked: draft.claudeReviewBlocked,
       liveTopFill: draft.liveTopFill,
       paperMaxEntriesPerDay: draft.paperMaxEntriesPerDay,
       paperMaxOpenPositions: draft.paperMaxOpenPositions,
@@ -925,6 +928,10 @@ export default function AutoPilot({
                 title="The LIVE top N strategies trade first. A strategy outside it may still trade an equity entry when Claude answers CONFIRM (Claude is asked for it even when Claude mode is off for that broker). PAPER and LIVE alike; losing or failed strategies stay blocked">
                 Outside top {draft.liveTopStrategies}: Claude CONFIRM {(draft.claudeConfirmUnranked ?? true) ? 'on' : 'off'}
               </Chip>
+              <Chip on={draft.claudeReviewBlocked ?? true} onClick={() => setDraft({ ...draft, claudeReviewBlocked: !(draft.claudeReviewBlocked ?? true) })}
+                title="Claude also gives its opinion on good equity setups that only a market rule blocks (NIFTY direction, 15-min or daily trend, R:R just under the minimum). Never traded: the verdict is recorded and checked later against what the stock did">
+                Claude reviews blocked setups {(draft.claudeReviewBlocked ?? true) ? 'on' : 'off'}
+              </Chip>
               <Chip on={draft.liveTopFill} onClick={() => setDraft({ ...draft, liveTopFill: !draft.liveTopFill })}
                 title="On: the top list always holds the best strategies by ranking score (profitable ones first, then the next best with trades). Off: only net-profitable strategies make the list">
                 Fill top {draft.liveTopStrategies} by performance {draft.liveTopFill ? 'on' : 'off'}
@@ -1222,7 +1229,7 @@ export default function AutoPilot({
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {(live.refusedStudy ?? []).filter((r) => r.refused > 0).map((r) => (
               <Pill key={r.reason} color={r.wouldHaveR === null ? 'var(--muted)' : r.wouldHaveR < 0 ? 'var(--ok)' : 'var(--danger)'}>
-                {({ CLAUDE: 'Claude', AI: 'AI consensus', RR: 'R:R at live price', OTHER: 'Other' } as const)[r.reason]}: {r.refused} refused
+                {({ CLAUDE: 'Claude', AI: 'AI consensus', RR: 'R:R at live price', OTHER: 'Other', REVIEW_CONFIRM: 'Rule-blocked, Claude would CONFIRM', REVIEW_OTHER: 'Rule-blocked, Claude agreed to skip' } as const)[r.reason]}: {r.refused} {r.reason.startsWith('REVIEW') ? 'reviewed' : 'refused'}
                 {r.wouldHaveR !== null ? ` · would have made ${r.wouldHaveR >= 0 ? '+' : ''}${r.wouldHaveR.toFixed(2)}R avg · ${r.winners}/${r.graded} winners` : ' · grading…'}
               </Pill>
             ))}

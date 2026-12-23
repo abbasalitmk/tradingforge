@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Candle } from '@tradeforger/core';
-import { gradeRefused, refusedReason, refusedStudy } from './refused.ts';
+import { gradeRefused, isReview, refusedReason, refusedStudy } from './refused.ts';
 
 const T0 = Date.parse('2026-12-22T04:30:00Z'); // 10:00 IST
 const SQ = Date.parse('2026-12-22T09:35:00Z'); // 15:05 IST
@@ -13,6 +13,18 @@ describe('refusedReason', () => {
     expect(refusedReason('AI_BLOCKED', 'ORB_SUPERTREND is outside the LIVE top 10: needs Claude CONFIRM, got CAUTION')).toBe('CLAUDE');
     expect(refusedReason('AI_BLOCKED', 'consensus REJECT: 3/5 models')).toBe('AI');
     expect(refusedReason('REJECTED', 'insufficient funds')).toBe('OTHER');
+  });
+});
+
+describe('review-only verdicts', () => {
+  it('are counted apart from real refusals', () => {
+    const rows = refusedStudy([
+      { reason: 'CLAUDE', outcomeR: -1 }, { reason: 'REVIEW_CONFIRM', outcomeR: 1.5 }, { reason: 'REVIEW_OTHER', outcomeR: null },
+    ]);
+    expect(rows.find((r) => r.reason === 'CLAUDE')).toMatchObject({ refused: 1, wouldHaveR: -1 });
+    expect(rows.find((r) => r.reason === 'REVIEW_CONFIRM')).toMatchObject({ refused: 1, graded: 1, wouldHaveR: 1.5 });
+    expect(isReview({ reason: 'REVIEW_OTHER' })).toBe(true);
+    expect(isReview({ reason: 'CLAUDE' })).toBe(false);
   });
 });
 

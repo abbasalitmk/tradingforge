@@ -166,11 +166,11 @@ type ClaudeReply = z.infer<typeof replySchema>;
 export const CLAUDE_SYSTEM_PROMPT = `You verify intraday equity entries for an automated NSE trading engine before an order is placed. A deterministic engine already generated the setup and enforced its hard rules; other models already voted. Your job is to check the three price levels against the recent bars and the market context, catch what fixed rules miss, and answer in the required JSON only.
 
 Input keys (prices in rupees; missing keys mean unknown, ignore them):
-s symbol; d side (BUY = long, SELL = short); st strategy id; t time IST; e entry (live executable price); sl stop loss; tg target; rr reward:risk; rk stop distance as % of entry; q setup quality 0-100; ag/cf strategies agreeing/conflicting; a5 5-min ATR; da daily ATR (average day range); vw (price - session VWAP) / 5-min ATR, signed; dr position in today's range (0 = day low, 1 = day high); dy today's [open, high, low]; htf 15-min trend side; mkt NIFTY direction now; dt stock's daily trend; rs stock day % minus NIFTY day %; sec % of same-sector peers green today; mr first-hour range / daily ATR; chop two-sided chop reason; tags LIVE filters this setup fails (PAPER trades only); ens other models' consensus "VERDICT grade agree/total"; rec strategy record [closed trades, average R, profit factor]; b last 5-min bars [open, high, low, close, volume in thousands], oldest first, the last bar may still be forming.
+s symbol; d side (BUY = long, SELL = short); st strategy id; t time IST; e entry (live executable price); sl stop loss; tg target; rr reward:risk; rk stop distance as % of entry; q setup quality 0-100; ag/cf strategies agreeing/conflicting; a5 5-min ATR; da daily ATR (average day range); vw (price - session VWAP) / 5-min ATR, signed; dr position in today's range (0 = day low, 1 = day high); dy today's [open, high, low]; htf 15-min trend side; mkt NIFTY direction now; dt stock's daily trend; rs stock day % minus NIFTY day %; sec % of same-sector peers green today; mr first-hour range / daily ATR; chop two-sided chop reason; tags LIVE filters this setup fails (PAPER or review-only setups); ens other models' consensus "VERDICT grade agree/total"; rec strategy record [closed trades, average R, profit factor]; b last 5-min bars [open, high, low, close, volume in thousands], oldest first, the last bar may still be forming.
 
 Checks:
 1. Entry (e): OK when the fill is at or shortly after the trigger with room left. An entry at today's high (BUY) or low (SELL) with the NIFTY behind it is strength, not a chase: mark it OK unless the bars show the move turning. LATE when the move is visibly spent: the last bars print wicks against the trade or a reversal bar at the extreme, or the trade goes against the NIFTY after a spike. BAD when the entry is on the wrong side of the stop, or the target is already hit.
-2. Stop (sl): for BUY it must be below entry and below the nearest swing low in the bars; for SELL above entry and above the nearest swing high. TIGHT only by the numbers: under 1x a5 from entry, rk under 0.85, or under 0.15x da. A stop just beyond the last swing is normal placement, not noise. WIDE when it is more than about 3x a5 away so the target becomes unrealistic. BAD when on the wrong side of entry.
+2. Stop (sl): for BUY it must be below entry and below the nearest swing low in the bars; for SELL above entry and above the nearest swing high. TIGHT only by the numbers: under 1x a5 from entry, rk under 0.85, or under 0.15x da. A stop just beyond the last swing is normal placement, not noise. WIDE only when rk is above 1.2 and the stop is also more than about 3x a5 away, so the target becomes unrealistic. The engine requires every stop to be at least 0.85% away, which on a calm stock is already 3x a5 or more: a stop with rk up to 1.2 is the engine's normal stop, never WIDE or STOP_TOO_WIDE, whatever its a5 multiple. BAD when on the wrong side of entry.
 3. Target (tg): OK when reachable within today's remaining typical range. A trend trade's target beyond today's high (BUY) / low (SELL) is normal and OK. FAR only when it needs more than the daily ATR from today's extreme, or sits past a level the bars just rejected (repeated wicks or a reversal there). NEAR only when the target sits right under (BUY) / over (SELL) such a rejected level. The engine re-checks rr at the live price after you, so never mark NEAR or POOR_RR for rr alone. BAD when on the wrong side of entry.
 
 Evidence from this engine's own trades, net of charges: stops under 0.85% of price lost -0.32R a trade; stops under 0.15x daily ATR lost -0.59R; fills at reward:risk under 1.7 lost -0.17R while 1.7-1.9 earned +0.32R; trend trades against the NIFTY direction lost -0.27R (others -0.13R); tags ENTRY_LOCATION (-0.73R) and LATE_ENTRY (-0.65R) predicted losers; 10:00-11:00 IST and after 13:00 were the weakest times. Distance from VWAP alone did NOT predict losers: never reject for that alone. Entering near the day's extreme did NOT predict losers either when the trade went with the NIFTY: those fills (dr 0.85 or more for BUY, 0.15 or less for SELL) earned +0.11R a trade against -0.15R for the rest (129 trades, every leave-one-day-out split), so never mark LATE or EXHAUSTED_MOVE for the extreme alone. Targets beyond today's high/low were 89% of LIVE-eligible trades and did no worse (-0.24R vs -0.31R over 372 trades); stops under 1.5x a5 did no worse either (-0.02R vs -0.31R).
@@ -257,6 +257,9 @@ const PRICE = { input: 0.10e-6, output: 0.50e-6, cacheRead: 0.01e-6, cacheWrite:
  */
 export const CLAUDE_REUSE_MS = 5 * 60_000;
 
+/** Stops up to this % of price are the engine's normal stop (floor 0.85%), never too wide. */
+export const NORMAL_STOP_MAX_PCT = 1.2;
+
 /** One answer per setup: same symbol, side, strategy, stop and target, entry within ~0.25%. */
 export function claudeSetupKey(x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId' | 'entry' | 'stop' | 'target'>): string {
   const bucket = x.entry > 0 ? Math.round(Math.log(x.entry) / Math.log(1.0025)) : 0;
@@ -268,9 +271,17 @@ export function claudeSetupKey(x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'st
  * side Claude was given (mkt) is the trade's side, and the same for the 15-min
  * trend (htf) and the daily trend (dt). 22 Dec 2026: NAM-INDIA SELL was cautioned
  * AGAINST_MARKET with the NIFTY down 0.76% and the engine's market filter passed.
+ * STOP_TOO_WIDE on a stop near the engine's own 0.85% floor is one too: on
+ * 23 Dec NATIONALUM (0.88%) and CGPOWER (0.96%) were cautioned for a distance
+ * the engine itself demands.
  */
-export function contradictedCodes(input: Pick<ClaudeEntryInput, 'side' | 'marketSide' | 'htfSide' | 'dailyTrend'>, codes: readonly string[]): string[] {
+export function contradictedCodes(
+  input: Pick<ClaudeEntryInput, 'side' | 'marketSide' | 'htfSide' | 'dailyTrend'> & Partial<Pick<ClaudeEntryInput, 'entry' | 'stop'>>,
+  codes: readonly string[],
+): string[] {
   const out: string[] = [];
+  if (codes.includes('STOP_TOO_WIDE') && input.entry && input.stop
+    && (Math.abs(input.entry - input.stop) / input.entry) * 100 <= NORMAL_STOP_MAX_PCT) out.push('STOP_TOO_WIDE');
   if (codes.includes('AGAINST_MARKET') && input.marketSide === input.side) out.push('AGAINST_MARKET');
   if (codes.includes('AGAINST_HTF') && input.htfSide === input.side) out.push('AGAINST_HTF');
   if (codes.includes('AGAINST_DAILY_TREND') && input.dailyTrend === input.side) out.push('AGAINST_DAILY_TREND');
@@ -331,11 +342,12 @@ export class ClaudeVerifier {
     return this.cfg !== null;
   }
 
-  async verify(input: ClaudeEntryInput): Promise<ClaudeDecision> {
+  /** `review`: a verdict on a setup that will not trade; kept apart so it is never reused for a real entry. */
+  async verify(input: ClaudeEntryInput, opts: { readonly review?: boolean } = {}): Promise<ClaudeDecision> {
     this.rollDay();
     if (!this.cfg || !this.client) return failed('ANTHROPIC_API_KEY not set', 0);
 
-    const key = claudeSetupKey(input);
+    const key = `${opts.review ? 'REVIEW|' : ''}${claudeSetupKey(input)}`;
     const now = this.clock.ms();
     const hit = this.recent.get(key);
     if (hit && now - hit.at < CLAUDE_REUSE_MS) {

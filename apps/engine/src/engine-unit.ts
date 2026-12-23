@@ -98,7 +98,7 @@ export interface ClaudeLogEntry {
   readonly reused: boolean;
   readonly latencyMs: number;
   /** Filled in when the entry finishes: placed, blocked, or rejected by a later check. */
-  outcome: AutoLogEntry['outcome'] | null;
+  outcome: AutoLogEntry['outcome'] | 'REVIEW' | null;
   detail: string | null;
   /** PAPER traded a Claude REJECT anyway, tagged CLAUDE_REJECT (`claudeEnforcePaper` off). */
   tagged: boolean;
@@ -602,7 +602,7 @@ export class EngineUnit {
 
   logClaude(entry: ClaudeLogEntry): void {
     this.claudeLog.unshift(entry);
-    if (this.claudeLog.length > 100) this.claudeLog.pop();
+    if (this.claudeLog.length > 200) this.claudeLog.pop();
   }
 
   recordRecentSignal(sig: SignalWithAi): void {

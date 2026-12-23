@@ -90,6 +90,19 @@ describe('contradictedCodes', () => {
   });
 });
 
+describe('stops near the engine floor', () => {
+  const sell = { side: 'SELL' as const, marketSide: 'SELL' as const, htfSide: null, dailyTrend: null };
+
+  it('are never too wide, in the prompt and in the codes', () => {
+    expect(CLAUDE_SYSTEM_PROMPT).toMatch(/rk up to 1\.2 is the engine's normal stop, never WIDE or STOP_TOO_WIDE/);
+    // NATIONALUM and CGPOWER, 23 Dec 2026: 0.88% and 0.96% stops called too wide.
+    expect(contradictedCodes({ ...sell, entry: 294.6, stop: 297.2 }, ['STOP_TOO_WIDE'])).toEqual(['STOP_TOO_WIDE']);
+    expect(contradictedCodes({ ...sell, entry: 783.2, stop: 790.69 }, ['STOP_IN_NOISE', 'STOP_TOO_WIDE'])).toEqual(['STOP_TOO_WIDE']);
+    // A stop well past the floor may be called wide.
+    expect(contradictedCodes({ ...sell, entry: 100, stop: 102 }, ['STOP_TOO_WIDE'])).toEqual([]);
+  });
+});
+
 describe('decisionOf keeps the asymmetry', () => {
   it('CONFIRM is full size, CAUTION halves, REJECT blocks', () => {
     expect(decisionOf({ ...OK, v: 'CONFIRM', c: [] } as never, 1)).toMatchObject({ sizeMultiplier: 1, blocked: false });

@@ -299,6 +299,12 @@ export const AutoConfigSchema = z.object({
    */
   claudeConfirmUnranked: z.boolean().default(true),
   /**
+   * Ask Claude about equity setups that only market-context rules block (NIFTY
+   * direction, 15-min or daily trend, R:R 1.25–1.7). Review only: never traded,
+   * recorded with Claude's verdict and graded on real bars.
+   */
+  claudeReviewBlocked: z.boolean().default(true),
+  /**
    * Always fill the top `liveTopStrategies` by performance (owner, 21 Dec 2026):
    * after the qualified (net-profitable) strategies, the next best by ranking
    * score with at least `liveTopMinTrades` trades take the remaining slots. The
@@ -576,6 +582,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMaxEntriesPerDay: 1000,
   paperMirrorLive: true,
   claudeConfirmUnranked: true,
+  claudeReviewBlocked: true,
   liveTopFill: true,
   paperMaxOpenPositions: 1000,
   paperMaxPerStrategy: 1000,
@@ -1233,6 +1240,17 @@ export interface LiveSetup extends HybridSetup {
   marketExempt?: boolean;
   /** Led by a strategy outside the LIVE top N: trades only on Claude CONFIRM (`claudeConfirmUnranked`). */
   needsClaudeConfirm?: boolean;
+  /** Set only when market-context rules are ALL that blocks it: which ones (see `claudeReviewable`). */
+  contextBlocked?: PaperSkip[];
+}
+
+/** Market-context rules whose blocks Claude reviews (`claudeReviewBlocked`). */
+const REVIEW_CODES: ReadonlySet<PaperSkip> = new Set<PaperSkip>(['MARKET', 'HTF_BIAS', 'DAILY_TREND', 'LOW_RR']);
+
+/** A cash-equity intraday setup that is sound but for `REVIEW_CODES`: worth Claude's opinion, never traded on it. */
+export function claudeReviewable(s: Pick<LiveSetup, 'route' | 'eligible' | 'contextBlocked'>): boolean {
+  return !s.eligible && s.route === 'EQ_INTRADAY' && (s.contextBlocked?.length ?? 0) > 0
+    && s.contextBlocked!.every((c) => REVIEW_CODES.has(c));
 }
 
 /**
@@ -1716,8 +1734,11 @@ export function decide(
   target: Target,
   cfg: AutoConfig,
   ctx: DecisionContext,
-): { route: Route | null; blockers: string[]; paperSkipped?: PaperSkip[]; marketExempt?: boolean; needsClaudeConfirm?: boolean } {
+): { route: Route | null; blockers: string[]; paperSkipped?: PaperSkip[]; marketExempt?: boolean; needsClaudeConfirm?: boolean; contextBlocked?: PaperSkip[] } {
   const blockers: string[] = [];
+  /** Blocks that came from a market-context rule, to tell them from hard ones. */
+  const contextCodes = new Set<PaperSkip>();
+  let contextCount = 0;
   // Which rules: PAPER's relaxed ones only for aggressive PAPER.
   const paper = ctx.mode !== 'LIVE';
   // Which caps: PAPER keeps its own (unlimited) caps also when judged by LIVE's rules.
@@ -1740,7 +1761,11 @@ export function decide(
     if (hit.length === 0) return;
     const respected = liveEnforced !== null && liveEnforced.has(code) && (cfg.paperRespectFilters as readonly string[]).includes(code);
     if (study && !respected) skipped.push(code);
-    else blockers.push(...hit);
+    else {
+      blockers.push(...hit);
+      contextCodes.add(code);
+      contextCount += hit.length;
+    }
   };
   const { route, blocker } = routeFor(setup.style, target, cfg, allowPaperFno);
   if (blocker) blockers.push(blocker);
@@ -1880,6 +1905,7 @@ export function decide(
   return {
     route, blockers, ...(uniqueSkipped ? { paperSkipped: uniqueSkipped } : {}), ...(marketExempt ? { marketExempt } : {}),
     ...(needsClaudeConfirm ? { needsClaudeConfirm } : {}),
+    ...(contextCount > 0 && contextCount === blockers.length ? { contextBlocked: [...contextCodes] } : {}),
   };
 }
 
@@ -2470,6 +2496,7 @@ export class LiveAnalyzer {
           ...(d.paperSkipped ? { paperSkipped: d.paperSkipped } : {}),
           ...(d.marketExempt ? { marketExempt: true } : {}),
           ...(d.needsClaudeConfirm ? { needsClaudeConfirm: true } : {}),
+          ...(d.contextBlocked ? { contextBlocked: d.contextBlocked } : {}),
         });
       }
     }

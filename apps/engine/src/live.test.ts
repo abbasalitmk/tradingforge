@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
 } from './live.ts';
 import { analyzeClosedTrade, ledgerFor, type TradeLogEntry } from './memory.ts';
 
@@ -81,6 +81,24 @@ describe('autonomous entry decision', () => {
     expect(decide(setup(), equity, { ...cfg, strategies: ['VWAP_PULLBACK'] }, live).blockers.join()).toContain('not enabled');
     // Off: the old strict top-N.
     expect(decide(setup(), equity, on, live).blockers.join()).toContain('APPROVED');
+  });
+
+  it('marks a setup only market-context rules block for a Claude review, and never makes it eligible', () => {
+    const cfg = { ...on, marketFilter: true, marketStrongExempt: false };
+    const flat = decide(setup({ marketSide: null }), equity, cfg, liveOk);
+    expect(flat.blockers).toHaveLength(1);
+    expect(flat.contextBlocked).toEqual(['MARKET']);
+    expect(claudeReviewable({ ...flat, eligible: false })).toBe(true);
+    // A hard blocker as well (quality): not worth a review.
+    const weak = decide(setup({ marketSide: null, quality: 40 }), equity, cfg, liveOk);
+    expect(weak.contextBlocked).toBeUndefined();
+    expect(claudeReviewable({ ...weak, eligible: false })).toBe(false);
+    // A rule outside the reviewed ones (stop floor) is not reviewed either.
+    expect(claudeReviewable({ route: 'EQ_INTRADAY', eligible: false, contextBlocked: ['MARKET', 'STOP_FLOOR'] })).toBe(false);
+    // Nothing blocks it: it trades the normal way.
+    const ok = decide(setup(), equity, cfg, liveOk);
+    expect(ok.blockers).toEqual([]);
+    expect(ok.contextBlocked).toBeUndefined();
   });
 
   it('judges a mirrored PAPER entry by LIVE rules but with PAPER caps', () => {

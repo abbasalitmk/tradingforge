@@ -1,4 +1,19 @@
-import type { Candle, Tick } from '@tradeforger/core';
+import { SESSION, istDateKey, istMinutes, type Candle, type Tick } from '@tradeforger/core';
+
+/**
+ * Whether a tick belongs in today's session candles (09:15–15:30 IST, today).
+ * The feed connects at 08:55 and sends yesterday's close until the open. On
+ * 23 Dec 2026 that became the NIFTY's first "bar", so the engine measured the
+ * day from 25,465 (yesterday's close) instead of the 25,410 open and called a
+ * flat market falling. Quotes stamped with yesterday's last trade also
+ * overwrote yesterday's closing bar with a flat, zero-volume one.
+ */
+export function isSessionTick(ts: number, now: number): boolean {
+  const at = new Date(ts);
+  if (istDateKey(at) !== istDateKey(new Date(now))) return false;
+  const min = istMinutes(at);
+  return min >= SESSION.OPEN && min < SESSION.CLOSE;
+}
 
 /**
  * Builds candles from a tick stream.

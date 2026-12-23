@@ -9,7 +9,11 @@ import type { Sql } from '@tradeforger/db';
  * alike, instead of by hand (21–22 Dec 2026 reviews).
  */
 
-export type RefusedReason = 'CLAUDE' | 'AI' | 'RR' | 'OTHER';
+export type RefusedReason = 'CLAUDE' | 'AI' | 'RR' | 'OTHER'
+  /** Review only: a rule blocked it before Claude; what Claude said about it anyway (`claudeReviewBlocked`). */
+  | 'REVIEW_CONFIRM' | 'REVIEW_OTHER';
+
+export const isReview = (r: Pick<RefusedEntry, 'reason'>): boolean => r.reason === 'REVIEW_CONFIRM' || r.reason === 'REVIEW_OTHER';
 
 export interface RefusedEntry {
   readonly id?: number;
@@ -76,7 +80,7 @@ export interface RefusedStudyRow {
 }
 
 export function refusedStudy(rows: readonly Pick<RefusedEntry, 'reason' | 'outcomeR'>[]): RefusedStudyRow[] {
-  const reasons: RefusedReason[] = ['CLAUDE', 'RR', 'AI', 'OTHER'];
+  const reasons: RefusedReason[] = ['CLAUDE', 'RR', 'AI', 'OTHER', 'REVIEW_CONFIRM', 'REVIEW_OTHER'];
   return reasons.map((reason) => {
     const all = rows.filter((r) => r.reason === reason);
     const graded = all.filter((r) => r.outcomeR !== null);
