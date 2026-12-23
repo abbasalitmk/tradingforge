@@ -102,7 +102,7 @@ describe('autonomous entry decision', () => {
   });
 
   it('lets a flat NIFTY through only for Claude to CONFIRM (flatNiftyClaude)', () => {
-    const cfg = { ...on, marketFilter: true, marketStrongExempt: false };
+    const cfg = { ...on, marketFilter: true, marketStrongExempt: false, flatNiftyClaude: true };
     for (const ctx of [liveOk, { ...liveOk, paperMirror: true }]) {
       const flat = decide(setup({ marketSide: null }), equity, cfg, ctx);
       expect(flat).toMatchObject({ blockers: [], needsClaudeConfirm: true, confirmFor: ['FLAT_NIFTY'] });

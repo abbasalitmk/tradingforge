@@ -330,7 +330,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   paperMirrorLive: a.paperMirrorLive ?? true,
   claudeConfirmUnranked: a.claudeConfirmUnranked ?? true,
   claudeReviewBlocked: a.claudeReviewBlocked ?? true,
-  flatNiftyClaude: a.flatNiftyClaude ?? true,
+  flatNiftyClaude: a.flatNiftyClaude ?? false,
   againstNiftyClaude: a.againstNiftyClaude ?? true, againstNiftyMinQuality: a.againstNiftyMinQuality ?? 75,
   liveTopFill: a.liveTopFill ?? true,
   paperMaxEntriesPerDay: a.paperMaxEntriesPerDay ?? 1000,
@@ -937,9 +937,9 @@ export default function AutoPilot({
                 title="The LIVE top N strategies trade first. A strategy outside it may still trade an equity entry when Claude answers CONFIRM (Claude is asked for it even when Claude mode is off for that broker). PAPER and LIVE alike; losing or failed strategies stay blocked">
                 Outside top {draft.liveTopStrategies}: Claude CONFIRM {(draft.claudeConfirmUnranked ?? true) ? 'on' : 'off'}
               </Chip>
-              <Chip on={draft.flatNiftyClaude ?? true} onClick={() => setDraft({ ...draft, flatNiftyClaude: !(draft.flatNiftyClaude ?? true) })}
+              <Chip on={draft.flatNiftyClaude ?? false} onClick={() => setDraft({ ...draft, flatNiftyClaude: !(draft.flatNiftyClaude ?? false) })}
                 title="When the NIFTY has no clear direction, an equity setup that passes every other rule trades only if Claude answers CONFIRM. PAPER and LIVE alike. Off: a flat NIFTY blocks all trend entries">
-                Flat NIFTY: {(draft.flatNiftyClaude ?? true) ? 'trade on Claude CONFIRM' : 'blocked'}
+                Flat NIFTY: {(draft.flatNiftyClaude ?? false) ? 'trade on Claude CONFIRM' : 'blocked'}
               </Chip>
               <Chip on={draft.againstNiftyClaude ?? true} onClick={() => setDraft({ ...draft, againstNiftyClaude: !(draft.againstNiftyClaude ?? true) })}
                 title={`A strong equity setup against the NIFTY direction (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every other rule trades only if both the AI consensus and Claude answer CONFIRM. PAPER and LIVE alike. Off: always blocked`}>

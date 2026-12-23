@@ -307,10 +307,11 @@ export const AutoConfigSchema = z.object({
   /**
    * With `marketFilter` on and the NIFTY flat (no clear direction), an equity
    * intraday setup that passes every other rule trades only when Claude answers
-   * CONFIRM (owner, 23 Dec 2026). PAPER and LIVE alike. Off: a flat NIFTY
-   * blocks both sides, as before.
+   * CONFIRM (owner, 23 Dec 2026). PAPER and LIVE alike. Off (default since
+   * later that day): a flat NIFTY blocks both sides. A 14-session replay gave these
+   * -0.20R over 63 trades before Claude, negative in both halves.
    */
-  flatNiftyClaude: z.boolean().default(true),
+  flatNiftyClaude: z.boolean().default(false),
   /**
    * With `marketFilter` on, a strong equity intraday setup against the NIFTY
    * (quality ≥ `againstNiftyMinQuality`, no strategy against it) that passes
@@ -439,7 +440,7 @@ export const AutoConfigSchema = z.object({
    * PAPER obeys Claude's REJECT/CAUTION. Off (default): PAPER trades anyway, tagged CLAUDE_REJECT,
    * so `claudeStudy` / the filter study measure whether Claude's rejects really lose.
    */
-  claudeEnforcePaper: z.boolean().default(false),
+  claudeEnforcePaper: z.boolean().default(true),
   /** No answer from Claude (timeout, outage, daily cap): BLOCK = no verification, no trade; ALLOW = proceed on the other models. */
   claudeOnError: z.enum(['BLOCK', 'ALLOW']).default('BLOCK'),
   /**
@@ -599,7 +600,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMirrorLive: true,
   claudeConfirmUnranked: true,
   claudeReviewBlocked: true,
-  flatNiftyClaude: true,
+  flatNiftyClaude: false,
   againstNiftyClaude: true,
   againstNiftyMinQuality: 75,
   liveTopFill: true,
@@ -636,7 +637,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   aiEnforcePaper: false,
   aiLlmInPaper: false,
   claudeMode: 'OFF',
-  claudeEnforcePaper: false,
+  claudeEnforcePaper: true,
   claudeOnError: 'BLOCK',
   exitMode: 'TRAIL_R',
   trailStartR: 1.0,
