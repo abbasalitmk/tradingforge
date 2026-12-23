@@ -13,7 +13,12 @@ import { istDateKey, SystemClock, type Clock, type Side } from '@tradeforger/cor
  * strategy's own record.
  *
  * Same asymmetry as `applyVerdict`: REJECT blocks, CAUTION halves size,
- * CONFIRM changes nothing. Claude can never raise size or move a level.
+ * CONFIRM changes nothing: `verify` can never raise size or move a level.
+ *
+ * `plan` is the one place Claude proposes levels: for a setup whose price
+ * levels fail the engine's rules it may answer with a new entry (now or on a
+ * pullback), stop and target. The engine re-checks that plan against every rule
+ * before an order (`checkClaudePlan`), so Claude proposes and the rules decide.
  *
  * Only Haiku 5.5, only the synchronous Messages API: the Batch API answers in
  * minutes to 24 h, far too late for an intraday entry.
@@ -71,7 +76,7 @@ export interface ClaudeEntryInput {
   readonly consensus?: string | null;
   /** The strategy's closed-trade record. */
   readonly record?: { readonly trades: number; readonly expectancyR: number; readonly profitFactor: number | null } | null;
-  /** Recent 5-min bars, oldest first; the last may still be forming. */
+  /** Recent 5-min bars, oldest first, closed bars only. */
   readonly bars: readonly ClaudeBar[];
 }
 
@@ -88,6 +93,10 @@ const hhmm = (min: number): string =>
  * system prompt, so each call pays only for the numbers (~350-450 tokens).
  */
 export function claudeEntryPayload(x: ClaudeEntryInput): string {
+  return JSON.stringify(entryFields(x, CLAUDE_BARS));
+}
+
+function entryFields(x: ClaudeEntryInput, bars: number): Record<string, unknown> {
   const out: Record<string, unknown> = {
     s: x.symbol,
     d: x.side,
@@ -116,10 +125,38 @@ export function claudeEntryPayload(x: ClaudeEntryInput): string {
     tags: x.tags && x.tags.length > 0 ? x.tags : null,
     ens: x.consensus ?? null,
     rec: x.record ? [x.record.trades, r2(x.record.expectancyR), x.record.profitFactor != null ? r2(x.record.profitFactor) : null] : null,
-    b: x.bars.slice(-CLAUDE_BARS).map((b) => [r2(b.open), r2(b.high), r2(b.low), r2(b.close), Math.round(b.volume / 100) / 10]),
+    b: x.bars.slice(-bars).map((b) => [r2(b.open), r2(b.high), r2(b.low), r2(b.close), Math.round(b.volume / 100) / 10]),
   };
   for (const k of Object.keys(out)) if (out[k] === null) delete out[k];
-  return JSON.stringify(out);
+  return out;
+}
+
+/** A setup whose levels fail the engine's rules, sent to Claude for a better plan. */
+export interface ClaudePlanInput extends ClaudeEntryInput {
+  /** Why the engine will not take the setup as it stands. */
+  readonly problems: readonly string[];
+  readonly limits: {
+    /** Smallest stop distance from entry, % of price. */
+    readonly minStopPct: number;
+    /** Largest stop distance from entry, % of price. */
+    readonly maxStopPct: number;
+    readonly minRewardRisk: number;
+    /** Furthest target today's range can reach (above for BUY, below for SELL). */
+    readonly furthestTarget: number;
+    /** Furthest a pullback entry may sit from the live price, rupees. */
+    readonly maxPullback: number;
+  };
+}
+
+/** Two hours of 5-min bars: a plan needs the swings a stop and a pullback sit on. */
+export const CLAUDE_PLAN_BARS = 24;
+
+export function claudePlanPayload(x: ClaudePlanInput): string {
+  return JSON.stringify({
+    ...entryFields(x, CLAUDE_PLAN_BARS),
+    pr: x.problems,
+    lim: { minStop: r2(x.limits.minStopPct), maxStop: r2(x.limits.maxStopPct), minRr: x.limits.minRewardRisk, tgMax: r2(x.limits.furthestTarget), pb: r2(x.limits.maxPullback) },
+  });
 }
 
 export const CLAUDE_CODES = [
@@ -160,6 +197,35 @@ const replySchema = z.object({
 });
 type ClaudeReply = z.infer<typeof replySchema>;
 
+const PLAN_SCHEMA = {
+  type: 'object',
+  properties: {
+    v: { type: 'string', enum: ['CONFIRM', 'REJECT'] },
+    a: { type: 'string', enum: ['NOW', 'PULLBACK'] },
+    e: { type: 'number' },
+    sl: { type: 'number' },
+    tg: { type: 'number' },
+    w: { type: 'integer' },
+    c: { type: 'array', items: { type: 'string', enum: [...CLAUDE_CODES] } },
+    conf: { type: 'integer' },
+    why: { type: 'string' },
+  },
+  required: ['v', 'a', 'e', 'sl', 'tg', 'w', 'c', 'conf', 'why'],
+  additionalProperties: false,
+} as const;
+
+const planReplySchema = z.object({
+  v: z.enum(['CONFIRM', 'REJECT']),
+  a: z.enum(['NOW', 'PULLBACK']),
+  e: z.number(),
+  sl: z.number(),
+  tg: z.number(),
+  w: z.number().int(),
+  c: z.array(z.enum(CLAUDE_CODES)).max(6),
+  conf: z.number().int(),
+  why: z.string().max(400),
+});
+
 /**
  * Stable, cached prefix (Haiku 5.5 caches from 512 tokens; this is ~900), so
  * after the first call each entry pays 10% for it. Never put per-call data
@@ -168,7 +234,7 @@ type ClaudeReply = z.infer<typeof replySchema>;
 export const CLAUDE_SYSTEM_PROMPT = `You verify intraday equity entries for an automated NSE trading engine before an order is placed. A deterministic engine already generated the setup and enforced its hard rules; other models already voted. Your job is to check the three price levels against the recent bars and the market context, catch what fixed rules miss, and answer in the required JSON only.
 
 Input keys (prices in rupees; missing keys mean unknown, ignore them):
-s symbol; d side (BUY = long, SELL = short); st strategy id; t time IST; e entry (live executable price); sl stop loss; tg target; rr reward:risk; rk stop distance as % of entry; q setup quality 0-100; ag/cf strategies agreeing/conflicting; a5 5-min ATR; da daily ATR (average day range); vw (price - session VWAP) / 5-min ATR, signed; dr position in today's range (0 = day low, 1 = day high); dy today's [open, high, low]; htf 15-min trend side; mkt NIFTY direction now (FLAT = no clear direction: neutral, not against the trade, so the stock's own bars must carry it; the opposite of d = the engine sends only its stronger setups for you to judge, see Trades against the NIFTY); dt stock's daily trend; rs stock day % minus NIFTY day %; sec % of same-sector peers green today; mr first-hour range / daily ATR; chop two-sided chop reason; tags LIVE filters this setup fails (PAPER or review-only setups); ens other models' consensus "VERDICT grade agree/total"; rec strategy record [closed trades, average R, profit factor]; b last 5-min bars [open, high, low, close, volume in thousands], oldest first, the last bar may still be forming.
+s symbol; d side (BUY = long, SELL = short); st strategy id; t time IST; e entry (live executable price); sl stop loss; tg target; rr reward:risk; rk stop distance as % of entry; q setup quality 0-100; ag/cf strategies agreeing/conflicting; a5 5-min ATR; da daily ATR (average day range); vw (price - session VWAP) / 5-min ATR, signed; dr position in today's range (0 = day low, 1 = day high); dy today's [open, high, low]; htf 15-min trend side; mkt NIFTY direction now (FLAT = no clear direction: neutral, not against the trade, so the stock's own bars must carry it; the opposite of d = the engine sends only its stronger setups for you to judge, see Trades against the NIFTY); dt stock's daily trend; rs stock day % minus NIFTY day %; sec % of same-sector peers green today; mr first-hour range / daily ATR; chop two-sided chop reason; tags LIVE filters this setup fails (PAPER or review-only setups); ens other models' consensus "VERDICT grade agree/total"; rec strategy record [closed trades, average R, profit factor]; b last 5-min bars [open, high, low, close, volume in thousands], oldest first, all closed (the live price is e).
 
 Checks:
 1. Entry (e): OK when the fill is at or shortly after the trigger with room left. An entry at today's high (BUY) or low (SELL) with the NIFTY behind it is strength, not a chase: mark it OK unless the bars show the move turning. LATE when the move is visibly spent: the last bars print wicks against the trade or a reversal bar at the extreme, or the trade goes against the NIFTY after a spike. BAD when the entry is on the wrong side of the stop, or the target is already hit.
@@ -187,6 +253,42 @@ CAUTION for one moderate concern you can point to in the bars; the engine halves
 CONFIRM when the levels are sound and the context is supportive or neutral, or the trade is against the NIFTY and passes the test above. A minor note that the rules above call normal is no reason to withhold CONFIRM; a CONFIRM lets a strategy outside the engine's top list trade, so give it when the bars support the trade.
 Be decisive: CAUTION is not a default. Do not invent data. conf is your confidence 0-100.
 AGAINST_MARKET only when mkt is the opposite side of d, AGAINST_HTF only when htf is, AGAINST_DAILY_TREND only when dt is; never when it matches d or is missing. c lists at most 3 codes, most important first; CLEAN_SETUP only with CONFIRM; STOP_WRONG_SIDE and BAD only when a level is on the wrong side of the entry price, not merely badly placed. why is at most 15 words.`;
+
+/** Cached like the verify prompt: never put per-call data here. */
+export const CLAUDE_PLAN_PROMPT = `You plan intraday equity trades for an automated NSE trading engine. A strategy found a setup, but its price levels fail the engine's rules (listed in pr). Decide whether the same trade idea, same stock and same side, is worth taking with better levels. If it is, give the entry, stop and target. If it is not, REJECT. Answer in the required JSON only.
+
+Input keys (prices in rupees; missing keys mean unknown, ignore them):
+s symbol; d side (BUY = long, SELL = short), fixed; st strategy id; t time IST; e live price now; sl/tg the setup's own stop and target; rr its reward:risk; rk its stop distance as % of price; q setup quality 0-100; ag/cf strategies agreeing/conflicting; a5 5-min ATR; da daily ATR (average day range); vw (price - session VWAP) / a5, signed; dr position in today's range (0 = day low, 1 = day high); dy today's [open, high, low]; htf 15-min trend side; mkt NIFTY direction now (FLAT = no clear direction); dt stock's daily trend; rs stock day % minus NIFTY day %; sec % of same-sector peers green today; rec strategy record [closed trades, average R, profit factor]; b last 5-min bars [open, high, low, close, volume in thousands], oldest first, all closed (the live price is e); pr why the engine refused the setup as it stands; lim the engine's limits: minStop/maxStop allowed stop distance as % of entry, minRr least reward:risk, tgMax the furthest target today's range can reach, pb furthest a pullback entry may be from e in rupees.
+
+How to plan:
+1. Entry. Every plan waits for a better price: a = PULLBACK, with e at a level the bars show, such as a broken level retested, VWAP, or the last swing's shelf. For BUY e is below the live price, for SELL above it, never further away than pb and never a token few paise. w is how many minutes to wait for it, 10 to 45. Entering at once is not on offer: in tests, plans that entered such setups at the live price lost.
+2. Stop. Put it beyond the swing that proves the idea wrong, then check its distance from your entry is between minStop and maxStop. If that swing is closer than minStop, move the stop out to minStop or a little more. Never pull a stop in just to improve reward:risk.
+3. Target. A price today's move can really reach: before a level the bars rejected, and never beyond tgMax. Never stretch a target just to reach minRr.
+4. Reward:risk = |tg - e| / |e - sl| must be at least minRr with an honest stop and target. If no honest plan reaches minRr, REJECT.
+
+When to CONFIRM: the bars show the move is alive on the trade's side (price holding the right side of VWAP or a level, swings stepping its way, pullbacks on lighter volume), and the plan meets every limit. Trading against mkt, or with mkt FLAT, is allowed and is never on its own a reason to REJECT; there the stock must show its own strength (BUY) or weakness (SELL) in the bars and in rs.
+When to REJECT: the move is spent or reversing, price is chopping sideways through VWAP, the stock is giving way to the NIFTY, or the limits can only be met with invented levels. Most refused setups are refused for good reason: a REJECT costs nothing and a bad trade costs real money. CONFIRM only a plan you would stand behind as it is.
+
+The engine checks your numbers against every limit and drops a plan that misses one, so do the arithmetic. On REJECT return the setup's own e, sl and tg with a = NOW and w = 0. conf is your confidence 0-100. c lists at most 3 codes, most important first; CLEAN_SETUP only with CONFIRM. Do not invent data. why is at most 20 words and names the level or bar behavior that decided it.`;
+
+export interface ClaudePlanDecision {
+  /** False when Claude gave no usable answer: no plan, no trade. */
+  readonly ok: boolean;
+  readonly verdict: 'CONFIRM' | 'REJECT';
+  readonly kind: 'NOW' | 'PULLBACK';
+  readonly entry: number;
+  readonly stop: number;
+  readonly target: number;
+  readonly waitMin: number;
+  readonly codes: readonly string[];
+  readonly confidence: number;
+  readonly why: string;
+  readonly latencyMs: number;
+  readonly reused: boolean;
+}
+
+/** PAPER and LIVE trade the same plan, so the second to ask gets the first one's answer. */
+export const CLAUDE_PLAN_REUSE_MS = 2 * 60_000;
 
 export interface ClaudeVerifierConfig {
   readonly apiKey: string;
@@ -292,6 +394,19 @@ export function contradictedCodes(
   return out;
 }
 
+/**
+ * The decision without the codes its own input contradicts. A CAUTION that
+ * rested on nothing else (no code left, every level OK) becomes a CONFIRM: its
+ * only reason was false. A stop called WIDE counts as OK when that was the
+ * contradicted point. A REJECT always stands.
+ */
+export function withoutContradicted(d: ClaudeDecision, contradicted: readonly string[]): ClaudeDecision {
+  const codes = d.codes.filter((c) => !contradicted.includes(c));
+  const stopOk = d.stop === 'OK' || (d.stop === 'WIDE' && contradicted.includes('STOP_TOO_WIDE'));
+  const cleared = d.verdict === 'CAUTION' && codes.length === 0 && d.entry === 'OK' && stopOk && d.target === 'OK';
+  return { ...d, codes, contradicted, ...(cleared ? { verdict: 'CONFIRM' as const, sizeMultiplier: 1 } : {}) };
+}
+
 /** A level Claude calls BAD is a REJECT whatever verdict it gave. */
 export function decisionOf(reply: ClaudeReply, latencyMs: number): ClaudeDecision {
   const badLevel = reply.e === 'BAD' || reply.sl === 'BAD' || reply.tg === 'BAD';
@@ -326,6 +441,7 @@ export class ClaudeVerifier {
   private readonly clock: Clock;
   private readonly recent = new Map<string, { at: number; decision: ClaudeDecision }>();
   private readonly inFlight = new Map<string, Promise<ClaudeDecision>>();
+  private readonly plans = new Map<string, { at: number; decision: Promise<ClaudePlanDecision> }>();
   private day = '';
   private calls = 0;
   private reusedCount = 0;
@@ -375,7 +491,62 @@ export class ClaudeVerifier {
     return decision;
   }
 
+  /** Better levels for a setup the engine refused over its price levels, or a REJECT. No answer means no trade. */
+  async plan(input: ClaudePlanInput): Promise<ClaudePlanDecision> {
+    this.rollDay();
+    const now = this.clock.ms();
+    const none = (why: string, latencyMs: number): ClaudePlanDecision => ({
+      ok: false, verdict: 'REJECT', kind: 'NOW', entry: input.entry, stop: input.stop, target: input.target, waitMin: 0,
+      codes: [], confidence: 0, why: `Claude unavailable: ${why}`, latencyMs, reused: false,
+    });
+    if (!this.cfg || !this.client) return none('ANTHROPIC_API_KEY not set', 0);
+    const key = `${input.symbol}|${input.side}|${input.strategyId}`;
+    const hit = this.plans.get(key);
+    if (hit && now - hit.at < CLAUDE_PLAN_REUSE_MS) {
+      const d = await hit.decision;
+      if (d.ok) {
+        this.reusedCount++;
+        return { ...d, reused: true, latencyMs: 0 };
+      }
+      if (this.plans.get(key) === hit) this.plans.delete(key);
+    }
+    if (this.calls >= this.cfg.maxCallsPerDay) return none(this.fail(`daily cap of ${this.cfg.maxCallsPerDay} calls reached`, 0).error!, 0);
+    for (const [k, v] of this.plans) if (now - v.at >= CLAUDE_PLAN_REUSE_MS) this.plans.delete(k);
+    const decision = this.request(this.cfg, this.client, CLAUDE_PLAN_PROMPT, claudePlanPayload(input), PLAN_SCHEMA, 4096).then((r): ClaudePlanDecision => {
+      if (!r.ok) return none(r.failure.error!, r.failure.latencyMs);
+      const p = planReplySchema.safeParse(r.raw);
+      if (!p.success) return none(this.fail('schema mismatch', r.latencyMs).error!, r.latencyMs);
+      this.verdicts[p.data.v]++;
+      const contradicted = contradictedCodes(input, p.data.c);
+      return {
+        ok: true, verdict: p.data.v, kind: p.data.a, entry: p.data.e, stop: p.data.sl, target: p.data.tg,
+        waitMin: p.data.a === 'PULLBACK' ? Math.max(10, Math.min(45, p.data.w)) : 0,
+        codes: p.data.c.filter((c) => !contradicted.includes(c)).slice(0, 3),
+        confidence: Math.max(0, Math.min(100, p.data.conf)), why: p.data.why.slice(0, 200), latencyMs: r.latencyMs, reused: false,
+      };
+    });
+    this.plans.set(key, { at: now, decision });
+    return decision;
+  }
+
   private async ask(cfg: ClaudeVerifierConfig, client: ClaudeMessagesClient, input: ClaudeEntryInput): Promise<ClaudeDecision> {
+    const r = await this.request(cfg, client, CLAUDE_SYSTEM_PROMPT, claudeEntryPayload(input), OUTPUT_SCHEMA);
+    if (!r.ok) return r.failure;
+    const parsed = replySchema.safeParse(r.raw);
+    if (!parsed.success) return this.fail('schema mismatch', r.latencyMs);
+    const answered = decisionOf(parsed.data, r.latencyMs);
+    // Drop reasons the input contradicts and keep them for the log; the verdict stands.
+    const contradicted = contradictedCodes(input, answered.codes);
+    const decision = contradicted.length ? withoutContradicted(answered, contradicted) : answered;
+    this.verdicts[decision.verdict]++;
+    return decision;
+  }
+
+  /** One Messages API call; every failure is counted and named here. */
+  private async request(
+    cfg: ClaudeVerifierConfig, client: ClaudeMessagesClient, system: string, content: string, schema: Record<string, unknown>, thinkingTokens = 2048,
+  ): Promise<{ ok: true; raw: unknown; latencyMs: number } | { ok: false; failure: ClaudeDecision }> {
+    const no = (error: string, latencyMs: number): { ok: false; failure: ClaudeDecision } => ({ ok: false, failure: this.fail(error, latencyMs) });
     this.calls++;
     const started = this.clock.ms();
     try {
@@ -383,11 +554,11 @@ export class ClaudeVerifier {
         {
           model: CLAUDE_MODEL,
           // A ~60-token JSON answer, plus room for thinking when it is on.
-          max_tokens: cfg.thinking === 'off' ? 400 : 2048,
+          max_tokens: cfg.thinking === 'off' ? 400 : thinkingTokens,
           ...(cfg.thinking === 'off' ? { thinking: { type: 'disabled' as const } } : {}),
-          system: [{ type: 'text', text: CLAUDE_SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
-          messages: [{ role: 'user', content: claudeEntryPayload(input) }],
-          output_config: { effort: cfg.effort, format: { type: 'json_schema', schema: OUTPUT_SCHEMA } },
+          system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+          messages: [{ role: 'user', content }],
+          output_config: { effort: cfg.effort, format: { type: 'json_schema', schema } },
         },
         // No SDK retries: a retried call would arrive after the setup is stale.
         { timeout: cfg.timeoutMs, maxRetries: 0 },
@@ -396,34 +567,25 @@ export class ClaudeVerifier {
       this.latencyTotal += latency;
       this.addUsage(res.usage);
 
-      if (res.stop_reason === 'refusal') return this.fail('refused', latency);
-      if (res.stop_reason === 'max_tokens') return this.fail('answer cut off at max_tokens', latency);
+      if (res.stop_reason === 'refusal') return no('refused', latency);
+      if (res.stop_reason === 'max_tokens') return no('answer cut off at max_tokens', latency);
       const text = res.content.find((b): b is Anthropic.TextBlock => b.type === 'text')?.text;
-      if (!text) return this.fail('empty answer', latency);
+      if (!text) return no('empty answer', latency);
       let raw: unknown;
       try {
         raw = JSON.parse(text);
       } catch {
-        return this.fail('non-JSON answer', latency);
+        return no('non-JSON answer', latency);
       }
-      const parsed = replySchema.safeParse(raw);
-      if (!parsed.success) return this.fail('schema mismatch', latency);
-      const answered = decisionOf(parsed.data, latency);
-      // Drop reasons the input contradicts and keep them for the log; the verdict stands.
-      const contradicted = contradictedCodes(input, answered.codes);
-      const decision = contradicted.length
-        ? { ...answered, codes: answered.codes.filter((c) => !contradicted.includes(c)), contradicted }
-        : answered;
-      this.verdicts[decision.verdict]++;
-      return decision;
+      return { ok: true, raw, latencyMs: latency };
     } catch (e) {
       const latency = Math.max(1, this.clock.ms() - started);
       this.latencyTotal += latency;
-      if (e instanceof Anthropic.APIConnectionTimeoutError) return this.fail(`timeout after ${cfg.timeoutMs}ms`, latency);
-      if (e instanceof Anthropic.AuthenticationError) return this.fail('invalid ANTHROPIC_API_KEY', latency);
-      if (e instanceof Anthropic.RateLimitError) return this.fail('rate limited', latency);
-      if (e instanceof Anthropic.APIError) return this.fail(`http ${e.status ?? '?'}`, latency);
-      return this.fail(e instanceof Error ? e.message : String(e), latency);
+      if (e instanceof Anthropic.APIConnectionTimeoutError) return no(`timeout after ${cfg.timeoutMs}ms`, latency);
+      if (e instanceof Anthropic.AuthenticationError) return no('invalid ANTHROPIC_API_KEY', latency);
+      if (e instanceof Anthropic.RateLimitError) return no('rate limited', latency);
+      if (e instanceof Anthropic.APIError) return no(`http ${e.status ?? '?'}`, latency);
+      return no(e instanceof Error ? e.message : String(e), latency);
     }
   }
 

@@ -19,7 +19,7 @@ import { PositionMachine, reconcile } from '@tradeforger/execution';
 import {
   StrategyManager, type AutoTradingStrategyMode, IntradayProfile, SwingProfile, StockScanner, DEFAULT_UNIVERSE,
 } from '@tradeforger/strategy';
-import { AiReviewer, ClaudeVerifier, claudeAppliesTo, claudeEntryPayload, CLAUDE_MODEL, type AiDecision, type ClaudeEntryInput } from '@tradeforger/ai';
+import { AiReviewer, ClaudeVerifier, claudeAppliesTo, claudeEntryPayload, claudePlanPayload, CLAUDE_MODEL, type AiDecision, type ClaudeEntryInput } from '@tradeforger/ai';
 import {
   DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseMaster, parseEquities, FnoDesk, reanchorOptionPlan,
   pickFnoAutoUnderlyings, daysToExpiry, optionTimeStopMinutes,
@@ -28,7 +28,7 @@ import {
 import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, type ScanFilters, type QuoteLite, type OptionWalls } from '@tradeforger/strategy';
 import { loadConfig, LIVE_CONFIRMATION, MAX_RISK_PCT, type EngineConfig } from './config.ts';
 import { preflight } from './preflight.ts';
-import { WARM_BUDGET_PCT, heavyBudgetPct, warmQueue } from './warmup.ts';
+import { WARM_BUDGET_PCT, heavyBudgetPct, needsTodayBars, warmQueue } from './warmup.ts';
 import { isOperatorExit, type ManagedPosition } from './trader.ts';
 import { PositionStore, EngineStateStore } from './journal.ts';
 import { planRecovery, type UpstoxView } from './recovery.ts';
@@ -36,14 +36,16 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, repriceToMarket, shouldRetestEntry, computeSectorBreadth,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, decide, repriceToMarket, retestLevel, shouldRetestEntry, computeSectorBreadth,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
+import { checkClaudePlan, planLimits, replannedSetup, PLAN_ASKS_PER_SETUP, PLAN_RETRY_MS, type CheckedPlan } from './claude-plan.ts';
 import { MarketScanner } from './scan.ts';
 import { ResearchLab } from './research.ts';
 import {
   EngineUnit, EngineLimitsSchema, FnoEngineConfigSchema,
   type AutoLogEntry, type ClaudeLogEntry, type PersistedEngineUnitSettings, type SharedRiskInputs, type SignalWithAi,
+  type AiReviewLogEntry,
 } from './engine-unit.ts';
 import { TransportGuard } from './transport-guard.ts';
 import { UsEngine } from './us/engine.ts';
@@ -157,7 +159,7 @@ const aiReviewer = new AiReviewer({
   geminiConfig: cfg.GEMINI_API_KEY
     ? { apiKey: cfg.GEMINI_API_KEY, model: cfg.GEMINI_MODEL, baseUrl: cfg.GEMINI_BASE_URL, timeoutMs: 4000 }
     : null,
-  grokConfig: cfg.XAI_API_KEY
+  grokConfig: cfg.GROK_ENABLED && cfg.XAI_API_KEY
     ? { apiKey: cfg.XAI_API_KEY, model: cfg.GROK_MODEL, baseUrl: cfg.GROK_BASE_URL, timeoutMs: 3000 }
     : null,
   groqConfig: cfg.GROQ_API_KEY
@@ -176,7 +178,7 @@ const claudeVerifier = new ClaudeVerifier(
 const activeAiEngines = [
   '3 Quantitative Models (Geometry, Pattern, ML Expectancy)',
   cfg.GEMINI_API_KEY ? `Google Gemini (${cfg.GEMINI_MODEL})` : null,
-  cfg.XAI_API_KEY ? `xAI Grok (${cfg.GROK_MODEL})` : null,
+  cfg.GROK_ENABLED && cfg.XAI_API_KEY ? `xAI Grok (${cfg.GROK_MODEL})` : null,
   cfg.GROQ_API_KEY ? `Groq Cloud (${cfg.GROQ_MODEL})` : null,
   cfg.ANTHROPIC_API_KEY ? `Claude (${CLAUDE_MODEL}, equity entry verification)` : null,
 ].filter(Boolean);
@@ -404,6 +406,38 @@ function persistSettings(engineId?: EngineId): void {
     void settingsStore
       .set(`settings:${eng.id}`, payload)
       .catch((e) => console.error(`[settings:${eng.id}] not persisted:`, e instanceof Error ? e.message : e));
+  }
+}
+
+/** The AI review logs behind the dashboard panels, saved so a restart does not blank the day. */
+const reviewLogKey = (id: EngineId): string => `reviews:${id}`;
+const savedReviewLogs = new Map<EngineId, string>();
+
+function persistReviewLogs(): void {
+  for (const eng of allEngines()) {
+    const value = { claudeLog: eng.claudeLog, aiReviewLog: eng.aiReviewLog };
+    const json = JSON.stringify(value);
+    if (json === (savedReviewLogs.get(eng.id) ?? '{"claudeLog":[],"aiReviewLog":[]}')) continue;
+    savedReviewLogs.set(eng.id, json);
+    void settingsStore.set(reviewLogKey(eng.id), value).catch((e) => {
+      savedReviewLogs.delete(eng.id);
+      console.warn(`[reviews:${eng.id}] not saved:`, e instanceof Error ? e.message : e);
+    });
+  }
+}
+
+async function restoreReviewLogs(): Promise<void> {
+  const today = istDateKey(clock.now());
+  for (const eng of allEngines()) {
+    try {
+      const saved = await settingsStore.get<{ claudeLog?: ClaudeLogEntry[]; aiReviewLog?: AiReviewLogEntry[] }>(reviewLogKey(eng.id));
+      const todays = <T extends { at: number }>(rows: T[] | undefined): T[] => (rows ?? []).filter((r) => istDateKey(new Date(r.at)) === today);
+      eng.claudeLog.push(...todays(saved?.claudeLog).map((e) => (e.outcome === null
+        ? { ...e, outcome: 'REJECTED' as const, detail: 'the engine restarted during this check' } : e)));
+      eng.aiReviewLog.push(...todays(saved?.aiReviewLog));
+    } catch (e) {
+      console.warn(`[reviews:${eng.id}] not loaded:`, e instanceof Error ? e.message : e);
+    }
   }
 }
 
@@ -741,6 +775,8 @@ interface EntryMeta {
   readonly quality: number;
   readonly paperSkipped?: readonly string[] | undefined;
   readonly aiMeta?: ManagedPosition['aiMeta'];
+  /** Claude's plan decides how to enter: now, or resting at `signal.entry` until `expiresAt`. */
+  readonly plan?: { readonly kind: 'NOW' | 'PULLBACK'; readonly expiresAt: number } | undefined;
 }
 type EntryResult = { ok: true; detail?: string } | { ok: false; reason: string };
 
@@ -771,8 +807,10 @@ async function enterEquity(
   // Retest entry: rest breakout orders slightly back toward the trigger instead of buying the spike top,
   // while pullback strategies enter immediately (when retestBreakoutsOnly is on).
   const tfMin = getStrategy(meta.strategyId)?.timeframe === '15m' ? 15 : 5;
-  const retest = product === 'I' && signal.style === 'INTRADAY' && shouldRetestEntry(meta.strategyId, auto) && signal.atr > 0;
-  if (retest) {
+  const retest = meta.plan
+    ? meta.plan.kind === 'PULLBACK'
+    : product === 'I' && signal.style === 'INTRADAY' && shouldRetestEntry(meta.strategyId, auto) && signal.atr > 0;
+  if (retest && !meta.plan) {
     const dir = signal.side === 'BUY' ? 1 : -1;
     const pullbackLevel = Math.round(signal.entry - dir * auto.retestAtr * signal.atr * 100);
     const trigRs = signal.indicators?.['triggerPrice'];
@@ -785,6 +823,7 @@ async function enterEquity(
       }
     }
     if ((level - signal.stopLoss) * dir <= 0) return { ok: false, reason: 'retest level is beyond the stop' };
+    level = retestLevel(signal.side, level, signal.entry, signal.stopLoss, auto.minStopPct) as Paise;
     const stopPct = (Math.abs(level - signal.stopLoss) / level) * 100;
     const retestMinStop = Math.min(0.4, auto.minStopPct);
     if (retestMinStop > 0 && stopPct < retestMinStop) {
@@ -917,7 +956,7 @@ async function enterEquity(
       : null,
     ...(retest ? {
       entryTrigger: signal.side === 'BUY' ? 'BELOW' as const : 'ABOVE' as const,
-      entryExpiresAt: clock.ms() + auto.retestBars * tfMin * 60_000,
+      entryExpiresAt: meta.plan?.expiresAt ?? clock.ms() + auto.retestBars * tfMin * 60_000,
     } : {}),
     strategyId: meta.strategyId,
     ...(meta.strategyVersion ? { strategyVersion: meta.strategyVersion } : {}),
@@ -926,7 +965,7 @@ async function enterEquity(
     ...(meta.aiMeta ? { aiMeta: meta.aiMeta } : {}),
   }, { broker });
   return r.ok
-    ? { ok: true, detail: `${qty} × ₹${entryRs.toFixed(2)}${retest ? ` (retest order, ${auto.retestBars} bars)` : ''} · net R:R ${netRR.toFixed(2)} after ~₹${costAtTarget.toFixed(2)} charges${trailR ? ` · trail ${auto.trailGapR}R from +${auto.trailStartR}R` : stagedTrail ? ' · staged trail' : auto.trailStop ? ' · trailing stop' : ''}` }
+    ? { ok: true, detail: `${qty} × ₹${entryRs.toFixed(2)}${meta.plan?.kind === 'PULLBACK' ? ` (Claude's pullback order, ${Math.round((meta.plan.expiresAt - clock.ms()) / 60_000)} min)` : retest ? ` (retest order, ${auto.retestBars} bars)` : ''} · net R:R ${netRR.toFixed(2)} after ~₹${costAtTarget.toFixed(2)} charges${trailR ? ` · trail ${auto.trailGapR}R from +${auto.trailStartR}R` : stagedTrail ? ' · staged trail' : auto.trailStop ? ' · trailing stop' : ''}` }
     : { ok: false, reason: r.reason };
 }
 
@@ -2158,6 +2197,8 @@ function claudeInputFor(engine: EngineUnit, s: LiveSetup, consensus: string | nu
   const ltp = lastLtp.get(s.instrumentKey);
   const priced = ltp !== undefined && ltp > 0 ? repriceToMarket(s, ltp).setup : s;
   const bars = liveBars([s.instrumentKey]).get(s.instrumentKey) ?? [];
+  // Closed bars only: a seconds-old bar reads as a volume collapse. The live price is `entry`, the day range still counts it.
+  const closedBars = bars.filter((b) => b.ts + 5 * 60_000 <= clock.ms());
   const today = istDateKey(clock.now());
   const todays = bars.filter((b) => istDateKey(new Date(b.ts)) === today);
   const rank = rankingFor(engine, s.style).find((r) => r.strategyId === s.primaryStrategyId);
@@ -2188,14 +2229,24 @@ function claudeInputFor(engine: EngineUnit, s: LiveSetup, consensus: string | nu
     sectorGreenPct: s.sectorGreenPct ?? null,
     morningRangeAtr: s.morningRangeAtr ?? null,
     chop: s.twoSidedChopReason ?? null,
-    tags: s.paperSkipped ?? [],
+    // Under LIVE's rules PAPER only notes switched-off filters; Claude must see the same trade in both ledgers.
+    tags: engine.auto.paperMirrorLive ? [] : s.paperSkipped ?? [],
     consensus,
     record: rank && rank.trades > 0 ? { trades: rank.trades, expectancyR: rank.expectancyR, profitFactor: Number.isFinite(rank.profitFactor) ? rank.profitFactor : null } : null,
-    bars,
+    bars: closedBars,
   };
 }
 
-async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: BrokerId): Promise<void> {
+/** A setup carrying Claude's levels into `act`: already confirmed by Claude and by every rule. */
+interface ClaudeEntryPlan {
+  readonly checked: CheckedPlan;
+  readonly entry: ClaudeLogEntry;
+  readonly expiresAt: number;
+  /** The plan against the price now, or why it no longer holds. */
+  readonly recheck: () => string | null;
+}
+
+async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: BrokerId, plan?: ClaudeEntryPlan): Promise<void> {
   const lead = s.votes.find((v) => v.strategyId === s.primaryStrategyId)?.signal;
   if (!lead) return;
   const isLiveOrder = broker === 'UPSTOX';
@@ -2204,7 +2255,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   const liveRules = isLiveOrder || engine.auto.paperMirrorLive;
   const route = engine.id === 'fno' ? 'FNO' : (s.route ?? '-');
   /** This entry's Claude verification row; `log` records how the entry ended. */
-  let claudeEntry: ClaudeLogEntry | null = null;
+  let claudeEntry: ClaudeLogEntry | null = plan?.entry ?? null;
 
   const log = (outcome: AutoLogEntry['outcome'], detail: string): void => {
     if (claudeEntry) {
@@ -2252,7 +2303,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     // LIVE uses full LLM + quantitative consensus; PAPER defaults to free local models unless aiLlmInPaper is on.
     // PAPER under LIVE's rules asks the same models LIVE does, so the same consensus decides.
     const useRemote = liveRules ? true : engine.auto.aiLlmInPaper;
-    const consensus = await aiReviewer.review(lead, { remote: useRemote });
+    const consensus = await aiReviewer.review(lead, { remote: useRemote, order: true });
     ai = consensus;
     consensusLabel = `${consensus.verdict} ${consensus.consensusGrade} ${consensus.agreeCount}/${consensus.totalModels}`;
     const enforced = liveRules || engine.auto.aiEnforcePaper;
@@ -2269,6 +2320,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       remote: useRemote,
       rationale: consensus.rationale,
       latencyMs: consensus.latencyMs,
+      ...(consensus.noAnswer ? { noAnswer: consensus.noAnswer } : {}),
     });
     await recordSignal(engine, lead, consensus, orderMode);
     aiMeta = {
@@ -2306,6 +2358,10 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   // Runs again after Claude, which adds its own seconds.
   let postAiLowRr = false;
   const postAiBlocker = (stage: string): string | null => {
+    if (plan) {
+      const stale = plan.recheck();
+      return stale ? `${stage} ${stale}` : null;
+    }
     const liveRupees = lastLtp.get(lead.instrumentKey);
     if (liveRupees === undefined || liveRupees <= 0) return null;
     const postAiReprice = repriceToMarket(s, liveRupees);
@@ -2325,11 +2381,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     }
     return null;
   };
-  // Against the NIFTY, the consensus must say CONFIRM itself: CAUTION, or no AI review at all, is not a confirmation.
   const againstNifty = s.confirmFor?.includes('AGAINST_NIFTY') === true;
-  if (againstNifty && (!engine.auto.aiReview || ai.verdict !== 'CONFIRM')) {
-    return log('AI_BLOCKED', `against the NIFTY: needs the AI consensus and Claude to CONFIRM, consensus ${engine.auto.aiReview ? `said ${ai.verdict} — ${ai.rationale}` : 'is switched off'}`);
-  }
   const postAi = postAiBlocker('post-AI');
   if (postAi) return log('REJECTED', postAi);
 
@@ -2340,7 +2392,15 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   let claudeTag = '';
   // A strategy outside the LIVE top N, a flat NIFTY, or a trade against it, goes only on Claude's CONFIRM, whatever `claudeMode` says.
   const mustConfirm = engine.id === 'equity' && s.needsClaudeConfirm === true;
-  if (engine.id === 'equity' && (mustConfirm || claudeAppliesTo(engine.auto.claudeMode, orderMode))) {
+  if (plan) {
+    // Claude wrote these levels and confirmed them; asking again would only re-buy the answer.
+    const c = plan.entry;
+    const claude = { verdict: 'CONFIRM' as const, entry: null, stop: null, target: null, codes: c.codes, confidence: c.confidence, enforced: true, replanned: plan.checked.kind, ...(s.confirmFor?.includes('UNRANKED') ? { unranked: true } : {}), ...(s.confirmFor?.includes('FLAT_NIFTY') ? { flatNifty: true } : {}), ...(againstNifty ? { againstNifty: true } : {}) };
+    aiMeta = aiMeta
+      ? { ...aiMeta, models: { ...(aiMeta.models ?? {}), [CLAUDE_MODEL]: 'CONFIRM' }, claude }
+      : { verdict: 'CONFIRM', grade: null, confidence: c.confidence, enforced: true, models: { [CLAUDE_MODEL]: 'CONFIRM' }, claude };
+    claudeTag = ` · Claude re-planned (${plan.checked.kind === 'PULLBACK' ? 'waits for a pullback' : 'enter now'})`;
+  } else if (engine.id === 'equity' && (mustConfirm || claudeAppliesTo(engine.auto.claudeMode, orderMode))) {
     const checked = claudeInputFor(engine, s, consensusLabel);
     const cd = await claudeVerifier.verify(checked);
     const enforced = isLiveOrder || engine.auto.claudeEnforcePaper || mustConfirm;
@@ -2376,6 +2436,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       ...(s.confirmFor?.includes('FLAT_NIFTY') ? ['NIFTY has no clear direction'] : []),
       ...(againstNifty ? ['the trade is against the NIFTY'] : []),
     ].join(' and ');
+    if (cd.ok && cd.verdict !== 'CONFIRM' && (mustConfirm || (enforced && cd.blocked))) noteClaudeRefused(broker, s, `Claude ${cd.verdict}: ${cd.why}`);
     if (mustConfirm && (!cd.ok || cd.verdict !== 'CONFIRM')) {
       return log('AI_BLOCKED', `${outside}: needs Claude CONFIRM, got ${cd.ok ? `${cd.verdict} — ${cd.why}` : `no answer (${cd.why})`}`);
     }
@@ -2432,6 +2493,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     quality: s.quality,
     paperSkipped: combinedPaperSkipped,
     ...(aiMeta ? { aiMeta } : {}),
+    ...(plan ? { plan: { kind: plan.checked.kind, expiresAt: plan.expiresAt } } : {}),
   };
   const r = engine.id === 'fno'
     ? await enterFno(engine, broker, a.symbol, lead, effectiveMultiplier, meta)
@@ -2552,7 +2614,8 @@ async function reviewBlockedWithClaude(engine: EngineUnit, broker: BrokerId, res
   if (claudeReviews.keys.size >= CLAUDE_REVIEWS_PER_DAY) return;
   const keyOf = (a: LiveAnalysis, s: LiveSetup): string => `${a.symbol}|${s.side}|${s.primaryStrategyId}`;
   const next = results
-    .flatMap((a) => a.setups.filter(claudeReviewable).map((s) => ({ a, s })))
+    // Setups Claude may re-plan get a plan instead of an opinion.
+    .flatMap((a) => a.setups.filter((s) => claudeReviewable(s) && !(engine.auto.claudeReplan && s.levelsBlocked)).map((s) => ({ a, s })))
     .filter(({ a, s }) => !claudeReviews.keys.has(keyOf(a, s)))
     .sort((x, y) => y.s.quality - x.s.quality)[0];
   if (!next) return;
@@ -2579,6 +2642,143 @@ async function reviewBlockedWithClaude(engine: EngineUnit, broker: BrokerId, res
   }
 }
 
+/** Plan-only Claude calls per IST day, inside the shared daily cap, so entries always have calls left. */
+const CLAUDE_PLANS_PER_DAY = 300;
+const claudePlans = {
+  day: '',
+  total: 0,
+  asks: new Map<string, { at: number; count: number }>(),
+  /** Setups that passed every rule and that Claude itself refused: worth one try with better levels. */
+  refused: new Map<string, { at: number; why: string }>(),
+  running: new Set<BrokerId>(),
+};
+const planKey = (broker: BrokerId, s: Pick<LiveSetup, 'symbol' | 'side' | 'primaryStrategyId'>): string => `${broker}|${s.symbol}|${s.side}|${s.primaryStrategyId}`;
+
+function noteClaudeRefused(broker: BrokerId, s: LiveSetup, why: string): void {
+  if (s.route === 'EQ_INTRADAY') claudePlans.refused.set(planKey(broker, s), { at: clock.ms(), why });
+}
+
+/**
+ * Let Claude re-plan the best equity intraday setup that only its price levels
+ * block, or that Claude refused: an entry resting on a pullback, a stop and a
+ * target (`claudeReplan`). Claude's plan trades only if it passes
+ * `checkClaudePlan` and then every rule in `decide`, at the live price, and the
+ * normal AI, sizing, cost and funds checks in `act`. PAPER and LIVE alike.
+ */
+async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: readonly LiveAnalysis[]): Promise<void> {
+  const auto = engine.auto;
+  if (engine.id !== 'equity' || !auto.enabled || !auto.claudeReplan || !claudeVerifier.configured) return;
+  // LIVE's rules only: aggressive PAPER trades these setups anyway, tagged.
+  if (broker === 'PAPER' && !auto.paperMirrorLive) return;
+  if (claudePlans.running.has(broker) || !engine.verdict(sharedRiskInputs(engine), broker).allowEntries) return;
+  const now = clock.ms();
+  const minutes = istMinutes(clock.now());
+  const today = istDateKey(clock.now());
+  if (minutes < 565 || (auto.lastIntradayEntryMin > 0 && minutes >= auto.lastIntradayEntryMin)) return;
+  if (claudePlans.day !== today) {
+    claudePlans.day = today;
+    claudePlans.total = 0;
+    claudePlans.asks.clear();
+    claudePlans.refused.clear();
+  }
+  if (claudePlans.total >= CLAUDE_PLANS_PER_DAY) return;
+  if (broker === 'UPSTOX') {
+    const placed = engine.claudeLog.filter((e) => e.mode === 'LIVE' && e.plan && e.outcome === 'PLACED' && istDateKey(new Date(e.at)) === today).length;
+    if (placed >= auto.claudeReplanMaxLive) return;
+  }
+  const refusedByClaude = (s: LiveSetup): string | null => {
+    const r = claudePlans.refused.get(planKey(broker, s));
+    return s.eligible && r && now - r.at < PLAN_RETRY_MS ? r.why : null;
+  };
+  const next = results
+    .flatMap((a) => a.setups.filter((s) => s.style === 'INTRADAY' && (s.levelsBlocked || refusedByClaude(s) !== null)).map((s) => ({ a, s })))
+    .filter(({ a, s }) => {
+      if (engine.trader.holds(a.instrumentKey, broker)) return false;
+      const ltp = lastLtp.get(a.instrumentKey);
+      if (ltp === undefined || repriceToMarket(s, ltp).invalid) return false;
+      const asked = claudePlans.asks.get(planKey(broker, s));
+      return !asked || (now - asked.at >= PLAN_RETRY_MS && asked.count < PLAN_ASKS_PER_SETUP);
+    })
+    .sort((x, y) => y.s.quality - x.s.quality)[0];
+  if (!next) return;
+  const { a, s } = next;
+  const key = planKey(broker, s);
+  claudePlans.asks.set(key, { at: now, count: (claudePlans.asks.get(key)?.count ?? 0) + 1 });
+  const input = claudeInputFor(engine, s, null);
+  const limits = planLimits(s.side, input.entry, input.atr5m, input.dailyAtr, input.day, auto);
+  if (!limits || !input.atr5m) return;
+  const atr5m = input.atr5m;
+  const problems = s.eligible ? [refusedByClaude(s)!] : [...s.blockers];
+  // Claude is asked for a little more than the rules need, so a small price move does not sink a good plan.
+  const planInput = { ...input, problems, limits: { ...limits, minStopPct: limits.minStopPct + 0.05, minRewardRisk: Math.round((limits.minRewardRisk + 0.1) * 100) / 100 } };
+
+  claudePlans.running.add(broker);
+  try {
+    const cd = await claudeVerifier.plan(planInput);
+    if (!cd.reused) claudePlans.total++;
+    // The other ledger already logged this refusal.
+    if (cd.reused && cd.verdict === 'REJECT') return;
+    const planned = cd.ok && cd.verdict === 'CONFIRM';
+    const risk = Math.abs(cd.entry - cd.stop);
+    const entry: ClaudeLogEntry = {
+      at: clock.ms(), mode: broker === 'UPSTOX' ? 'LIVE' : 'PAPER', symbol: a.symbol, strategyId: s.primaryStrategyId, side: s.side,
+      entry: planned ? cd.entry : input.entry, stop: planned ? cd.stop : input.stop, target: planned ? cd.target : input.target,
+      rewardRisk: planned ? (risk > 0 ? Math.round((Math.abs(cd.target - cd.entry) / risk) * 100) / 100 : 0) : input.rewardRisk,
+      verdict: cd.ok ? cd.verdict : null, entryGrade: null, stopGrade: null, targetGrade: null,
+      codes: cd.codes, why: cd.why, confidence: cd.confidence, enforced: true, reused: cd.reused, latencyMs: cd.latencyMs,
+      outcome: null, detail: null, tagged: false, input: claudePlanPayload(planInput),
+      plan: { kind: cd.kind, waitMin: cd.waitMin, problems, was: { entry: input.entry, stop: input.stop, target: input.target, rewardRisk: input.rewardRisk } },
+    };
+    engine.logClaude(entry);
+    const drop = (detail: string, review: 'REVIEW_CONFIRM' | 'REVIEW_OTHER'): void => {
+      entry.outcome = planned ? 'REJECTED' : 'REVIEW';
+      entry.detail = detail;
+      console.log(`[claude:plan] ${broker} ${a.symbol} ${s.side} ${s.primaryStrategyId}: ${detail}`);
+      if (cd.ok) recordRefused(engine, broker, a, { ...s, entry: entry.entry, stopLoss: entry.stop, target: entry.target }, 'REJECTED', `Claude plan ${cd.verdict}: ${cd.why} — ${detail}`, review);
+    };
+    if (!planned) return drop(`No better plan. The engine had refused it: ${problems.join('; ')}`, 'REVIEW_OTHER');
+
+    const check = () => checkClaudePlan(cd, s.side, lastLtp.get(a.instrumentKey) ?? 0, atr5m, limits, auto.claudeReplanMinConfidence);
+    const first = check();
+    if (!first.ok) return drop(`Plan dropped: ${first.reason}`, 'REVIEW_CONFIRM');
+    const target = equityTargets().find((t) => t.instrumentKey === a.instrumentKey);
+    if (!target) return drop('Plan dropped: the stock left the scan list', 'REVIEW_CONFIRM');
+    // One order at a time per ledger: wait for an entry already under way, then judge the plan on what is open now.
+    for (let i = 0; i < 40 && engine.isActing(broker); i++) await new Promise((r) => setTimeout(r, 250));
+    if (engine.isActing(broker)) return drop('Plan dropped: another entry was still being placed', 'REVIEW_CONFIRM');
+    engine.setActing(broker, true);
+    try {
+      const again = check();
+      if (!again.ok) return drop(`Plan dropped: ${again.reason}`, 'REVIEW_CONFIRM');
+      if (!engine.auto.enabled || !engine.auto.claudeReplan || (broker === 'UPSTOX' && !engine.isLive())) return drop('Plan dropped: switched off meanwhile', 'REVIEW_CONFIRM');
+      if (engine.trader.holds(a.instrumentKey, broker)) return drop('Plan dropped: already holding the stock', 'REVIEW_CONFIRM');
+      const replanned = replannedSetup(s, again.plan);
+      const at = istMinutes(clock.now());
+      const d = decide(replanned, target, engine.auto, { ...decisionContext(engine, broker), minutesIst: at });
+      if (d.route !== 'EQ_INTRADAY' || d.blockers.length > 0) return drop(`Plan dropped by the rules: ${d.blockers.join('; ') || 'not an intraday equity trade'}`, 'REVIEW_CONFIRM');
+      const cutoff = clock.ms() + (engine.auto.lastIntradayEntryMin > 0 ? (engine.auto.lastIntradayEntryMin - at) * 60_000 : Number.MAX_SAFE_INTEGER);
+      engine.cooldown.set(`${broker}|${a.instrumentKey}|${s.style}`, clock.ms() + 5 * 60_000);
+      await act(engine, a, { ...replanned, route: d.route, eligible: true, blockers: [], ...(d.confirmFor ? { confirmFor: d.confirmFor } : {}) }, broker, {
+        checked: again.plan,
+        entry,
+        expiresAt: Math.min(clock.ms() + Math.max(10, cd.waitMin) * 60_000, cutoff),
+        recheck: () => {
+          const c = check();
+          return c.ok ? null : c.reason;
+        },
+      });
+    } finally {
+      engine.setActing(broker, false);
+    }
+  } finally {
+    claudePlans.running.delete(broker);
+  }
+}
+
+const replanInBackground = (engine: EngineUnit, broker: BrokerId, results: readonly LiveAnalysis[]): void => {
+  void replanWithClaude(engine, broker, results).catch((e) => console.warn('[claude] plan failed:', e instanceof Error ? e.message : e));
+};
+
 async function runEngineCycle(engine: EngineUnit): Promise<void> {
   if (engine.reconcileArmExpiry()) {
     console.log(`[mode:${engine.id}] LIVE arm expired at session end — switched back to PAPER`);
@@ -2598,7 +2798,8 @@ async function runEngineCycle(engine: EngineUnit): Promise<void> {
   if (engine.id === 'equity') void refreshFocusAi();
 
   await maybeActOnRanked(engine, activeBroker, results, ctx);
-  // Not awaited: a review must never hold up an entry.
+  // Not awaited: a plan or a review must never hold up an entry.
+  replanInBackground(engine, activeBroker, results);
   void reviewBlockedWithClaude(engine, activeBroker, results).catch((e) => console.warn('[claude] review failed:', e instanceof Error ? e.message : e));
 
   // Shadow PAPER while LIVE: runs on its own per-broker acting lock so it can NEVER block or
@@ -2613,6 +2814,7 @@ async function runEngineCycle(engine: EngineUnit): Promise<void> {
       paperCtx,
     );
     await maybeActOnRanked(engine, 'PAPER', paperResults, paperCtx);
+    replanInBackground(engine, 'PAPER', paperResults);
   }
 }
 
@@ -2681,13 +2883,22 @@ function warmPriorityKeys(): Set<string> {
 }
 
 /** Load prior-session, today's and daily bars for an instrument, optionally skipping already cached series. */
+/** Day on which each key's today bars were last fetched in full (tick-built bars alone do not count). */
+const intradayFetchedDay = new Map<string, string>();
+const todayBarsMissing = (key: string): boolean => needsTodayBars({
+  marketStarted: istMinutes(clock.now()) >= SESSION.OPEN + 5,
+  bars: intradayCandlesCache.get(key)?.length ?? 0,
+  fetchedDay: intradayFetchedDay.get(key),
+  today: istDateKey(clock.now()),
+});
+
 async function loadCandles(key: string, opts: { onlyMissing?: boolean } = {}): Promise<{ rateLimited: boolean }> {
   const today = istDateKey(clock.now());
   const yesterday = istDateKey(new Date(clock.ms() - 86_400_000));
   const weekAgo = istDateKey(new Date(clock.ms() - 8 * 86_400_000));
   const yearAgo = istDateKey(new Date(clock.ms() - 400 * 86_400_000));
   const needHist = !opts.onlyMissing || (historyCache.get(key)?.length ?? 0) === 0;
-  const needIntra = !opts.onlyMissing || (intradayCandlesCache.get(key)?.length ?? 0) === 0;
+  const needIntra = !opts.onlyMissing || (intradayCandlesCache.get(key)?.length ?? 0) === 0 || todayBarsMissing(key);
   const needDaily = !opts.onlyMissing || (dailyCandlesCache.get(key)?.length ?? 0) === 0;
   if (!needHist && !needIntra && !needDaily) return { rateLimited: false };
 
@@ -2703,7 +2914,10 @@ async function loadCandles(key: string, opts: { onlyMissing?: boolean } = {}): P
   if (needIntra && !rateLimited) {
     const intra = await client.intradayCandles(key, 'minutes', 5);
     if (intra.ok) {
-      intradayCandlesCache.set(key, intra.value);
+      // Keep a bar the ticks closed while the fetch was under way; fetched bars win where both exist.
+      const ticked = (intradayCandlesCache.get(key) ?? []).filter((b) => istDateKey(new Date(b.ts)) === today);
+      intradayCandlesCache.set(key, mergeCandles(ticked, intra.value));
+      intradayFetchedDay.set(key, today);
       const last = intra.value[intra.value.length - 1];
       if (last && !lastLtp.has(key)) lastLtp.set(key, last.close);
     } else if (intra.error.kind === 'RATE_LIMITED') {
@@ -2732,11 +2946,10 @@ async function warmMissingCandles(): Promise<void> {
     : [];
   const fnoSet = new Set(fnoKeys);
   const candidates = new Set([...watchlist.keys(), ...fnoKeys]);
-  const marketStarted = istMinutes(clock.now()) >= SESSION.OPEN + 5;
   const missing = [...candidates].filter(
     (k) => (historyCache.get(k)?.length ?? 0) === 0
       || (dailyCandlesCache.get(k)?.length ?? 0) === 0
-      || (marketStarted && (intradayCandlesCache.get(k)?.length ?? 0) === 0),
+      || todayBarsMissing(k),
   );
   if (missing.length === 0) return;
 
@@ -3004,6 +3217,7 @@ function startLoops(): void {
     if (journalBacklog.size > 0) void flushJournal();
   }, 5_000);
   setInterval(() => void persistExcursions(), 5_000);
+  setInterval(persistReviewLogs, 5_000);
   setInterval(() => {
     const mins = istMinutes(clock.now());
     if (mins >= SESSION.OPEN && mins <= SESSION.CLOSE + 10) gradeRefusals();
@@ -3613,6 +3827,7 @@ function engineAnalysisView(eng: EngineUnit): Record<string, unknown> {
     autoUniverse: autoUniverseView(),
     autoLog: eng.autoLog,
     aiReviewLog: eng.aiReviewLog,
+    aiHealth: aiReviewer.health(),
     ...(eng.id === 'equity' ? { claude: claudeVerifier.stats(), claudeLog: eng.claudeLog } : {}),
     priceSource: priceSource(),
     feedIssue,
@@ -4614,6 +4829,7 @@ async function main(): Promise<void> {
   }
 
   await restoreSettings();
+  await restoreReviewLogs();
   // Before the loops start: nothing may enter until every journaled position is accounted for.
   await recoverPositions();
   await usEngine.init();

@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target, retestLevel,
 } from './live.ts';
 import { analyzeClosedTrade, ledgerFor, type TradeLogEntry } from './memory.ts';
 
@@ -83,7 +83,7 @@ describe('autonomous entry decision', () => {
     expect(decide(setup(), equity, on, live).blockers.join()).toContain('APPROVED');
   });
 
-  it('lets a strong setup against the NIFTY through only for the AI consensus and Claude to CONFIRM (againstNiftyClaude)', () => {
+  it('lets a strong setup against the NIFTY through only for Claude to CONFIRM (againstNiftyClaude)', () => {
     const cfg = { ...on, marketFilter: true, marketStrongExempt: false, tradeSide: 'BOTH' as const, againstNiftyClaude: true, againstNiftyMinQuality: 75 };
     for (const ctx of [liveOk, { ...liveOk, paperMirror: true }]) {
       expect(decide(setup({ marketSide: 'SELL' }), equity, cfg, ctx)).toMatchObject({ blockers: [], needsClaudeConfirm: true, confirmFor: ['AGAINST_NIFTY'] });
@@ -122,6 +122,20 @@ describe('autonomous entry decision', () => {
     // Outside the top N on a flat NIFTY: one CONFIRM covers both reasons.
     const both = decide(setup({ marketSide: null }), equity, { ...cfg, claudeConfirmUnranked: true }, { ...liveOk, approved: () => false, paperLive: () => false });
     expect(both).toMatchObject({ blockers: [], confirmFor: ['UNRANKED', 'FLAT_NIFTY'] });
+  });
+
+  it('marks a setup only its price levels block for Claude to re-plan, and nothing else', () => {
+    const cfg = { ...on, marketFilter: true, marketStrongExempt: false, flatNiftyClaude: true, againstNiftyClaude: true };
+    // Low R:R, a tight stop, or both; with, without or against the NIFTY.
+    expect(decide(setup({ rewardRisk: 0.9 }), equity, cfg, liveOk)).toMatchObject({ levelsBlocked: true });
+    expect(decide(setup({ stopLoss: 99.7 }), equity, cfg, liveOk)).toMatchObject({ levelsBlocked: true });
+    expect(decide(setup({ marketSide: null, rewardRisk: 1.4 }), equity, cfg, liveOk)).toMatchObject({ levelsBlocked: true, confirmFor: ['FLAT_NIFTY'] });
+    expect(decide(setup({ marketSide: 'SELL', rewardRisk: 1.4 }), equity, cfg, liveOk)).toMatchObject({ levelsBlocked: true, confirmFor: ['AGAINST_NIFTY'] });
+    // Any other rule as well, or nothing blocking: no plan.
+    expect(decide(setup({ rewardRisk: 0.9, quality: 40 }), equity, cfg, liveOk).levelsBlocked).toBeUndefined();
+    expect(decide(setup({ rewardRisk: 0.9, invalidReason: 'price already past target' }), equity, cfg, liveOk).levelsBlocked).toBeUndefined();
+    expect(decide(setup({ rewardRisk: 0.9, dailyTrend: 'SELL' }), equity, { ...cfg, dailyTrendFilter: true }, liveOk).levelsBlocked).toBeUndefined();
+    expect(decide(setup(), equity, cfg, liveOk).levelsBlocked).toBeUndefined();
   });
 
   it('marks a setup only market-context rules block for a Claude review, and never makes it eligible', () => {
@@ -1277,5 +1291,22 @@ describe('claudeStudy', () => {
     expect(claudeStudy([]).map((r) => [r.verdict, r.trades, r.expectancyR])).toEqual([
       ['CONFIRM', 0, null], ['CAUTION', 0, null], ['REJECT', 0, null],
     ]);
+  });
+});
+
+describe('retestLevel keeps the stop floor', () => {
+  it('moves a retest back toward the entry instead of shrinking the stop', () => {
+    // Entry 100.00, stop 99.00 (1%): a 99.50 retest would leave 0.50%.
+    const buy = retestLevel('BUY', 9950, 10000, 9900, 0.85);
+    expect(((buy - 9900) / buy) * 100).toBeGreaterThanOrEqual(0.85);
+    expect(buy).toBeLessThanOrEqual(10000);
+    const sell = retestLevel('SELL', 10050, 10000, 10100, 0.85);
+    expect(((10100 - sell) / sell) * 100).toBeGreaterThanOrEqual(0.85);
+    expect(sell).toBeGreaterThanOrEqual(10000);
+  });
+  it('leaves a level with room alone and never goes past the entry', () => {
+    expect(retestLevel('BUY', 9950, 10000, 9800, 0.85)).toBe(9950);
+    expect(retestLevel('BUY', 9950, 10000, 9950, 0.85)).toBe(10000);
+    expect(retestLevel('SELL', 10050, 10000, 10050, 0.85)).toBe(10000);
   });
 });

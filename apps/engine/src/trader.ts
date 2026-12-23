@@ -99,6 +99,8 @@ export interface ClaudeEntryMeta {
   readonly codes: readonly string[];
   readonly confidence: number;
   readonly enforced: boolean;
+  /** Claude set the entry, stop and target itself (`claudeReplan`). */
+  readonly replanned?: 'NOW' | 'PULLBACK';
 }
 
 export interface ManagedPosition extends PositionRecord {

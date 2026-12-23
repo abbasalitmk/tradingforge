@@ -42,6 +42,8 @@ const schema = z.object({
   CLAUDE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30_000).default(10_000),
   CLAUDE_MAX_CALLS_PER_DAY: z.coerce.number().int().min(0).max(20_000).default(600),
 
+  /** Off since 23 Dec 2026: the xAI account has no credits, so Grok never voted. Needs GROK_ENABLED=true and a funded key. */
+  GROK_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   XAI_API_KEY: z.string().optional(),
   GROK_MODEL: z.string().default('grok-2-latest'),
   GROK_BASE_URL: z.string().url().default('https://api.x.ai/v1'),

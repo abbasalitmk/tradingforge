@@ -26,6 +26,7 @@ services:
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - GROQ_MODEL=${GROQ_MODEL:-qwen/qwen3.8-27b}
       - GROQ_BASE_URL=${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
+      - GROK_ENABLED=${GROK_ENABLED:-false}
       - XAI_API_KEY=${XAI_API_KEY:-}
       - GROK_MODEL=${GROK_MODEL:-grok-2-latest}
       # Stock Analysis trade-plan review (read-only; separate from the engine's entry verification).
@@ -67,6 +68,7 @@ services:
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - GROQ_MODEL=${GROQ_MODEL:-qwen/qwen3.8-27b}
       - GROQ_BASE_URL=${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
+      - GROK_ENABLED=${GROK_ENABLED:-false}
       - XAI_API_KEY=${XAI_API_KEY:-}
       - GROK_MODEL=${GROK_MODEL:-grok-2-latest}
       - GROK_BASE_URL=${GROK_BASE_URL:-https://api.x.ai/v1}

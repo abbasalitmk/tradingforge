@@ -22,6 +22,16 @@ export const WARM_BUDGET_PCT = 70;
 export const WARM_RETRY_MS = 5 * 60_000;
 
 /**
+ * Whether a stock's today bars still have to be fetched. Bars built from live
+ * ticks do not count: on 23 Dec 2026, after an 11:45 restart, 43 of 275 stocks got
+ * their first tick bars before their fetch, passed for loaded, and ran all day
+ * without the morning (no opening range, wrong VWAP and day range).
+ */
+export function needsTodayBars(o: { readonly marketStarted: boolean; readonly bars: number; readonly fetchedDay: string | undefined; readonly today: string }): boolean {
+  return o.marketStarted && (o.bars === 0 || o.fetchedDay !== o.today);
+}
+
+/**
  * Which missing keys to warm now, in order: `priority` keys (NIFTY, F&O
  * underlyings, open positions) first, then the rest; a key tried within
  * WARM_RETRY_MS is skipped until it is due again.

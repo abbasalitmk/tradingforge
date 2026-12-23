@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { heavyBudgetPct, warmQueue, WARM_RETRY_MS } from './warmup.ts';
+import { heavyBudgetPct, needsTodayBars, warmQueue, WARM_RETRY_MS } from './warmup.ts';
 
 describe('candle warm-up queue', () => {
   const now = 10 * WARM_RETRY_MS;
@@ -17,6 +17,19 @@ describe('candle warm-up queue', () => {
   it('backs off priority keys too, so one bad key cannot burn the budget every sweep', () => {
     const triedAt = new Map([['NIFTY', now - 1_000]]);
     expect(warmQueue(['NIFTY'], { priority: new Set(['NIFTY']), triedAt, now })).toEqual([]);
+  });
+});
+
+describe('today bars', () => {
+  const today = '2026-12-23';
+  it('fetches the morning of a stock that has only bars built from live ticks', () => {
+    expect(needsTodayBars({ marketStarted: true, bars: 12, fetchedDay: undefined, today })).toBe(true);
+    expect(needsTodayBars({ marketStarted: true, bars: 12, fetchedDay: '2026-12-22', today })).toBe(true);
+    expect(needsTodayBars({ marketStarted: true, bars: 40, fetchedDay: today, today })).toBe(false);
+  });
+  it('waits for the open, and refetches a stock that came back empty', () => {
+    expect(needsTodayBars({ marketStarted: false, bars: 0, fetchedDay: undefined, today })).toBe(false);
+    expect(needsTodayBars({ marketStarted: true, bars: 0, fetchedDay: today, today })).toBe(true);
   });
 });
 

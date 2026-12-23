@@ -116,3 +116,29 @@ describe('provider failover', () => {
     expect(d.rationale).not.toContain('both providers');
   });
 });
+
+describe('an overloaded provider gets one more try', () => {
+  const answer = { choices: [{ message: { content: JSON.stringify({ verdict: 'CONFIRM', confidence: 70, risk_flags: [], rationale: 'ok' }) } }] };
+  const run = async (statuses: number[]) => {
+    const real = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      const status = statuses[Math.min(calls++, statuses.length - 1)]!;
+      return new Response(JSON.stringify(status === 200 ? answer : {}), { status });
+    }) as typeof fetch;
+    try {
+      const d = await new Confirmer({ apiKey: 'k', model: 'm', baseUrl: 'http://x', timeoutMs: 3000 }).review(signal);
+      return { d, calls };
+    } finally {
+      globalThis.fetch = real;
+    }
+  };
+  it('retries a 503 once, and says why when it still fails', async () => {
+    expect(await run([503, 200])).toMatchObject({ calls: 2, d: { fellBack: false, verdict: 'CONFIRM' } });
+    expect(await run([503, 503])).toMatchObject({ calls: 2, d: { fellBack: true, fallbackReason: 'http 503' } });
+  });
+  it('does not retry a rate limit or a key problem', async () => {
+    expect((await run([429])).calls).toBe(1);
+    expect((await run([403])).calls).toBe(1);
+  });
+});

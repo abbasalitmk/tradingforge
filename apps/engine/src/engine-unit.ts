@@ -70,6 +70,8 @@ export interface AiReviewLogEntry {
   readonly remote: boolean;
   readonly rationale: string;
   readonly latencyMs: number;
+  /** External models that did not answer, with the reason. */
+  readonly noAnswer?: readonly string[];
 }
 
 /**
@@ -106,6 +108,13 @@ export interface ClaudeLogEntry {
   readonly input?: string;
   /** "Against" codes Claude gave that its own input contradicted (dropped from `codes`). */
   readonly contradicted?: readonly string[];
+  /** Set when Claude was asked for new levels: `entry`/`stop`/`target` above are its plan, `was` the setup's own. */
+  readonly plan?: {
+    readonly kind: 'NOW' | 'PULLBACK';
+    readonly waitMin: number;
+    readonly problems: readonly string[];
+    readonly was: { readonly entry: number; readonly stop: number; readonly target: number; readonly rewardRisk: number };
+  };
 }
 
 export interface SignalWithAi {
@@ -597,7 +606,7 @@ export class EngineUnit {
 
   logAiReview(entry: AiReviewLogEntry): void {
     this.aiReviewLog.unshift(entry);
-    if (this.aiReviewLog.length > 40) this.aiReviewLog.pop();
+    if (this.aiReviewLog.length > 100) this.aiReviewLog.pop();
   }
 
   logClaude(entry: ClaudeLogEntry): void {

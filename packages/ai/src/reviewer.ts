@@ -13,6 +13,15 @@ export interface AiReviewerOptions {
   readonly groqConfig?: ConfirmerConfig | null;
 }
 
+const ORDER_REUSE_MS = 60_000;
+
+export interface ModelHealth {
+  readonly model: string;
+  readonly ok: boolean | null;
+  readonly at: number | null;
+  readonly reason: string | null;
+}
+
 /**
  * Enterprise Autonomous AI Review Engine.
  *
@@ -28,12 +37,14 @@ export class AiReviewer {
   readonly patternModel: BreakoutPatternAnalyzer;
   readonly mlModel: MlExpectancyAnalyzer;
   readonly consensusEngine: AiConsensusEngine;
+  private readonly clock: Clock;
   private readonly geminiConfirmer: Confirmer | null;
   private readonly grokConfirmer: Confirmer | null;
   private readonly groqConfirmer: Confirmer | null;
 
   constructor(opts: AiReviewerOptions = {}) {
     const clock = opts.clock ?? SystemClock;
+    this.clock = clock;
     this.consensusEngine = new AiConsensusEngine({ clock });
     this.quantModel = this.consensusEngine.quantModel;
     this.patternModel = this.consensusEngine.patternModel;
@@ -42,6 +53,13 @@ export class AiReviewer {
     this.geminiConfirmer = opts.geminiConfig ? new Confirmer(opts.geminiConfig) : null;
     this.grokConfirmer = opts.grokConfig ? new Confirmer(opts.grokConfig) : null;
     this.groqConfirmer = opts.groqConfig ? new Confirmer(opts.groqConfig) : null;
+  }
+
+  private readonly lastAnswer = new Map<string, ModelHealth>();
+
+  /** How each configured external LLM did on its last request; `ok: null` before the first. */
+  health(): ModelHealth[] {
+    return this.remoteModels().map((model) => this.lastAnswer.get(model) ?? { model, ok: null, at: null, reason: null });
   }
 
   /** Names of the configured external LLMs. */
@@ -54,22 +72,43 @@ export class AiReviewer {
   }
 
   /** `remote: false` runs only the 3 local models: no API calls, no latency. */
-  async review(signal: Signal, opts: { readonly remote?: boolean } = {}): Promise<ConsensusDecision> {
-    const remotePromises: Promise<AiDecision>[] = [];
-    const remote = opts.remote ?? true;
-    if (remote && this.geminiConfirmer) remotePromises.push(this.geminiConfirmer.review(signal));
-    if (remote && this.grokConfirmer) remotePromises.push(this.grokConfirmer.review(signal));
-    if (remote && this.groqConfirmer) remotePromises.push(this.groqConfirmer.review(signal));
+  /** `order`: the order path's short answer, shared for a minute so LIVE and PAPER do not ask twice for one trade. */
+  async review(signal: Signal, opts: { readonly remote?: boolean; readonly order?: boolean } = {}): Promise<ConsensusDecision> {
+    if (!opts.order) return this.ask(signal, opts);
+    const key = [signal.id, signal.side, signal.stopLoss, signal.target, opts.remote ?? true].join('|');
+    const now = this.clock.ms();
+    const hit = this.orderAnswers.get(key);
+    // Reused only at the same price and when every model answered.
+    if (hit && now - hit.at < ORDER_REUSE_MS && Math.abs(hit.entry - signal.entry) <= signal.entry * 0.001) {
+      const d = await hit.decision;
+      if (!d.noAnswer) return d;
+    }
+    for (const [k, v] of this.orderAnswers) if (now - v.at >= ORDER_REUSE_MS) this.orderAnswers.delete(k);
+    const decision = this.ask(signal, opts);
+    this.orderAnswers.set(key, { at: now, entry: signal.entry, decision });
+    return decision;
+  }
 
-    const settled = await Promise.allSettled(remotePromises);
+  private readonly orderAnswers = new Map<string, { at: number; entry: number; decision: Promise<ConsensusDecision> }>();
+
+  private async ask(signal: Signal, opts: { readonly remote?: boolean; readonly order?: boolean }): Promise<ConsensusDecision> {
+    const remote = opts.remote ?? true;
+    const asked = ([['gemini', this.geminiConfirmer], ['grok', this.grokConfirmer], ['groq', this.groqConfirmer]] as const)
+      .filter((m): m is readonly [typeof m[0], Confirmer] => remote && m[1] !== null);
+    const settled = await Promise.allSettled(asked.map(([, confirmer]) => confirmer.review(signal, {}, { order: opts.order === true })));
+    const noAnswer: string[] = [];
     const remoteDecisions: AiDecision[] = [];
 
-    for (const r of settled) {
-      if (r.status === 'fulfilled' && !r.value.fellBack) {
-        remoteDecisions.push(r.value);
-      }
+    for (const [i, r] of settled.entries()) {
+      const model = asked[i]![0];
+      const ok = r.status === 'fulfilled' && !r.value.fellBack;
+      const reason = ok ? null : r.status === 'fulfilled' ? r.value.fallbackReason ?? 'no answer' : 'failed';
+      this.lastAnswer.set(model, { model, ok, at: this.clock.ms(), reason });
+      if (ok) remoteDecisions.push(r.value);
+      else noAnswer.push(`${model}: ${reason}`);
     }
 
-    return this.consensusEngine.evaluate(signal, remoteDecisions);
+    const decision = await this.consensusEngine.evaluate(signal, remoteDecisions);
+    return noAnswer.length > 0 ? { ...decision, noAnswer } : decision;
   }
 }

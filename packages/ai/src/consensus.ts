@@ -17,6 +17,8 @@ export interface ConsensusDecision extends AiDecision {
   readonly consensusGrade: 'A+' | 'A' | 'B' | 'REJECT';
   readonly agreeCount: number;
   readonly totalModels: number;
+  /** External models asked that did not answer, with the reason; their votes are missing. */
+  readonly noAnswer?: readonly string[];
 }
 
 export interface ConsensusOptions {

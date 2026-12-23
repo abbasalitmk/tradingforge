@@ -3,7 +3,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { FixedClock } from '@tradeforger/core';
 import {
   ClaudeVerifier, claudeAppliesTo, claudeEntryPayload, claudeSetupKey, decisionOf,
-  CLAUDE_MODEL, contradictedCodes, CLAUDE_REUSE_MS, CLAUDE_SYSTEM_PROMPT, type ClaudeEntryInput, type ClaudeMessagesClient,
+  CLAUDE_MODEL, contradictedCodes, withoutContradicted, CLAUDE_REUSE_MS, CLAUDE_SYSTEM_PROMPT, CLAUDE_PLAN_PROMPT, CLAUDE_PLAN_REUSE_MS, claudePlanPayload, type ClaudeEntryInput, type ClaudePlanInput, type ClaudeMessagesClient,
 } from './claude.ts';
 
 const bar = (c: number) => ({ open: c - 1, high: c + 1, low: c - 2, close: c, volume: 12_345 });
@@ -206,5 +206,61 @@ describe('thinking setting', () => {
     await new ClaudeVerifier(cfg, { client: on.client, clock: clockAt() }).verify(input);
     expect(on.sent[0]!.thinking).toBeUndefined();
     expect(on.sent[0]!.max_tokens).toBe(2048);
+  });
+});
+
+describe('plan: Claude proposes new levels', () => {
+  const planInput: ClaudePlanInput = {
+    ...input, bars: Array.from({ length: 40 }, (_, i) => bar(980 + i)), problems: ['R:R 1.10 < 1.7'],
+    limits: { minStopPct: 0.9, maxStopPct: 2, minRewardRisk: 1.8, furthestTarget: 1025, maxPullback: 10 },
+  };
+  const PLAN = { v: 'CONFIRM', a: 'PULLBACK', e: 996, sl: 986, tg: 1016, w: 90, c: ['CLEAN_SETUP'], conf: 74, why: 'Retest of 996 shelf' };
+
+  it('sends two hours of bars, the problems and the limits', () => {
+    const p = JSON.parse(claudePlanPayload(planInput));
+    expect(p.b).toHaveLength(24);
+    expect(p.pr).toEqual(['R:R 1.10 < 1.7']);
+    expect(p.lim).toEqual({ minStop: 0.9, maxStop: 2, minRr: 1.8, tgMax: 1025, pb: 10 });
+    expect(CLAUDE_PLAN_PROMPT).not.toMatch(/RELIANCE|\d{4}-\d{2}-\d{2}/);
+  });
+
+  it('returns the plan, clamps the wait, and shares one answer between PAPER and LIVE', async () => {
+    const clock = clockAt();
+    const { client, sent } = fakeClient(() => reply(PLAN));
+    const v = new ClaudeVerifier(cfg, { client, clock });
+    const [a, b] = await Promise.all([v.plan(planInput), v.plan(planInput)]);
+    expect(a).toMatchObject({ ok: true, verdict: 'CONFIRM', kind: 'PULLBACK', entry: 996, stop: 986, target: 1016, waitMin: 45, reused: false });
+    expect(b).toMatchObject({ entry: 996, reused: true });
+    expect(sent).toHaveLength(1);
+    clock.advance(CLAUDE_PLAN_REUSE_MS + 1);
+    await v.plan(planInput);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('gives no plan, never a trade, when Claude fails or answers nonsense', async () => {
+    const bad = new ClaudeVerifier(cfg, { client: fakeClient(() => reply({ v: 'CONFIRM' })).client, clock: clockAt() });
+    expect(await bad.plan(planInput)).toMatchObject({ ok: false, verdict: 'REJECT' });
+    const down = new ClaudeVerifier(cfg, { client: fakeClient(() => { throw new Error('down'); }).client, clock: clockAt() });
+    expect(await down.plan(planInput)).toMatchObject({ ok: false, verdict: 'REJECT' });
+    expect(await new ClaudeVerifier(null).plan(planInput)).toMatchObject({ ok: false, verdict: 'REJECT' });
+  });
+
+  it('counts plans against the daily cap', async () => {
+    const v = new ClaudeVerifier({ ...cfg, maxCallsPerDay: 1 }, { client: fakeClient(() => reply(PLAN)).client, clock: clockAt() });
+    await v.verify({ ...input, bars: [] }).catch(() => undefined);
+    expect(await v.plan(planInput)).toMatchObject({ ok: false });
+  });
+});
+
+describe('a CAUTION whose only reason is false', () => {
+  const d = (c: string[], extra: object = {}) => decisionOf({ v: 'CAUTION', e: 'OK', sl: 'WIDE', tg: 'OK', c, conf: 60, why: '', ...extra } as never, 5);
+  it('becomes a CONFIRM at full size', () => {
+    expect(withoutContradicted(d(['STOP_TOO_WIDE']), ['STOP_TOO_WIDE'])).toMatchObject({ verdict: 'CONFIRM', sizeMultiplier: 1, codes: [] });
+  });
+  it('stands when any other concern is left, and a REJECT always stands', () => {
+    expect(withoutContradicted(d(['STOP_TOO_WIDE', 'CHOPPY']), ['STOP_TOO_WIDE'])).toMatchObject({ verdict: 'CAUTION', sizeMultiplier: 0.5, codes: ['CHOPPY'] });
+    expect(withoutContradicted(d(['AGAINST_MARKET']), ['AGAINST_MARKET']).verdict).toBe('CAUTION');
+    expect(withoutContradicted(d(['STOP_TOO_WIDE'], { e: 'LATE' }), ['STOP_TOO_WIDE']).verdict).toBe('CAUTION');
+    expect(withoutContradicted(d(['STOP_TOO_WIDE'], { v: 'REJECT' }), ['STOP_TOO_WIDE'])).toMatchObject({ verdict: 'REJECT', sizeMultiplier: 0 });
   });
 });

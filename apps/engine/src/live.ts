@@ -307,27 +307,37 @@ export const AutoConfigSchema = z.object({
   /**
    * With `marketFilter` on and the NIFTY flat (no clear direction), an equity
    * intraday setup that passes every other rule trades only when Claude answers
-   * CONFIRM (owner, 23 Dec 2026). PAPER and LIVE alike. Off (default since
-   * later that day): a flat NIFTY blocks both sides. A 14-session replay gave these
-   * -0.20R over 63 trades before Claude, negative in both halves.
+   * CONFIRM (owner, 23 Dec 2026). PAPER and LIVE alike. Off for two hours
+   * that day, on again at the owner's request. A 14-session replay gave these -0.20R
+   * over 63 trades BEFORE Claude, so Claude's CONFIRM has to earn it back: watch it.
    */
-  flatNiftyClaude: z.boolean().default(false),
+  flatNiftyClaude: z.boolean().default(true),
   /**
    * With `marketFilter` on, a strong equity intraday setup against the NIFTY
    * (quality ≥ `againstNiftyMinQuality`, no strategy against it) that passes
-   * every other rule trades only when BOTH the AI consensus and Claude answer
-   * CONFIRM (owner, 23 Dec 2026). PAPER and LIVE alike, normal size: half size
+   * every other rule trades only when Claude answers CONFIRM (owner, 23 Dec
+   * 2026); a REJECT from the AI consensus still blocks it, as for any trade. PAPER and LIVE alike, normal size: half size
    * fails `maxCostPctOfRisk` on a small account. Off: always blocked.
    */
   againstNiftyClaude: z.boolean().default(true),
   againstNiftyMinQuality: z.number().int().min(0).max(100).default(75),
+  /**
+   * Claude re-plans an equity intraday setup that only its price levels block
+   * (R:R, stop distance, chased entry), or one it refused itself: a pullback
+   * entry, stop and target (owner, 23 Dec 2026). The plan must
+   * pass `checkClaudePlan` and then every rule in `decide` again. PAPER and
+   * LIVE alike; `claudeReplanMaxLive` caps LIVE entries a day while it is new.
+   */
+  claudeReplan: z.boolean().default(true),
+  claudeReplanMaxLive: z.number().int().min(0).max(50).default(2),
+  claudeReplanMinConfidence: z.number().int().min(0).max(100).default(50),
   /**
    * Always fill the top `liveTopStrategies` by performance (owner, 21 Dec 2026):
    * after the qualified (net-profitable) strategies, the next best by ranking
    * score with at least `liveTopMinTrades` trades take the remaining slots. The
    * top list only sets priority; others trade on Claude CONFIRM.
    */
-  liveTopFill: z.boolean().default(true),
+  liveTopFill: z.boolean().default(false),
   /**
    * Aggressive PAPER: skip the market-context filters (NIFTY direction,
    * relative strength, 15-min trend, VWAP stretch, price range) so every
@@ -600,10 +610,13 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMirrorLive: true,
   claudeConfirmUnranked: true,
   claudeReviewBlocked: true,
-  flatNiftyClaude: false,
+  flatNiftyClaude: true,
   againstNiftyClaude: true,
   againstNiftyMinQuality: 75,
-  liveTopFill: true,
+  claudeReplan: true,
+  claudeReplanMaxLive: 2,
+  claudeReplanMinConfidence: 50,
+  liveTopFill: false,
   paperMaxOpenPositions: 1000,
   paperMaxPerStrategy: 1000,
   paperMaxSameSide: 1000,
@@ -677,6 +690,20 @@ export const BREAKOUT_STRATEGIES: ReadonlySet<string> = new Set([
  * only breakout strategies wait for a retest while pullback/reversal strategies
  * fill immediately so they don't miss their bounce.
  */
+/**
+ * Where a retest order rests (paise): the wanted level, moved back toward the
+ * current entry when it would leave less than `minStopPct` to the stop. Until
+ * 23 Dec 2026 a retest could shrink the stop to 0.40%, inside the band the stop
+ * floor exists to keep out (under 0.85%: -0.31R a trade over 149 PAPER trades).
+ */
+export function retestLevel(side: Side, wanted: number, entry: number, stop: number, minStopPct: number): number {
+  const dir = side === 'BUY' ? 1 : -1;
+  const floor = stop / (1 - (dir * minStopPct) / 100);
+  return side === 'BUY'
+    ? Math.min(entry, Math.max(wanted, Math.ceil(floor)))
+    : Math.max(entry, Math.min(wanted, Math.floor(floor)));
+}
+
 export function shouldRetestEntry(
   strategyId: string | undefined,
   cfg: Pick<AutoConfig, 'retestEntry' | 'retestBreakoutsOnly'>,
@@ -1222,7 +1249,7 @@ export function modeForSegments(s: AutoConfig['segments']): 'INTRADAY' | 'SWING'
 
 export type Route = 'EQ_INTRADAY' | 'EQ_SWING' | 'FNO';
 
-/** Why a setup trades only on Claude's CONFIRM; AGAINST_NIFTY needs the AI consensus to CONFIRM too. */
+/** Why a setup trades only on Claude's CONFIRM. */
 export type ConfirmFor = 'UNRANKED' | 'FLAT_NIFTY' | 'AGAINST_NIFTY';
 
 export interface LiveSetup extends HybridSetup {
@@ -1267,6 +1294,8 @@ export interface LiveSetup extends HybridSetup {
   confirmFor?: ConfirmFor[];
   /** Set only when market-context rules are ALL that blocks it: which ones (see `claudeReviewable`). */
   contextBlocked?: PaperSkip[];
+  /** Set only when its price levels are ALL that blocks it: Claude may re-plan them (`claudeReplan`). */
+  levelsBlocked?: boolean;
 }
 
 /** Market-context rules whose blocks Claude reviews (`claudeReviewBlocked`). */
@@ -1759,8 +1788,10 @@ export function decide(
   target: Target,
   cfg: AutoConfig,
   ctx: DecisionContext,
-): { route: Route | null; blockers: string[]; paperSkipped?: PaperSkip[]; marketExempt?: boolean; needsClaudeConfirm?: boolean; confirmFor?: ConfirmFor[]; contextBlocked?: PaperSkip[] } {
+): { route: Route | null; blockers: string[]; paperSkipped?: PaperSkip[]; marketExempt?: boolean; needsClaudeConfirm?: boolean; confirmFor?: ConfirmFor[]; contextBlocked?: PaperSkip[]; levelsBlocked?: boolean } {
   const blockers: string[] = [];
+  /** Blocks a better entry, stop or target could cure. */
+  let levelCount = 0;
   /** Blocks that came from a market-context rule, to tell them from hard ones. */
   const contextCodes = new Set<PaperSkip>();
   let contextCount = 0;
@@ -1790,6 +1821,7 @@ export function decide(
       blockers.push(...hit);
       contextCodes.add(code);
       contextCount += hit.length;
+      if (code === 'LOW_RR' || code === 'STOP_FLOOR') levelCount += hit.length;
     }
   };
   const { route, blocker } = routeFor(setup.style, target, cfg, allowPaperFno);
@@ -1803,7 +1835,10 @@ export function decide(
   context('DAILY_TREND', [dailyTrendBlocker(setup, filterCfg)]);
   context('VWAP_STRETCH', [stretchBlocker(setup.style, setup.side, setup.vwapStretchAtr, cfg, setup.primaryStrategyId)]);
   const chase = chaseBlocker(setup, cfg);
-  if (chase) blockers.push(chase);
+  if (chase) {
+    blockers.push(chase);
+    levelCount++;
+  }
   // A strong setup may go against the NIFTY at reduced size (`marketStrongExempt`);
   // aggressive PAPER only tags the filter anyway, so the exemption is for LIVE.
   const marketHit = marketBlockers(setup, target, { ...filterCfg, relativeStrength: false });
@@ -1826,6 +1861,14 @@ export function decide(
   context('TWO_SIDED_CHOP', [twoSidedChopBlocker(setup, route, filterCfg)]);
   context('SECTOR_AGAINST', [sectorBreadthBlocker(setup, route, filterCfg)]);
 
+  // PAPER under LIVE's rules still notes the switched-off filters whose record is too short to judge,
+  // or their study would never reach a verdict. A note only: it blocks nothing.
+  if (!study && ctx.paperMirror === true) {
+    if (!cfg.narrowMorningFilter && narrowMorningBlocker(setup, route, { ...cfg, narrowMorningFilter: true })) skipped.push('NARROW_MORNING');
+    if (!cfg.chopFilter && twoSidedChopBlocker(setup, route, { ...cfg, chopFilter: true })) skipped.push('TWO_SIDED_CHOP');
+    if (!cfg.sectorBreadthFilter && sectorBreadthBlocker(setup, route, { ...cfg, sectorBreadthFilter: true })) skipped.push('SECTOR_AGAINST');
+  }
+
   if (setup.invalidReason) blockers.push(setup.invalidReason);
   if (!cfg.enabled) blockers.push('autonomous mode off');
   if (setup.quality < cfg.minQuality) blockers.push(`quality ${setup.quality} < ${cfg.minQuality}`);
@@ -1833,6 +1876,7 @@ export function decide(
   // and tags LOW_RR in aggressive PAPER so strategies keep building records without polluting LIVE rankings.
   if (setup.rewardRisk < Math.min(1.25, cfg.minRewardRisk)) {
     blockers.push(`R:R ${setup.rewardRisk.toFixed(2)} < ${cfg.minRewardRisk}`);
+    levelCount++;
   } else if (setup.rewardRisk < cfg.minRewardRisk) {
     context('LOW_RR', [`R:R ${setup.rewardRisk.toFixed(2)} < ${cfg.minRewardRisk}`]);
   }
@@ -1845,6 +1889,7 @@ export function decide(
     const hardFloor = Math.min(MIN_VIABLE_STOP_PCT, cfg.minStopPct);
     if (cfg.minStopPct > 0 && stopPct + 1e-9 < hardFloor) {
       blockers.push(`stop ${stopPct.toFixed(2)}% from entry — below ${hardFloor.toFixed(2)}% minimum viable floor (min ${cfg.minStopPct}%)`);
+      levelCount++;
     } else {
       context('STOP_FLOOR', [
         cfg.minStopPct > 0 && stopPct < cfg.minStopPct
@@ -1939,6 +1984,7 @@ export function decide(
     route, blockers, ...(uniqueSkipped ? { paperSkipped: uniqueSkipped } : {}), ...(marketExempt ? { marketExempt } : {}),
     ...(confirmFor.length > 0 ? { needsClaudeConfirm: true, confirmFor } : {}),
     ...(contextCount > 0 && contextCount === blockers.length ? { contextBlocked: [...contextCodes] } : {}),
+    ...(levelCount > 0 && levelCount === blockers.length && route === 'EQ_INTRADAY' ? { levelsBlocked: true } : {}),
   };
 }
 
@@ -2531,6 +2577,7 @@ export class LiveAnalyzer {
           ...(d.needsClaudeConfirm ? { needsClaudeConfirm: true } : {}),
           ...(d.confirmFor ? { confirmFor: d.confirmFor } : {}),
           ...(d.contextBlocked ? { contextBlocked: d.contextBlocked } : {}),
+          ...(d.levelsBlocked ? { levelsBlocked: true } : {}),
         });
       }
     }

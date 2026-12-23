@@ -56,6 +56,8 @@ export interface ClaudeLogEntry {
   tagged: boolean;
   input?: string;
   contradicted?: string[];
+  /** Claude was asked for new levels; `was` is the setup's own. */
+  plan?: { kind: 'NOW' | 'PULLBACK'; waitMin: number; problems: string[]; was: { entry: number; stop: number; target: number; rewardRisk: number } };
 }
 
 /** Closed equity trades by Claude's verdict at entry, from the engine's `claudeStudy`. */
@@ -72,7 +74,7 @@ type ModeFilter = 'LIVE' | 'PAPER' | 'REVIEW' | 'ALL';
 const inFilter = (e: ClaudeLogEntry, f: ModeFilter): boolean =>
   f === 'ALL' || (f === 'REVIEW' ? e.outcome === 'REVIEW' : e.outcome !== 'REVIEW' && e.mode === f);
 
-const FILTER_LABEL: Record<ModeFilter, string> = { LIVE: 'LIVE entries', PAPER: 'PAPER entries', REVIEW: 'Opinions only', ALL: 'All' };
+const FILTER_LABEL: Record<ModeFilter, string> = { LIVE: 'LIVE entries', PAPER: 'PAPER entries', REVIEW: 'Not traded', ALL: 'All' };
 
 const VERDICT_COLOR: Record<NonNullable<ClaudeLogEntry['verdict']>, string> = {
   CONFIRM: 'var(--ok)',
@@ -113,12 +115,12 @@ function Result({ e }: { e: ClaudeLogEntry }) {
   const [label, color] = e.outcome === null
     ? ['Checking…', 'var(--muted)']
     : e.outcome === 'PLACED'
-      ? (e.tagged ? ['Placed · tagged CLAUDE_REJECT', 'var(--warn)'] : ['Placed', 'var(--ok)'])
+      ? (e.plan?.kind === 'PULLBACK' ? ['Order waiting for the pullback', 'var(--ok)'] : e.tagged ? ['Placed · tagged CLAUDE_REJECT', 'var(--warn)'] : ['Placed', 'var(--ok)'])
       : e.outcome === 'AI_BLOCKED'
         ? (e.verdict === null ? ['Blocked · no answer', 'var(--danger)'] : ['Blocked by Claude', 'var(--danger)'])
         : e.outcome === 'REVIEW'
-          ? ['Opinion only · a rule had already blocked it', 'var(--muted)']
-          : ['Rejected by a later check', 'var(--warn)'];
+          ? [e.plan ? (e.verdict === null ? 'No answer · not traded' : 'No better plan · not traded') : 'Opinion only · a rule had already blocked it', 'var(--muted)']
+          : [e.plan ? 'Plan not traded' : 'Rejected by a later check', 'var(--warn)'];
   return (
     <div title={e.detail ?? undefined}>
       <span style={{ fontSize: 11.5, fontWeight: 700, color }}>{label}</span>
@@ -197,7 +199,7 @@ export default function ClaudePanel({
       defaultOpen
       collapseKey="equity:claude-top"
       title="Claude Haiku 5.5 Verification"
-      subtitle="Checks every equity entry's entry price, stop loss and target against the last hour of 5-min bars and the market before the order. REJECT blocks, CAUTION halves size; the consensus models keep running alongside. F&O is never checked."
+      subtitle="Checks every equity entry's entry price, stop loss and target against the last hour of 5-min bars and the market before the order. REJECT blocks, CAUTION halves size. When only the price levels block a setup, Claude may plan a new entry, stop and target, which must pass every rule again. The consensus models keep running alongside. F&O is never checked."
       right={
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
           {(['LIVE', 'PAPER', 'REVIEW', 'ALL'] as const).map((m) => (
@@ -278,7 +280,7 @@ export default function ClaudePanel({
       )}
 
       {shown.length === 0 ? (
-        <Note>{filter === 'REVIEW' ? 'No opinions on blocked setups' : `No ${filter === 'ALL' ? '' : `${filter} `}entries verified by Claude`} since the engine started.{filter !== 'REVIEW' && filter !== 'ALL' && entries.some((e) => e.outcome === 'REVIEW') ? ' Setups a rule had already blocked are under "Opinions only".' : ''}</Note>
+        <Note>{filter === 'REVIEW' ? 'No blocked setups checked by Claude' : `No ${filter === 'ALL' ? '' : `${filter} `}entries verified by Claude`} today.{filter !== 'REVIEW' && filter !== 'ALL' && entries.some((e) => e.outcome === 'REVIEW') ? ' Blocked setups Claude looked at are under "Not traded".' : ''}</Note>
       ) : (
         <div style={{ overflowX: 'auto', maxHeight: 420 }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 980 }}>
@@ -330,6 +332,12 @@ export default function ClaudePanel({
                         {e.codes.map((c) => (
                           <span key={c} style={{ ...mono, fontSize: 10, padding: '1px 5px', borderRadius: 4, border: '1px solid var(--line)', color: 'var(--muted)' }}>{c}</span>
                         ))}
+                      </div>
+                    )}
+                    {e.plan && e.verdict === 'CONFIRM' && (
+                      <div style={{ fontWeight: 700, marginBottom: 2 }}>
+                        New plan: {e.plan.kind === 'PULLBACK' ? `wait up to ${e.plan.waitMin} min for ${rupees(e.entry)}` : 'enter now'}
+                        <span style={{ fontWeight: 400, color: 'var(--muted)' }}> (was SL {rupees(e.plan.was.stop)}, target {rupees(e.plan.was.target)}, R:R {e.plan.was.rewardRisk.toFixed(2)})</span>
                       </div>
                     )}
                     {e.why}

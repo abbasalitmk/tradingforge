@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Panel, Chip, Pill, Stat, Note, inputStyle, buttonStyle, api, rupees, num, sideColor, qualityColor, useNarrow, type Side } from './ui.tsx';
 import StrategyLab from './StrategyLab.tsx';
-import AiReviewPanel, { type AiReviewLogEntry } from './AiReviewPanel.tsx';
+import AiReviewPanel, { type AiReviewLogEntry, type AiModelHealth } from './AiReviewPanel.tsx';
 import ClaudePanel, { type ClaudeMode, type ClaudeStatsView, type ClaudeLogEntry, type ClaudeStudyRow } from './ClaudePanel.tsx';
 
 interface AutoConfig {
@@ -75,6 +75,7 @@ interface AutoConfig {
   claudeConfirmUnranked: boolean;
   claudeReviewBlocked: boolean;
   flatNiftyClaude: boolean;
+  claudeReplan: boolean;
   againstNiftyClaude: boolean;
   againstNiftyMinQuality: number;
   liveTopFill: boolean;
@@ -254,6 +255,7 @@ interface LiveAnalysisResponse {
   autoUniverse?: AutoUniverseView;
   autoLog: AutoLogEntry[];
   aiReviewLog?: AiReviewLogEntry[];
+  aiHealth?: AiModelHealth[];
   claude?: ClaudeStatsView;
   claudeLog?: ClaudeLogEntry[];
   claudeStudy?: ClaudeStudyRow[];
@@ -297,7 +299,7 @@ type Draft = Pick<AutoConfig,
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
-  | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'claudeReviewBlocked' | 'flatNiftyClaude' | 'againstNiftyClaude' | 'againstNiftyMinQuality' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'claudeReviewBlocked' | 'flatNiftyClaude' | 'claudeReplan' | 'againstNiftyClaude' | 'againstNiftyMinQuality' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
@@ -330,7 +332,8 @@ const draftOf = (a: AutoConfig): Draft => ({
   paperMirrorLive: a.paperMirrorLive ?? true,
   claudeConfirmUnranked: a.claudeConfirmUnranked ?? true,
   claudeReviewBlocked: a.claudeReviewBlocked ?? true,
-  flatNiftyClaude: a.flatNiftyClaude ?? false,
+  flatNiftyClaude: a.flatNiftyClaude ?? true,
+  claudeReplan: a.claudeReplan ?? true,
   againstNiftyClaude: a.againstNiftyClaude ?? true, againstNiftyMinQuality: a.againstNiftyMinQuality ?? 75,
   liveTopFill: a.liveTopFill ?? true,
   paperMaxEntriesPerDay: a.paperMaxEntriesPerDay ?? 1000,
@@ -601,6 +604,7 @@ export default function AutoPilot({
       claudeConfirmUnranked: draft.claudeConfirmUnranked,
       claudeReviewBlocked: draft.claudeReviewBlocked,
       flatNiftyClaude: draft.flatNiftyClaude,
+      claudeReplan: draft.claudeReplan,
       againstNiftyClaude: draft.againstNiftyClaude,
       againstNiftyMinQuality: draft.againstNiftyMinQuality,
       liveTopFill: draft.liveTopFill,
@@ -937,13 +941,17 @@ export default function AutoPilot({
                 title="The LIVE top N strategies trade first. A strategy outside it may still trade an equity entry when Claude answers CONFIRM (Claude is asked for it even when Claude mode is off for that broker). PAPER and LIVE alike; losing or failed strategies stay blocked">
                 Outside top {draft.liveTopStrategies}: Claude CONFIRM {(draft.claudeConfirmUnranked ?? true) ? 'on' : 'off'}
               </Chip>
-              <Chip on={draft.flatNiftyClaude ?? false} onClick={() => setDraft({ ...draft, flatNiftyClaude: !(draft.flatNiftyClaude ?? false) })}
+              <Chip on={draft.flatNiftyClaude ?? true} onClick={() => setDraft({ ...draft, flatNiftyClaude: !(draft.flatNiftyClaude ?? true) })}
                 title="When the NIFTY has no clear direction, an equity setup that passes every other rule trades only if Claude answers CONFIRM. PAPER and LIVE alike. Off: a flat NIFTY blocks all trend entries">
-                Flat NIFTY: {(draft.flatNiftyClaude ?? false) ? 'trade on Claude CONFIRM' : 'blocked'}
+                Flat NIFTY: {(draft.flatNiftyClaude ?? true) ? 'trade on Claude CONFIRM' : 'blocked'}
               </Chip>
               <Chip on={draft.againstNiftyClaude ?? true} onClick={() => setDraft({ ...draft, againstNiftyClaude: !(draft.againstNiftyClaude ?? true) })}
-                title={`A strong equity setup against the NIFTY direction (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every other rule trades only if both the AI consensus and Claude answer CONFIRM. PAPER and LIVE alike. Off: always blocked`}>
-                Strong vs NIFTY: {(draft.againstNiftyClaude ?? true) ? 'trade if AI + Claude CONFIRM' : 'blocked'}
+                title={`A strong equity setup against the NIFTY direction (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every other rule trades only if Claude answers CONFIRM; a REJECT from the AI consensus still blocks it. PAPER and LIVE alike. Off: always blocked`}>
+                Strong vs NIFTY: {(draft.againstNiftyClaude ?? true) ? 'trade on Claude CONFIRM' : 'blocked'}
+              </Chip>
+              <Chip on={draft.claudeReplan ?? true} onClick={() => setDraft({ ...draft, claudeReplan: !(draft.claudeReplan ?? true) })}
+                title="When only the price levels block an equity setup (R:R, stop too close, entered too late), or Claude refused it, Claude may plan a pullback entry with its own stop and target, and the order waits there. The plan trades only if it passes every rule again. PAPER and LIVE alike, at most 2 LIVE orders a day">
+                Claude re-plans levels {(draft.claudeReplan ?? true) ? 'on' : 'off'}
               </Chip>
               <Chip on={draft.claudeReviewBlocked ?? true} onClick={() => setDraft({ ...draft, claudeReviewBlocked: !(draft.claudeReviewBlocked ?? true) })}
                 title="Claude also gives its opinion on good equity setups that only a market rule blocks (NIFTY direction, 15-min or daily trend, R:R just under the minimum). Never traded: the verdict is recorded and checked later against what the stock did">
@@ -1324,12 +1332,12 @@ export default function AutoPilot({
             )}
           </Panel>
         ) : (
-          <AiReviewPanel engineLabel="F&O" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} />
+          <AiReviewPanel engineLabel="F&O" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} health={live.aiHealth ?? []} />
         )}
       </div>
 
       {!isFno && (
-        <AiReviewPanel engineLabel="Equity" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} />
+        <AiReviewPanel engineLabel="Equity" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} health={live.aiHealth ?? []} />
       )}
 
       <Panel

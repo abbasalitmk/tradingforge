@@ -16,6 +16,15 @@ export interface AiReviewLogEntry {
   remote: boolean;
   rationale: string;
   latencyMs: number;
+  noAnswer?: string[];
+}
+
+/** An external model's last request, from the engine's `AiReviewer.health()`. */
+export interface AiModelHealth {
+  model: string;
+  ok: boolean | null;
+  at: number | null;
+  reason: string | null;
 }
 
 type ModeFilter = 'LIVE' | 'PAPER' | 'ALL';
@@ -87,11 +96,14 @@ export default function AiReviewPanel({
   engineMode,
   entries,
   remoteModels = [],
+  health = [],
 }: {
   engineLabel: string;
   engineMode?: string;
   entries: AiReviewLogEntry[];
   remoteModels?: string[];
+  /** Each external model's last request. */
+  health?: AiModelHealth[];
 }) {
   const [filter, setFilter] = useState<ModeFilter>(engineMode === 'LIVE' ? 'LIVE' : 'PAPER');
 
@@ -129,9 +141,20 @@ export default function AiReviewPanel({
         </div>
       }
     >
+      {health.length > 0 && (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Models:</span>
+          {health.map((h) => (
+            <Pill key={h.model} color={h.ok === null ? 'var(--muted)' : h.ok ? 'var(--ok)' : 'var(--danger)'}>
+              {h.model}: {h.ok === null ? 'not asked yet' : h.ok ? 'answering' : `not answering (${h.reason ?? 'unknown'})`}
+              {h.at !== null && ` · ${new Date(h.at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false, hour: '2-digit', minute: '2-digit' })}`}
+            </Pill>
+          ))}
+        </div>
+      )}
       {shown.length === 0 ? (
         <Note>
-          No {filter === 'ALL' ? '' : `${filter} `}AI trade reviews recorded for {engineLabel} in this session yet.
+          No {filter === 'ALL' ? '' : `${filter} `}AI trade reviews for {engineLabel} today. The models are asked only after a setup passes every rule.
         </Note>
       ) : (
         <div style={{ overflowX: 'auto', maxHeight: 340 }}>
@@ -173,7 +196,12 @@ export default function AiReviewPanel({
                   <td style={{ ...td, fontFamily: 'ui-monospace, monospace', fontSize: 11, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
                     {e.latencyMs}ms
                   </td>
-                  <td style={{ ...td, fontSize: 11.5, color: 'var(--fg-secondary)', maxWidth: 320 }}>{e.rationale}</td>
+                  <td style={{ ...td, fontSize: 11.5, color: 'var(--fg-secondary)', maxWidth: 320 }}>
+                    {e.rationale}
+                    {e.noAnswer && e.noAnswer.length > 0 && (
+                      <div style={{ fontSize: 10.5, color: 'var(--warn)', marginTop: 2 }}>No answer from {e.noAnswer.join(', ')}</div>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

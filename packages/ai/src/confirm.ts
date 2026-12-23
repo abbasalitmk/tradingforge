@@ -50,6 +50,8 @@ export interface AiDecision {
   readonly model: string;
   /** True when the model was unreachable and we fell through to indicators. */
   readonly fellBack: boolean;
+  /** Why the model gave no answer, when `fellBack`. */
+  readonly fallbackReason?: string;
   readonly beginnerSummary?: string | undefined;
   readonly beginnerTip?: string | undefined;
   readonly riskRating?: 'LOW' | 'MEDIUM' | 'HIGH' | undefined;
@@ -88,6 +90,7 @@ export function fallbackDecision(reason: string, latencyMs: number, model: strin
     latencyMs,
     model,
     fellBack: true,
+    fallbackReason: reason,
     beginnerSummary: 'The algorithmic setup passed all mathematical indicators (trend, RSI, VWAP). Remote AI confirmation timed out or was unavailable, so trading defaults to safe deterministic rules.',
     beginnerTip: 'Keep your stop-loss order placed in the system immediately. Never risk more than 1% to 2% of total capital.',
     riskRating: 'MEDIUM',
@@ -138,6 +141,26 @@ CAUTION if the setup is plausible but weak, late in session, or volume is thin.
 CONFIRM only if the setup is coherent and the risk geometry is sound.
 
 Be terse, insightful, and beginner-accessible. No markdown, no preamble, no code fences.`;
+
+/**
+ * The order path needs a verdict, not a lesson: without the beginner texts and
+ * checklists the answer is ~60 tokens instead of ~450, so it arrives sooner.
+ */
+const ORDER_PROMPT = `You are an expert risk reviewer for automated Indian equity trading (NSE/BSE).
+
+You receive a trade candidate that a deterministic indicator engine has approved. Evaluate its risk.
+
+Respond with ONLY a JSON object:
+{"verdict": "CONFIRM" | "REJECT" | "CAUTION", "confidence": 0-100, "risk_flags": ["..."], "rationale": "one short sentence"}
+
+REJECT if the setup is internally contradictory, the risk:reward is poor (<1.0), or the stop is unsafe.
+CAUTION if the setup is plausible but weak, late in session, or volume is thin.
+CONFIRM only if the setup is coherent and the risk geometry is sound.
+
+No markdown, no preamble, no code fences.`;
+
+/** Pause before the one retry of an overloaded (5xx) provider. */
+const RETRY_DELAY_MS = 250;
 
 export interface ConfirmerConfig {
   readonly apiKey: string;
@@ -212,14 +235,16 @@ export class Confirmer {
     this.fallback = fallback;
   }
 
-  async review(signal: Signal, extra: Record<string, unknown> = {}): Promise<AiDecision> {
-    const primary = await this.ask(this.cfg, signal, extra);
+  /** `order`: the short order-path answer, without the dashboard's beginner texts. */
+  async review(signal: Signal, extra: Record<string, unknown> = {}, opts: { readonly order?: boolean } = {}): Promise<AiDecision> {
+    const prompt = opts.order ? ORDER_PROMPT : SYSTEM_PROMPT;
+    const primary = await this.ask(this.cfg, signal, extra, prompt);
     // Only reach for the fallback when the primary produced nothing usable.
     // A REJECT is a real answer and must never be retried away on another
     // provider — that would turn the safety layer into a shopping trip.
     if (!primary.fellBack || this.fallback === null) return primary;
 
-    const secondary = await this.ask(this.fallback, signal, extra);
+    const secondary = await this.ask(this.fallback, signal, extra, prompt);
     return secondary.fellBack
       ? { ...secondary, rationale: `both providers unavailable; ${secondary.rationale}` }
       : secondary;
@@ -231,6 +256,7 @@ export class Confirmer {
     cfg: ConfirmerConfig,
     signal: Signal,
     extra: Record<string, unknown>,
+    prompt: string,
   ): Promise<AiDecision> {
     const providerKey = `${cfg.baseUrl}|${cfg.model}`;
     const mutedUntil = this.disabledUntil.get(providerKey) ?? 0;
@@ -242,7 +268,7 @@ export class Confirmer {
     const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
 
     try {
-      const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+      const send = (): Promise<Response> => fetch(`${cfg.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -254,12 +280,18 @@ export class Confirmer {
           max_tokens: 800,
           response_format: { type: 'json_object' },
           messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
+            { role: 'system', content: prompt },
             { role: 'user', content: buildPayload(signal, extra) },
           ],
         }),
         signal: controller.signal,
       });
+      let res = await send();
+      // An overloaded provider (5xx) often answers a moment later: one more try, inside the same deadline.
+      if (res.status >= 500) {
+        await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
+        if (!controller.signal.aborted) res = await send();
+      }
 
       const latency = Date.now() - started;
       if (!res.ok) {
