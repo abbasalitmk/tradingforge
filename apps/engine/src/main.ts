@@ -29,6 +29,7 @@ import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, type ScanFilters
 import { loadConfig, LIVE_CONFIRMATION, MAX_RISK_PCT, type EngineConfig } from './config.ts';
 import { preflight } from './preflight.ts';
 import { WARM_BUDGET_PCT, heavyBudgetPct, needsTodayBars, warmQueue } from './warmup.ts';
+import { type PriorBars, loadPriorBars, savePriorBars } from './bar-cache.ts';
 import { isOperatorExit, type ManagedPosition } from './trader.ts';
 import { PositionStore, EngineStateStore } from './journal.ts';
 import { planRecovery, type UpstoxView } from './recovery.ts';
@@ -53,7 +54,7 @@ import { AlpacaUsData, YahooUsData, type UsMarketData } from './us/data.ts';
 import { PgUsStore } from './us/store.ts';
 import { loadUsMaster } from './us/universe.ts';
 import { usRoute } from './us/routes.ts';
-import { RefusedStore, gradeRefused, isReview, refusedReason, refusedStudy, type RefusedEntry } from './refused.ts';
+import { RefusedStore, gradeRefused, isReview, refusedReason, refusedStudy, uniqueRefusals, type RefusedEntry } from './refused.ts';
 
 const clock = SystemClock;
 let cfg: EngineConfig;
@@ -80,6 +81,7 @@ function jwtExpiryMs(token: string): number | null {
   }
 }
 
+const PRIOR_BARS_PATH = existsSync('/app/data') ? '/app/data/prior-bars.json.gz' : resolve(process.cwd(), 'data/prior-bars.json.gz');
 const TOKEN_FILE_PATH = existsSync('/app/data') ? '/app/data/trading_token.json' : resolve(process.cwd(), 'data/trading_token.json');
 
 function loadPersistedTradingToken(): string | null {
@@ -2576,6 +2578,8 @@ async function maybeActOnRanked(
     ranked = ranked.filter(({ s }) => s.entry >= minP && s.entry <= maxP);
   }
 
+  if (engine.id === 'equity') ranked = ranked.filter(({ a }) => !pricesIncomplete(a.instrumentKey));
+
   for (const { a, s } of ranked) {
     const key = `${broker}|${a.instrumentKey}|${s.style}`;
     if ((engine.cooldown.get(key) ?? 0) > clock.ms()) continue;
@@ -2693,7 +2697,7 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
   const next = results
     .flatMap((a) => a.setups.filter((s) => s.style === 'INTRADAY' && (s.levelsBlocked || refusedByClaude(s) !== null)).map((s) => ({ a, s })))
     .filter(({ a, s }) => {
-      if (engine.trader.holds(a.instrumentKey, broker)) return false;
+      if (engine.trader.holds(a.instrumentKey, broker) || pricesIncomplete(a.instrumentKey)) return false;
       const ltp = lastLtp.get(a.instrumentKey);
       if (ltp === undefined || repriceToMarket(s, ltp).invalid) return false;
       const asked = claudePlans.asks.get(planKey(broker, s));
@@ -2892,6 +2896,51 @@ const todayBarsMissing = (key: string): boolean => needsTodayBars({
   today: istDateKey(clock.now()),
 });
 
+/** Day each key's prior-session and daily bars were fetched (or restored from disk) for. */
+const priorBarsDay = { history: new Map<string, string>(), daily: new Map<string, string>() };
+const hasPriorBars = (key: string, today: string): boolean =>
+  priorBarsDay.history.get(key) === today && priorBarsDay.daily.get(key) === today;
+
+/** A stock whose morning (or prior sessions) is not loaded yet has a wrong VWAP, day range and opening range: no entries on it. */
+const pricesIncomplete = (key: string): boolean => !historyCache.has(key) || todayBarsMissing(key);
+
+let priorBarsSaved = '';
+let savingPriorBars = false;
+/** Save the prior bars fetched today, so a restart only has to fetch today's. */
+async function persistPriorBars(): Promise<void> {
+  if (savingPriorBars || seedingWarmup || warmingCandles) return;
+  const today = istDateKey(clock.now());
+  const bars = new Map<string, PriorBars>();
+  for (const key of watchlist.keys()) {
+    const history = historyCache.get(key);
+    const daily = dailyCandlesCache.get(key);
+    if (history?.length && daily?.length && hasPriorBars(key, today)) bars.set(key, { history, daily });
+  }
+  const sig = `${today}|${[...bars.keys()].sort().join(',')}`;
+  if (bars.size === 0 || sig === priorBarsSaved) return;
+  savingPriorBars = true;
+  try {
+    await savePriorBars(PRIOR_BARS_PATH, today, bars);
+    priorBarsSaved = sig;
+  } catch (e) {
+    console.warn('[candles] prior bars not saved:', e instanceof Error ? e.message : e);
+  } finally {
+    savingPriorBars = false;
+  }
+}
+
+async function restorePriorBars(): Promise<void> {
+  const today = istDateKey(clock.now());
+  const bars = await loadPriorBars(PRIOR_BARS_PATH, today);
+  for (const [key, b] of bars) {
+    historyCache.set(key, [...b.history]);
+    dailyCandlesCache.set(key, [...b.daily]);
+    priorBarsDay.history.set(key, today);
+    priorBarsDay.daily.set(key, today);
+  }
+  if (bars.size > 0) console.log(`[candles] ${bars.size} stocks' prior sessions restored from disk`);
+}
+
 async function loadCandles(key: string, opts: { onlyMissing?: boolean } = {}): Promise<{ rateLimited: boolean }> {
   const today = istDateKey(clock.now());
   const yesterday = istDateKey(new Date(clock.ms() - 86_400_000));
@@ -2905,8 +2954,10 @@ async function loadCandles(key: string, opts: { onlyMissing?: boolean } = {}): P
   let rateLimited = false;
   if (needHist) {
     const hist = await client.historicalCandles(key, 'minutes', 5, yesterday, weekAgo);
-    if (hist.ok) historyCache.set(key, hist.value);
-    else {
+    if (hist.ok) {
+      historyCache.set(key, hist.value);
+      priorBarsDay.history.set(key, today);
+    } else {
       if (hist.error.kind === 'RATE_LIMITED') rateLimited = true;
       console.warn(`[candles] ${key} history failed: ${hist.error.message}`);
     }
@@ -2926,8 +2977,10 @@ async function loadCandles(key: string, opts: { onlyMissing?: boolean } = {}): P
   }
   if (needDaily && !rateLimited) {
     const daily = await client.historicalCandles(key, 'days', 1, today, yearAgo);
-    if (daily.ok && daily.value.length > 0) dailyCandlesCache.set(key, daily.value);
-    else if (!daily.ok) {
+    if (daily.ok && daily.value.length > 0) {
+      dailyCandlesCache.set(key, daily.value);
+      priorBarsDay.daily.set(key, today);
+    } else if (!daily.ok) {
       if (daily.error.kind === 'RATE_LIMITED') rateLimited = true;
       console.warn(`[candles] ${key} daily failed: ${daily.error.message}`);
     }
@@ -3218,6 +3271,7 @@ function startLoops(): void {
   }, 5_000);
   setInterval(() => void persistExcursions(), 5_000);
   setInterval(persistReviewLogs, 5_000);
+  setInterval(() => void persistPriorBars(), 60_000);
   setInterval(() => {
     const mins = istMinutes(clock.now());
     if (mins >= SESSION.OPEN && mins <= SESSION.CLOSE + 10) gradeRefusals();
@@ -3361,12 +3415,15 @@ async function seedWarmupCandles(): Promise<void> {
     for (const key of keys) {
       if (!priority.has(key) && restBudgetPct() >= WARM_BUDGET_PCT) {
         // Yesterday's bars must not pass for today's: drop them and let warmMissingCandles refill.
-        historyCache.delete(key);
+        // (Prior bars restored from disk today are today's.)
         intradayCandlesCache.delete(key);
-        dailyCandlesCache.delete(key);
+        if (!hasPriorBars(key, todayKey)) {
+          historyCache.delete(key);
+          dailyCandlesCache.delete(key);
+        }
         deferred++;
       } else {
-        await loadCandles(key);
+        await loadCandles(key, { onlyMissing: hasPriorBars(key, todayKey) });
         if (key === MARKET_KEY && (historyCache.get(MARKET_KEY)?.length ?? 0) > 0) {
           warmupDay = todayKey;
         }
@@ -3857,7 +3914,7 @@ function engineAnalysisView(eng: EngineUnit): Record<string, unknown> {
     claudeStudy: claudeStudyRows,
     claudeStudyLive: claudeStudyLiveRows,
     // Entries that passed every rule and were refused, and what they would have made.
-    refusedStudy: refusedStudy(refusedRows.filter((r) => r.engine === eng.id)),
+    refusedStudy: refusedStudy(uniqueRefusals(refusedRows.filter((r) => r.engine === eng.id))),
     refusedToday: refusedRows.filter((r) => r.engine === eng.id && istDateKey(new Date(r.at)) === istDateKey(clock.now())).slice(-60),
     slotStudy: slotStudyRows,
     recentTradeAnalyses: recentTradeAnalyses.filter((t) => (eng.id === 'fno' ? t.segment === 'FO' : t.segment !== 'FO')),
@@ -4830,6 +4887,7 @@ async function main(): Promise<void> {
 
   await restoreSettings();
   await restoreReviewLogs();
+  await restorePriorBars();
   // Before the loops start: nothing may enter until every journaled position is accounted for.
   await recoverPositions();
   await usEngine.init();

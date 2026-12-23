@@ -311,7 +311,7 @@ export const AutoConfigSchema = z.object({
    * that day, on again at the owner's request. A 14-session replay gave these -0.20R
    * over 63 trades BEFORE Claude, so Claude's CONFIRM has to earn it back: watch it.
    */
-  flatNiftyClaude: z.boolean().default(true),
+  flatNiftyClaude: z.boolean().default(false),
   /**
    * With `marketFilter` on, a strong equity intraday setup against the NIFTY
    * (quality ≥ `againstNiftyMinQuality`, no strategy against it) that passes
@@ -319,7 +319,7 @@ export const AutoConfigSchema = z.object({
    * 2026); a REJECT from the AI consensus still blocks it, as for any trade. PAPER and LIVE alike, normal size: half size
    * fails `maxCostPctOfRisk` on a small account. Off: always blocked.
    */
-  againstNiftyClaude: z.boolean().default(true),
+  againstNiftyClaude: z.boolean().default(false),
   againstNiftyMinQuality: z.number().int().min(0).max(100).default(75),
   /**
    * Claude re-plans an equity intraday setup that only its price levels block
@@ -610,8 +610,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMirrorLive: true,
   claudeConfirmUnranked: true,
   claudeReviewBlocked: true,
-  flatNiftyClaude: true,
-  againstNiftyClaude: true,
+  flatNiftyClaude: false,
+  againstNiftyClaude: false,
   againstNiftyMinQuality: 75,
   claudeReplan: true,
   claudeReplanMaxLive: 2,

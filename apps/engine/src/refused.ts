@@ -1,4 +1,4 @@
-import type { Candle } from '@tradeforger/core';
+import { istDateKey, type Candle } from '@tradeforger/core';
 import type { Sql } from '@tradeforger/db';
 
 /**
@@ -77,6 +77,20 @@ export interface RefusedStudyRow {
   /** Average R the refused entries would have made: below 0 = the refusals saved money. */
   readonly wouldHaveR: number | null;
   readonly winners: number;
+}
+
+/**
+ * One row per refused trade: LIVE and PAPER run the same rules, so with LIVE armed
+ * each refusal is recorded for both ledgers and would count twice. A graded row is kept over an open one.
+ */
+export function uniqueRefusals<T extends Pick<RefusedEntry, 'at' | 'engine' | 'symbol' | 'side' | 'strategyId' | 'reason' | 'outcomeR'>>(rows: readonly T[]): T[] {
+  const out = new Map<string, T>();
+  for (const r of rows) {
+    const key = [istDateKey(new Date(r.at)), r.engine, r.symbol, r.side, r.strategyId, isReview(r)].join('|');
+    const kept = out.get(key);
+    if (!kept || (kept.outcomeR === null && r.outcomeR !== null)) out.set(key, r);
+  }
+  return [...out.values()];
 }
 
 export function refusedStudy(rows: readonly Pick<RefusedEntry, 'reason' | 'outcomeR'>[]): RefusedStudyRow[] {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Candle } from '@tradeforger/core';
-import { gradeRefused, isReview, refusedReason, refusedStudy } from './refused.ts';
+import { gradeRefused, isReview, refusedReason, refusedStudy, uniqueRefusals } from './refused.ts';
 
 const T0 = Date.parse('2026-12-22T04:30:00Z'); // 10:00 IST
 const SQ = Date.parse('2026-12-22T09:35:00Z'); // 15:05 IST
@@ -62,5 +62,18 @@ describe('refusedStudy', () => {
     expect(rows.get('CLAUDE')).toEqual({ reason: 'CLAUDE', refused: 3, graded: 2, wouldHaveR: -0.25, winners: 1 });
     expect(rows.get('RR')).toMatchObject({ refused: 1, wouldHaveR: 0.9, winners: 1 });
     expect(rows.get('AI')).toMatchObject({ refused: 0, wouldHaveR: null });
+  });
+});
+
+describe('uniqueRefusals', () => {
+  const row = { at: T0, engine: 'equity' as const, symbol: 'NATIONALUM', side: 'SELL' as const, strategyId: 'SUPERTREND_MOMENTUM', reason: 'CLAUDE' as const, outcomeR: null };
+
+  it('counts a trade refused in LIVE and PAPER once, keeping the graded row', () => {
+    const graded = { ...row, at: T0 + 48_000, outcomeR: -1 };
+    expect(uniqueRefusals([row, graded])).toEqual([graded]);
+  });
+
+  it('keeps another day, another side and a reviewed setup apart', () => {
+    expect(uniqueRefusals([row, { ...row, at: T0 + 86_400_000 }, { ...row, side: 'BUY' as const }, { ...row, reason: 'REVIEW_OTHER' as const }])).toHaveLength(4);
   });
 });
