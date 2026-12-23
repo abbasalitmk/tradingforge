@@ -2325,6 +2325,11 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     }
     return null;
   };
+  // Against the NIFTY, the consensus must say CONFIRM itself: CAUTION, or no AI review at all, is not a confirmation.
+  const againstNifty = s.confirmFor?.includes('AGAINST_NIFTY') === true;
+  if (againstNifty && (!engine.auto.aiReview || ai.verdict !== 'CONFIRM')) {
+    return log('AI_BLOCKED', `against the NIFTY: needs the AI consensus and Claude to CONFIRM, consensus ${engine.auto.aiReview ? `said ${ai.verdict} — ${ai.rationale}` : 'is switched off'}`);
+  }
   const postAi = postAiBlocker('post-AI');
   if (postAi) return log('REJECTED', postAi);
 
@@ -2333,7 +2338,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   // REJECT blocks and CAUTION halves size when enforced; un-enforced PAPER tags CLAUDE_REJECT.
   let claudeSkippedReject = false;
   let claudeTag = '';
-  // A strategy outside the LIVE top N, or a flat NIFTY, trades only on Claude's CONFIRM, whatever `claudeMode` says.
+  // A strategy outside the LIVE top N, a flat NIFTY, or a trade against it, goes only on Claude's CONFIRM, whatever `claudeMode` says.
   const mustConfirm = engine.id === 'equity' && s.needsClaudeConfirm === true;
   if (engine.id === 'equity' && (mustConfirm || claudeAppliesTo(engine.auto.claudeMode, orderMode))) {
     const checked = claudeInputFor(engine, s, consensusLabel);
@@ -2369,6 +2374,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     const outside = [
       ...(s.confirmFor?.includes('UNRANKED') ? [`${s.primaryStrategyId} is outside the LIVE top ${engine.auto.liveTopStrategies}`] : []),
       ...(s.confirmFor?.includes('FLAT_NIFTY') ? ['NIFTY has no clear direction'] : []),
+      ...(againstNifty ? ['the trade is against the NIFTY'] : []),
     ].join(' and ');
     if (mustConfirm && (!cd.ok || cd.verdict !== 'CONFIRM')) {
       return log('AI_BLOCKED', `${outside}: needs Claude CONFIRM, got ${cd.ok ? `${cd.verdict} — ${cd.why}` : `no answer (${cd.why})`}`);
@@ -2378,7 +2384,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       claudeTag = ' · Claude n/a';
     } else {
       const levels = `entry ${cd.entry} · SL ${cd.stop} · target ${cd.target}`;
-      const claude = { verdict: cd.verdict, entry: cd.entry, stop: cd.stop, target: cd.target, codes: cd.codes, confidence: cd.confidence, enforced, ...(s.confirmFor?.includes('UNRANKED') ? { unranked: true } : {}), ...(s.confirmFor?.includes('FLAT_NIFTY') ? { flatNifty: true } : {}), ...(cd.contradicted?.length ? { contradicted: cd.contradicted } : {}) };
+      const claude = { verdict: cd.verdict, entry: cd.entry, stop: cd.stop, target: cd.target, codes: cd.codes, confidence: cd.confidence, enforced, ...(s.confirmFor?.includes('UNRANKED') ? { unranked: true } : {}), ...(s.confirmFor?.includes('FLAT_NIFTY') ? { flatNifty: true } : {}), ...(againstNifty ? { againstNifty: true } : {}), ...(cd.contradicted?.length ? { contradicted: cd.contradicted } : {}) };
       aiMeta = aiMeta
         ? { ...aiMeta, models: { ...(aiMeta.models ?? {}), [CLAUDE_MODEL]: cd.verdict }, claude }
         : { verdict: cd.verdict, grade: null, confidence: cd.confidence, enforced, models: { [CLAUDE_MODEL]: cd.verdict }, claude };

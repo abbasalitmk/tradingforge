@@ -21,7 +21,7 @@ const PRODUCTION = AutoConfigSchema.parse({
   // Every LIVE filter is checked here; aggressive PAPER's skips are tested on their own below.
   paperAggressive: false,
   // Pre-21-Dec-2026 caps and strict top-N.
-  claudeConfirmUnranked: false, paperMaxEntriesPerDay: 100, paperMaxOpenPositions: 40, paperMaxPerStrategy: 3, paperMaxSameSide: 20, paperMaxPerSector: 8,
+  claudeConfirmUnranked: false, againstNiftyClaude: false, paperMaxEntriesPerDay: 100, paperMaxOpenPositions: 40, paperMaxPerStrategy: 3, paperMaxSameSide: 20, paperMaxPerSector: 8,
 });
 
 const up = { side: 'BUY' as const, vwapSide: 'BUY' as const, emaSide: 'BUY' as const, close: 101, vwap: 100, ema20: 100.5, ema50: 99, adx: 28, reason: '15-min up' };

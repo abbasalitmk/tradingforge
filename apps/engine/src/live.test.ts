@@ -23,7 +23,7 @@ const equity: Target = { instrumentKey: 'NSE_EQ|X', symbol: 'X', fnoUnderlying: 
 const index: Target = { instrumentKey: 'NSE_FO|1', symbol: 'NIFTY', fnoUnderlying: true, cashTradeable: false };
 /** Aggressive PAPER off, so PAPER cases see every filter LIVE does. */
 // The pre-21-Dec-2026 caps and strict top-N, which most decision tests were written against.
-const LEGACY = { liveStrongOverride: true, claudeConfirmUnranked: false, paperMaxEntriesPerDay: 100, paperMaxOpenPositions: 40, paperMaxPerStrategy: 3, paperMaxSameSide: 20, paperMaxPerSector: 8 };
+const LEGACY = { againstNiftyClaude: false, liveStrongOverride: true, claudeConfirmUnranked: false, paperMaxEntriesPerDay: 100, paperMaxOpenPositions: 40, paperMaxPerStrategy: 3, paperMaxSameSide: 20, paperMaxPerSector: 8 };
 const on: AutoConfig = { ...DEFAULT_AUTO, ...LEGACY, enabled: true, paperAggressive: false };
 const paper = { mode: 'PAPER' as const, approved: () => false, entriesToday: 0 };
 /** LIVE with the approval gate satisfied, for the LIVE-only caps. */
@@ -83,7 +83,25 @@ describe('autonomous entry decision', () => {
     expect(decide(setup(), equity, on, live).blockers.join()).toContain('APPROVED');
   });
 
-  it('lets a flat NIFTY through only for Claude to CONFIRM, and keeps blocking trades against it (flatNiftyClaude)', () => {
+  it('lets a strong setup against the NIFTY through only for the AI consensus and Claude to CONFIRM (againstNiftyClaude)', () => {
+    const cfg = { ...on, marketFilter: true, marketStrongExempt: false, tradeSide: 'BOTH' as const, againstNiftyClaude: true, againstNiftyMinQuality: 75 };
+    for (const ctx of [liveOk, { ...liveOk, paperMirror: true }]) {
+      expect(decide(setup({ marketSide: 'SELL' }), equity, cfg, ctx)).toMatchObject({ blockers: [], needsClaudeConfirm: true, confirmFor: ['AGAINST_NIFTY'] });
+      expect(decide(setup({ side: 'SELL', stopLoss: 102, target: 96, bias: downBias, marketSide: 'BUY' }), equity, cfg, ctx)).toMatchObject({ blockers: [], confirmFor: ['AGAINST_NIFTY'] });
+      // Not strong: too low a quality, or a strategy against it.
+      expect(decide(setup({ marketSide: 'SELL', quality: 74 }), equity, cfg, ctx).blockers.join()).toContain('NIFTY is falling');
+      expect(decide(setup({ marketSide: 'SELL', conflicting: ['VWAP_PULLBACK'] }), equity, cfg, ctx).blockers.join()).toContain('NIFTY is falling');
+      // Every other rule still blocks, and unknown NIFTY data is never "against".
+      expect(decide(setup({ marketSide: 'SELL', rewardRisk: 1.4 }), equity, cfg, ctx).blockers).toEqual(['R:R 1.40 < 1.7']);
+      const noData = decide({ ...setup(), marketSide: undefined } as never, equity, cfg, ctx);
+      expect(noData.blockers.join()).toContain('NIFTY data unavailable');
+      // With the NIFTY: nothing extra needed. Off: blocked as before.
+      expect(decide(setup(), equity, cfg, ctx).needsClaudeConfirm).toBeUndefined();
+      expect(decide(setup({ marketSide: 'SELL' }), equity, { ...cfg, againstNiftyClaude: false }, ctx).blockers.join()).toContain('NIFTY is falling');
+    }
+  });
+
+  it('lets a flat NIFTY through only for Claude to CONFIRM (flatNiftyClaude)', () => {
     const cfg = { ...on, marketFilter: true, marketStrongExempt: false };
     for (const ctx of [liveOk, { ...liveOk, paperMirror: true }]) {
       const flat = decide(setup({ marketSide: null }), equity, cfg, ctx);

@@ -123,6 +123,26 @@ fi
 ssh "${SSH_OPTS[@]}" "${HOSTINGER_VPS_USER}@${HOSTINGER_VPS_HOST}" \
   "grep -q '^POSTGRES_PASSWORD=.\\+' ${TARGET_DIR}/.env || { sed -i '/^POSTGRES_PASSWORD=/d' ${TARGET_DIR}/.env; echo \"POSTGRES_PASSWORD=\$(openssl rand -hex 24)\" >> ${TARGET_DIR}/.env; echo '  ✓ Generated POSTGRES_PASSWORD on the VPS'; }"
 
+# 4b. A restart drops the engine while a real trade is open. Ask the engine
+# right before it, not earlier: on 23 Dec 2026 an order went in between.
+echo "  · Checking for open LIVE positions..."
+OPEN_LIVE=$(ssh "${SSH_OPTS[@]}" "${HOSTINGER_VPS_USER}@${HOSTINGER_VPS_HOST}" bash -s <<REMOTE_LIVE
+cd ${TARGET_DIR}
+[ -n "\$(docker compose ps -q --status running engine 2>/dev/null)" ] || { echo 0; exit 0; }
+T=\$(grep '^TF_ENGINE_TOKEN=' .env | cut -d= -f2-)
+curl -sf -m 20 -H "Authorization: Bearer \$T" http://127.0.0.1:4000/state | python3 -c '
+import json, sys
+e = json.load(sys.stdin)["engines"]
+print(sum(1 for x in e.values() for p in x.get("positions", []) if p.get("broker") not in (None, "PAPER") and p.get("state") != "CLOSED"))' || echo unknown
+REMOTE_LIVE
+)
+if [[ "$OPEN_LIVE" != "0" && "${ALLOW_LIVE_RESTART:-}" != "1" ]]; then
+  echo ""
+  echo "✗ Open LIVE positions: ${OPEN_LIVE}. Not restarting the engine; the code is synced but the old build keeps running."
+  echo "  Deploy again when they are closed, or set ALLOW_LIVE_RESTART=1 if it cannot wait."
+  exit 1
+fi
+
 # 5. Build and Run Containers on Hostinger
 echo "  · Rebuilding and launching Docker containers on Hostinger VPS..."
 ssh "${SSH_OPTS[@]}" "${HOSTINGER_VPS_USER}@${HOSTINGER_VPS_HOST}" \

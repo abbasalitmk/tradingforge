@@ -75,6 +75,8 @@ interface AutoConfig {
   claudeConfirmUnranked: boolean;
   claudeReviewBlocked: boolean;
   flatNiftyClaude: boolean;
+  againstNiftyClaude: boolean;
+  againstNiftyMinQuality: number;
   liveTopFill: boolean;
   paperMaxEntriesPerDay: number;
   paperMaxOpenPositions: number;
@@ -295,7 +297,7 @@ type Draft = Pick<AutoConfig,
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
-  | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'claudeReviewBlocked' | 'flatNiftyClaude' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'claudeReviewBlocked' | 'flatNiftyClaude' | 'againstNiftyClaude' | 'againstNiftyMinQuality' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
@@ -329,6 +331,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   claudeConfirmUnranked: a.claudeConfirmUnranked ?? true,
   claudeReviewBlocked: a.claudeReviewBlocked ?? true,
   flatNiftyClaude: a.flatNiftyClaude ?? true,
+  againstNiftyClaude: a.againstNiftyClaude ?? true, againstNiftyMinQuality: a.againstNiftyMinQuality ?? 75,
   liveTopFill: a.liveTopFill ?? true,
   paperMaxEntriesPerDay: a.paperMaxEntriesPerDay ?? 1000,
   paperMaxOpenPositions: a.paperMaxOpenPositions ?? 1000,
@@ -598,6 +601,8 @@ export default function AutoPilot({
       claudeConfirmUnranked: draft.claudeConfirmUnranked,
       claudeReviewBlocked: draft.claudeReviewBlocked,
       flatNiftyClaude: draft.flatNiftyClaude,
+      againstNiftyClaude: draft.againstNiftyClaude,
+      againstNiftyMinQuality: draft.againstNiftyMinQuality,
       liveTopFill: draft.liveTopFill,
       paperMaxEntriesPerDay: draft.paperMaxEntriesPerDay,
       paperMaxOpenPositions: draft.paperMaxOpenPositions,
@@ -810,6 +815,7 @@ export default function AutoPilot({
                 ['rankPriorTrades', 'Ranking: 12-month study weight (trades)', 0, 500, 1, 'the study counts as this many trades in the ranking, so a few lucky paper trades cannot outrank a year of evidence; 0 = paper only'],
                 ['liveStrongMinQuality', 'LIVE strong setup: min quality', 0, 100, 1, 'a setup this good, with the agreement below and none against, trades LIVE even outside the top N'],
                 ['marketExemptSize', 'Strong entry vs NIFTY: size multiple', 0.1, 1, 0.05, 'size of a strong entry that trades against the NIFTY direction (1 = full size)'],
+                ['againstNiftyMinQuality', 'Against NIFTY on AI + Claude CONFIRM: min quality', 0, 100, 1, 'setup quality needed before the AI consensus and Claude are asked about a trade against the NIFTY'],
                 ['marketExemptMinQuality', 'Strong entry vs NIFTY: min quality', 0, 100, 1, 'setup quality at or above which the NIFTY direction alone never blocks an entry'],
                 ['marketExemptMinAgreeing', 'Strong entry vs NIFTY: strategies agreeing', 0, 10, 1, 'other strategies that must agree (none may disagree); 0 = quality alone'],
                 ['liveStrongMinAgreeing', 'LIVE strong setup: strategies agreeing', 0, 10, 1, 'other strategies that must agree for a strong setup (none may disagree)'],
@@ -932,8 +938,12 @@ export default function AutoPilot({
                 Outside top {draft.liveTopStrategies}: Claude CONFIRM {(draft.claudeConfirmUnranked ?? true) ? 'on' : 'off'}
               </Chip>
               <Chip on={draft.flatNiftyClaude ?? true} onClick={() => setDraft({ ...draft, flatNiftyClaude: !(draft.flatNiftyClaude ?? true) })}
-                title="When the NIFTY has no clear direction, an equity setup that passes every other rule trades only if Claude answers CONFIRM. PAPER and LIVE alike. Off: a flat NIFTY blocks all trend entries. Trades against the NIFTY stay blocked either way">
+                title="When the NIFTY has no clear direction, an equity setup that passes every other rule trades only if Claude answers CONFIRM. PAPER and LIVE alike. Off: a flat NIFTY blocks all trend entries">
                 Flat NIFTY: {(draft.flatNiftyClaude ?? true) ? 'trade on Claude CONFIRM' : 'blocked'}
+              </Chip>
+              <Chip on={draft.againstNiftyClaude ?? true} onClick={() => setDraft({ ...draft, againstNiftyClaude: !(draft.againstNiftyClaude ?? true) })}
+                title={`A strong equity setup against the NIFTY direction (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every other rule trades only if both the AI consensus and Claude answer CONFIRM. PAPER and LIVE alike. Off: always blocked`}>
+                Strong vs NIFTY: {(draft.againstNiftyClaude ?? true) ? 'trade if AI + Claude CONFIRM' : 'blocked'}
               </Chip>
               <Chip on={draft.claudeReviewBlocked ?? true} onClick={() => setDraft({ ...draft, claudeReviewBlocked: !(draft.claudeReviewBlocked ?? true) })}
                 title="Claude also gives its opinion on good equity setups that only a market rule blocks (NIFTY direction, 15-min or daily trend, R:R just under the minimum). Never traded: the verdict is recorded and checked later against what the stock did">

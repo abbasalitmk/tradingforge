@@ -67,7 +67,12 @@ export interface ClaudeStudyRow {
   sumR: number;
 }
 
-type ModeFilter = 'LIVE' | 'PAPER' | 'ALL';
+type ModeFilter = 'LIVE' | 'PAPER' | 'REVIEW' | 'ALL';
+
+const inFilter = (e: ClaudeLogEntry, f: ModeFilter): boolean =>
+  f === 'ALL' || (f === 'REVIEW' ? e.outcome === 'REVIEW' : e.outcome !== 'REVIEW' && e.mode === f);
+
+const FILTER_LABEL: Record<ModeFilter, string> = { LIVE: 'LIVE entries', PAPER: 'PAPER entries', REVIEW: 'Opinions only', ALL: 'All' };
 
 const VERDICT_COLOR: Record<NonNullable<ClaudeLogEntry['verdict']>, string> = {
   CONFIRM: 'var(--ok)',
@@ -112,7 +117,7 @@ function Result({ e }: { e: ClaudeLogEntry }) {
       : e.outcome === 'AI_BLOCKED'
         ? (e.verdict === null ? ['Blocked · no answer', 'var(--danger)'] : ['Blocked by Claude', 'var(--danger)'])
         : e.outcome === 'REVIEW'
-          ? ['Review only · not traded', 'var(--muted)']
+          ? ['Opinion only · a rule had already blocked it', 'var(--muted)']
           : ['Rejected by a later check', 'var(--warn)'];
   return (
     <div title={e.detail ?? undefined}>
@@ -182,7 +187,7 @@ export default function ClaudePanel({
     onToast(`✓ Claude verification: ${MODE_LABEL[r.data.claudeMode]} — applied from the next entry`);
   };
 
-  const shown = filter === 'ALL' ? entries : entries.filter((e) => e.mode === filter);
+  const shown = entries.filter((e) => inFilter(e, filter));
   const count = (v: ClaudeLogEntry['verdict']) => shown.filter((e) => e.verdict === v).length;
   const active = server.current?.claudeMode ?? 'OFF';
 
@@ -195,9 +200,9 @@ export default function ClaudePanel({
       subtitle="Checks every equity entry's entry price, stop loss and target against the last hour of 5-min bars and the market before the order. REJECT blocks, CAUTION halves size; the consensus models keep running alongside. F&O is never checked."
       right={
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-          {(['LIVE', 'PAPER', 'ALL'] as const).map((m) => (
+          {(['LIVE', 'PAPER', 'REVIEW', 'ALL'] as const).map((m) => (
             <button key={m} type="button" onClick={() => setFilter(m)} style={tabStyle(filter === m)}>
-              {m === 'ALL' ? `All (${entries.length})` : `${m} (${entries.filter((e) => e.mode === m).length})`}
+              {FILTER_LABEL[m]} ({entries.filter((e) => inFilter(e, m)).length})
             </button>
           ))}
         </div>
@@ -273,7 +278,7 @@ export default function ClaudePanel({
       )}
 
       {shown.length === 0 ? (
-        <Note>No {filter === 'ALL' ? '' : `${filter} `}entries verified by Claude since the engine started.</Note>
+        <Note>{filter === 'REVIEW' ? 'No opinions on blocked setups' : `No ${filter === 'ALL' ? '' : `${filter} `}entries verified by Claude`} since the engine started.{filter !== 'REVIEW' && filter !== 'ALL' && entries.some((e) => e.outcome === 'REVIEW') ? ' Setups a rule had already blocked are under "Opinions only".' : ''}</Note>
       ) : (
         <div style={{ overflowX: 'auto', maxHeight: 420 }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 980 }}>
