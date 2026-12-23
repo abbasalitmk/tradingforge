@@ -74,6 +74,22 @@ describe('market direction and relative strength', () => {
     expect(marketDirection(dipped, { requireAboveOpen: true })).toBeNull();
   });
 
+  it('on the 5-min chart sees a turn the 15-min EMAs still miss', () => {
+    const fall = trending(3, -0.1, 200).map((c) => ({ ...c, volume: 0 }));
+    const last = fall[fall.length - 1]!;
+    const DAY = 86_400_000;
+    const open = fall[fall.length - 75]!;
+    // The next session climbs steadily from its open.
+    const rise = Array.from({ length: 36 }, (_, i) => {
+      const c = last.close + 0.1 * (i + 1);
+      return { ts: open.ts + DAY + i * 300_000, open: c - 0.1, high: c, low: c - 0.1, close: c, volume: 0 };
+    });
+    const bars = [...fall, ...rise];
+    expect(marketDirection(bars, { requireAboveOpen: true, trend: '15M' })).toBeNull();
+    expect(marketDirection(bars, { requireAboveOpen: true, trend: '5M' })).toBe('BUY');
+    expect(marketDirection(fall, { trend: '5M' })).toBe('SELL');
+  });
+
   it('measures the day change from the previous session close', () => {
     const bars = trending(2, 0.1);
     const prevClose = bars[74]!.close;

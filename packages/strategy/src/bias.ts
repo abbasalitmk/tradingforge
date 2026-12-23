@@ -70,6 +70,14 @@ export function trendBias15(closed5m: readonly Candle[], minAdx = BIAS_MIN_ADX):
   return { ...base, side: null, reason: `15-min mixed: ${vwapNote}, EMA20 ${e20 > e50 ? 'above' : 'below'} EMA50` };
 }
 
+/** Which way EMA20 sits against EMA50 on the 5-minute chart. */
+function emaSide5(closed5m: readonly Candle[]): Side | null {
+  const closes = closed5m.map((c) => c.close);
+  const e20 = latest(ema(closes, 20));
+  const e50 = latest(ema(closes, 50));
+  return e20 === null || e50 === null || e20 === e50 ? null : e20 > e50 ? 'BUY' : 'SELL';
+}
+
 /**
  * The market's direction today, from the index's closed 5-minute bars: up
  * when its 15-minute EMA20 is over EMA50, down on the mirror. Professionals
@@ -79,12 +87,16 @@ export function trendBias15(closed5m: readonly Candle[], minAdx = BIAS_MIN_ADX):
  * It is the main source of "no clear direction", but over 20 months of NSE
  * data (Mar 2025 – Nov 2026) entries taken with it did better in 3 of 4
  * periods (−0.196R vs −0.226R a trade), so live runs with it on.
+ *
+ * `trend: '5M'` reads the same two EMAs on the 5-minute chart. The 15-minute
+ * ones still carry yesterday: on 23 Dec 2026 the NIFTY rose from 12:30 to its
+ * day high and they never turned. See `marketTrend` in the engine config.
  */
-export function marketDirection(closed5m: readonly Candle[], o: { requireAboveOpen?: boolean } = {}): Side | null {
+export function marketDirection(closed5m: readonly Candle[], o: { requireAboveOpen?: boolean; trend?: '5M' | '15M' } = {}): Side | null {
   const last = closed5m[closed5m.length - 1];
   if (!last) return null;
   const open = closed5m[sessionStartIndex(closed5m)]!.open;
-  const { emaSide } = trendBias15(closed5m);
+  const emaSide = o.trend === '5M' ? emaSide5(closed5m) : trendBias15(closed5m).emaSide;
   const withOpen = (side: Side): boolean => !o.requireAboveOpen || (side === 'BUY' ? last.close > open : last.close < open);
   if (emaSide === 'BUY' && withOpen('BUY')) return 'BUY';
   if (emaSide === 'SELL' && withOpen('SELL')) return 'SELL';

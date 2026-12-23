@@ -434,6 +434,22 @@ Base = EQ intraday PAPER trades Dec 1–21 that pass every current LIVE filter a
 - **Why trades lose (equity PAPER, 129 trades that fit today's rules, `-0.105R`):** 38 stop-outs cost ₹1.54 lakh, 17 of them never moved 0.2R our way. `ORB_SUPERTREND` `-0.40R` (18), 10:00 hour `-0.25R` (68), BUY `-0.21R` (90) against SELL `+0.13R` (39). Not acted on: small samples cut after the fact; grade on new trades first.
 - **Correction:** the first replay today graded winners with R:R 0 as ₹0 (272 cases). Corrected in the figures above.
 - **Known, left alone:** `SUPERTREND_MOMENTUM` uses the SuperTrend line as its trigger, so 530 of 1,779 setups read as chased; only 4 were blocked by that alone (`-0.61R`).
+- **Change 11 (deployed after the close; owner: "improve the strategies and the auto, Claude and AI decisions, don't miss better entries"): `marketTrend: '5M'`.**
+  - *Why:* NIFTY rose from 12:30 to its day high, yet the 15-min EMA20/50 stayed down all day, so the rule said "no clear direction" and blocked every long. 13 of the day's 20 refused ideas were NIFTY blocks; they were worth about `+3.5R` gross by 14:39.
+  - *Test:* 58 sessions (29 Sep – 23 Dec), 270 stocks, today's rules, 5-min bars, net of 0.1% charges, trailing exits. 12 direction rules compared.
+
+    | Top-list entries | n | Avg R | First 29 days | Last 29 days |
+    |---|---|---|---|---|
+    | 15-min EMA20/50 + open (old) | 76 | `+0.105` | `+0.14` | `+0.06` |
+    | **5-min EMA20/50 + open (new)** | 82 | `+0.260` | `+0.14` | `+0.38` |
+    | 15-min EMA9/21 + open | 84 | `+0.238` | `+0.16` | `+0.32` |
+    | No NIFTY rule | 209 | `+0.048` | `-0.02` | `+0.12` |
+
+    Added trades `+0.47R` (19), dropped trades `-0.31R` (13); better on 13 days, worse on 6; `+5.3R` better without its best 3 days. Over all strategies the gain is smaller and not certain (`+0.026R` to `+0.073R`).
+  - *Whole policy (top list, plus others on Claude CONFIRM):* 132 trades, 2.3 a day, `+0.20R` (se 0.10), 9 days without a trade. Optimistic: the stocks and the top list are today's, so expect less.
+  - *Hypothesis to grade:* top-list entries stay above `+0.10R` over the next 30 trades. Going back is one switch (`15M`).
+- **Claude graded on 459 past setups (USD 0.24):** with the NIFTY and outside the top list, CONFIRM `+0.10R` (55), CAUTION `-0.15R` (47): the CONFIRM requirement stays. Flat NIFTY CONFIRM `-0.02R` (60), against it `-0.15R` (62): `flatNiftyClaude` and `againstNiftyClaude` stay off. Re-plans, 511 setups: 24 filled at `+0.03R`, the same setups at their own levels `-0.50R`: break-even, kept at 2 LIVE a day.
+- **Rules re-checked on the 58 sessions, setups blocked by one rule alone:** stop too close `-0.11R` (1,073), R:R `-0.02R` (466), chased `-0.21R` (18), daily trend `+0.06R` (88, last half `-0.16R`), 15-min trend `+0.11R` (58, last half `-0.09R`). None is worth removing.
 - **Tested and NOT adopted:**
   - *Block when Gemini and Groq both REJECT:* 82 replayed setups asked live: both REJECT `+0.53R` (12, se 0.35), all others `-0.23R` (70); Gemini CONFIRM `-0.24R` (59). It would have blocked winners. INTEGRIS got three different answer pairs in ten minutes. Groq also allows only ~100 requests a day.
   - *Overshoot limit on Claude's pullback entries:* the stop must still be ≥ 0.85% away at the live price and the planned stops are 0.90–0.96% (median 0.93%), so an overshoot past ~0.1% already drops the plan.

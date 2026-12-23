@@ -124,6 +124,14 @@ export const AutoConfigSchema = z.object({
    */
   marketAboveOpen: z.boolean().default(true),
   /**
+   * The chart whose EMA20/50 give the NIFTY's direction. 5M since 23 Dec 2026:
+   * replaying 58 sessions (270 stocks, today's rules), entries led by the LIVE
+   * top list made +0.26R (82) with it and +0.11R (76) with 15M; the trades it
+   * adds made +0.47R (19), the ones it drops -0.31R (13). All of the gain came
+   * in the second 29 sessions; the first 29 were level.
+   */
+  marketTrend: z.enum(['5M', '15M']).default('5M'),
+  /**
    * Strong stocks on a directionless market: when the NIFTY has no clear
    * direction, a trend entry in a stock at least this % ahead of it today
    * (behind it, for a short) still passes the market filter — it is moving on
@@ -574,6 +582,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   minStopPct: 0.85,
   stopClusterGuard: true,
   marketFilter: true,
+  marketTrend: '5M',
   marketAboveOpen: true,
   marketFlatRsPct: MARKET_FLAT_RS_DEFAULT,
   marketAgainstRsPct: MARKET_AGAINST_RS_DEFAULT,
@@ -2355,18 +2364,18 @@ export class LiveAnalyzer {
     this.closedCache = sharedClosedCache ?? new Map();
   }
 
-  private marketContext(now: number, requireAboveOpen: boolean): { marketSide: Side | null | undefined; marketChange: number | null } {
+  private marketContext(now: number, requireAboveOpen: boolean, trend: AutoConfig['marketTrend']): { marketSide: Side | null | undefined; marketChange: number | null } {
     if (!this.src.market) return { marketSide: undefined, marketChange: null };
     const raw = this.src.market();
     const closed = raw.length > 0 && raw[raw.length - 1]!.ts + BAR_MS <= now
       ? raw
       : raw.filter((c) => c.ts + BAR_MS <= now);
     if (closed.length === 0) return { marketSide: undefined, marketChange: null };
-    const key = `${closed.length}|${closed[closed.length - 1]!.ts}|${requireAboveOpen ? 1 : 0}`;
+    const key = `${closed.length}|${closed[closed.length - 1]!.ts}|${requireAboveOpen ? 1 : 0}|${trend}`;
     if (this.marketCache && this.marketCache.key === key) {
       return { marketSide: this.marketCache.marketSide, marketChange: this.marketCache.marketChange };
     }
-    const marketSide = marketDirection(closed, { requireAboveOpen });
+    const marketSide = marketDirection(closed, { requireAboveOpen, trend });
     const marketChange = intradayChangePct(closed) ?? dayChangePct(closed);
     this.marketCache = { key, marketSide, marketChange };
     return { marketSide, marketChange };
@@ -2625,7 +2634,7 @@ export class LiveAnalyzer {
     const timeBucket5m = Math.floor(nowMins / 5);
     const paramsKey = JSON.stringify(params);
     const stratKey = strategies && strategies.length > 0 ? strategies.join(',') : '*';
-    const { marketSide, marketChange } = this.marketContext(now, cfg.marketAboveOpen);
+    const { marketSide, marketChange } = this.marketContext(now, cfg.marketAboveOpen, cfg.marketTrend);
     const out: LiveAnalysis[] = [];
     const seen = new Set<string>();
 
@@ -2662,7 +2671,7 @@ export class LiveAnalyzer {
     const timeBucket5m = Math.floor(nowMins / 5);
     const paramsKey = JSON.stringify(params);
     const stratKey = strategies && strategies.length > 0 ? strategies.join(',') : '*';
-    const { marketSide, marketChange } = this.marketContext(now, cfg.marketAboveOpen);
+    const { marketSide, marketChange } = this.marketContext(now, cfg.marketAboveOpen, cfg.marketTrend);
     const out: LiveAnalysis[] = [];
     const seen = new Set<string>();
     let missesSinceYield = 0;
