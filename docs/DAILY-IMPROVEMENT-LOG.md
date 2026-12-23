@@ -425,7 +425,7 @@ Base = EQ intraday PAPER trades Dec 1–21 that pass every current LIVE filter a
   - **No entries on a stock whose morning is not loaded** (`pricesIncomplete`), PAPER and LIVE.
   - `refusedStudy` counts a trade refused in LIVE and PAPER once (`uniqueRefusals`).
 - **Tested and NOT adopted:**
-  - *Block when Gemini and Groq both REJECT:* 57 replayed setups asked live: both REJECT `+0.61R` (9, se 0.40), all others `-0.37R` (48); Gemini CONFIRM `-0.43R` (37). It would have blocked winners. INTEGRIS got three different answer pairs in ten minutes. Groq also allows only ~100 requests a day.
+  - *Block when Gemini and Groq both REJECT:* 82 replayed setups asked live: both REJECT `+0.53R` (12, se 0.35), all others `-0.23R` (70); Gemini CONFIRM `-0.24R` (59). It would have blocked winners. INTEGRIS got three different answer pairs in ten minutes. Groq also allows only ~100 requests a day.
   - *Overshoot limit on Claude's pullback entries:* the stop must still be ≥ 0.85% away at the live price and the planned stops are 0.90–0.96% (median 0.93%), so an overshoot past ~0.1% already drops the plan.
   - *Bounce entry (wait for a 5-min close back above the pullback level):* `+0.13R` over 7 with the 1.7 R:R rule, `+0.25R` over 15 at R:R 1.2, against `+0.05R` over 30 for the resting order. Promising, too few; re-test with ≥ 40 fills.
   - *A lead strategy hiding another:* 3 cases in 8 days, none in the top 10. Left alone.
