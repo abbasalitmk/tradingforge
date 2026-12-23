@@ -83,14 +83,37 @@ describe('autonomous entry decision', () => {
     expect(decide(setup(), equity, on, live).blockers.join()).toContain('APPROVED');
   });
 
+  it('lets a flat NIFTY through only for Claude to CONFIRM, and keeps blocking trades against it (flatNiftyClaude)', () => {
+    const cfg = { ...on, marketFilter: true, marketStrongExempt: false };
+    for (const ctx of [liveOk, { ...liveOk, paperMirror: true }]) {
+      const flat = decide(setup({ marketSide: null }), equity, cfg, ctx);
+      expect(flat).toMatchObject({ blockers: [], needsClaudeConfirm: true, confirmFor: ['FLAT_NIFTY'] });
+      // Every other rule still blocks.
+      expect(decide(setup({ marketSide: null, rewardRisk: 1.4 }), equity, cfg, ctx).blockers).toEqual(['R:R 1.40 < 1.7']);
+      // Against, or with no NIFTY data at all: blocked, no Claude.
+      const against = decide(setup({ marketSide: 'SELL' }), equity, cfg, ctx);
+      expect(against.blockers.join()).toContain('NIFTY is falling');
+      expect(against.needsClaudeConfirm).toBeUndefined();
+      const noData = decide({ ...setup(), marketSide: undefined } as never, equity, cfg, ctx);
+      expect(noData.blockers.join()).toContain('NIFTY data unavailable');
+      // With the NIFTY: no Claude needed.
+      expect(decide(setup(), equity, cfg, ctx).needsClaudeConfirm).toBeUndefined();
+      // Off: a flat NIFTY blocks as before.
+      expect(decide(setup({ marketSide: null }), equity, { ...cfg, flatNiftyClaude: false }, ctx).blockers.join()).toContain('no clear direction');
+    }
+    // Outside the top N on a flat NIFTY: one CONFIRM covers both reasons.
+    const both = decide(setup({ marketSide: null }), equity, { ...cfg, claudeConfirmUnranked: true }, { ...liveOk, approved: () => false, paperLive: () => false });
+    expect(both).toMatchObject({ blockers: [], confirmFor: ['UNRANKED', 'FLAT_NIFTY'] });
+  });
+
   it('marks a setup only market-context rules block for a Claude review, and never makes it eligible', () => {
     const cfg = { ...on, marketFilter: true, marketStrongExempt: false };
-    const flat = decide(setup({ marketSide: null }), equity, cfg, liveOk);
-    expect(flat.blockers).toHaveLength(1);
-    expect(flat.contextBlocked).toEqual(['MARKET']);
-    expect(claudeReviewable({ ...flat, eligible: false })).toBe(true);
+    const against = decide(setup({ marketSide: 'SELL' }), equity, cfg, liveOk);
+    expect(against.blockers).toHaveLength(1);
+    expect(against.contextBlocked).toEqual(['MARKET']);
+    expect(claudeReviewable({ ...against, eligible: false })).toBe(true);
     // A hard blocker as well (quality): not worth a review.
-    const weak = decide(setup({ marketSide: null, quality: 40 }), equity, cfg, liveOk);
+    const weak = decide(setup({ marketSide: 'SELL', quality: 40 }), equity, cfg, liveOk);
     expect(weak.contextBlocked).toBeUndefined();
     expect(claudeReviewable({ ...weak, eligible: false })).toBe(false);
     // A rule outside the reviewed ones (stop floor) is not reviewed either.

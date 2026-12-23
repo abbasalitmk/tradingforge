@@ -58,6 +58,8 @@ export interface ClaudeEntryInput {
   readonly day?: { readonly open: number; readonly high: number; readonly low: number } | null;
   readonly htfSide?: Side | null;
   readonly marketSide?: Side | null;
+  /** The NIFTY is known and has no clear direction (`marketSide` null alone means unknown). */
+  readonly marketFlat?: boolean;
   readonly dailyTrend?: Side | null;
   readonly relStrengthPct?: number | null;
   readonly sectorGreenPct?: number | null;
@@ -105,7 +107,7 @@ export function claudeEntryPayload(x: ClaudeEntryInput): string {
     dr: x.dayRangePos != null ? r2(x.dayRangePos) : null,
     dy: x.day ? [r2(x.day.open), r2(x.day.high), r2(x.day.low)] : null,
     htf: x.htfSide ?? null,
-    mkt: x.marketSide ?? null,
+    mkt: x.marketSide ?? (x.marketFlat ? 'FLAT' : null),
     dt: x.dailyTrend ?? null,
     rs: x.relStrengthPct != null ? r2(x.relStrengthPct) : null,
     sec: x.sectorGreenPct != null ? Math.round(x.sectorGreenPct) : null,
@@ -166,7 +168,7 @@ type ClaudeReply = z.infer<typeof replySchema>;
 export const CLAUDE_SYSTEM_PROMPT = `You verify intraday equity entries for an automated NSE trading engine before an order is placed. A deterministic engine already generated the setup and enforced its hard rules; other models already voted. Your job is to check the three price levels against the recent bars and the market context, catch what fixed rules miss, and answer in the required JSON only.
 
 Input keys (prices in rupees; missing keys mean unknown, ignore them):
-s symbol; d side (BUY = long, SELL = short); st strategy id; t time IST; e entry (live executable price); sl stop loss; tg target; rr reward:risk; rk stop distance as % of entry; q setup quality 0-100; ag/cf strategies agreeing/conflicting; a5 5-min ATR; da daily ATR (average day range); vw (price - session VWAP) / 5-min ATR, signed; dr position in today's range (0 = day low, 1 = day high); dy today's [open, high, low]; htf 15-min trend side; mkt NIFTY direction now; dt stock's daily trend; rs stock day % minus NIFTY day %; sec % of same-sector peers green today; mr first-hour range / daily ATR; chop two-sided chop reason; tags LIVE filters this setup fails (PAPER or review-only setups); ens other models' consensus "VERDICT grade agree/total"; rec strategy record [closed trades, average R, profit factor]; b last 5-min bars [open, high, low, close, volume in thousands], oldest first, the last bar may still be forming.
+s symbol; d side (BUY = long, SELL = short); st strategy id; t time IST; e entry (live executable price); sl stop loss; tg target; rr reward:risk; rk stop distance as % of entry; q setup quality 0-100; ag/cf strategies agreeing/conflicting; a5 5-min ATR; da daily ATR (average day range); vw (price - session VWAP) / 5-min ATR, signed; dr position in today's range (0 = day low, 1 = day high); dy today's [open, high, low]; htf 15-min trend side; mkt NIFTY direction now (FLAT = no clear direction: neutral, not against the trade, so the stock's own bars must carry it); dt stock's daily trend; rs stock day % minus NIFTY day %; sec % of same-sector peers green today; mr first-hour range / daily ATR; chop two-sided chop reason; tags LIVE filters this setup fails (PAPER or review-only setups); ens other models' consensus "VERDICT grade agree/total"; rec strategy record [closed trades, average R, profit factor]; b last 5-min bars [open, high, low, close, volume in thousands], oldest first, the last bar may still be forming.
 
 Checks:
 1. Entry (e): OK when the fill is at or shortly after the trigger with room left. An entry at today's high (BUY) or low (SELL) with the NIFTY behind it is strength, not a chase: mark it OK unless the bars show the move turning. LATE when the move is visibly spent: the last bars print wicks against the trade or a reversal bar at the extreme, or the trade goes against the NIFTY after a spike. BAD when the entry is on the wrong side of the stop, or the target is already hit.

@@ -305,6 +305,13 @@ export const AutoConfigSchema = z.object({
    */
   claudeReviewBlocked: z.boolean().default(true),
   /**
+   * With `marketFilter` on and the NIFTY flat (no clear direction), an equity
+   * intraday setup that passes every other rule trades only when Claude answers
+   * CONFIRM (owner, 23 Dec 2026). PAPER and LIVE alike. Against the NIFTY stays
+   * blocked. Off: a flat NIFTY blocks both sides, as before.
+   */
+  flatNiftyClaude: z.boolean().default(true),
+  /**
    * Always fill the top `liveTopStrategies` by performance (owner, 21 Dec 2026):
    * after the qualified (net-profitable) strategies, the next best by ranking
    * score with at least `liveTopMinTrades` trades take the remaining slots. The
@@ -583,6 +590,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMirrorLive: true,
   claudeConfirmUnranked: true,
   claudeReviewBlocked: true,
+  flatNiftyClaude: true,
   liveTopFill: true,
   paperMaxOpenPositions: 1000,
   paperMaxPerStrategy: 1000,
@@ -1202,6 +1210,9 @@ export function modeForSegments(s: AutoConfig['segments']): 'INTRADAY' | 'SWING'
 
 export type Route = 'EQ_INTRADAY' | 'EQ_SWING' | 'FNO';
 
+/** Why a setup trades only on Claude's CONFIRM. */
+export type ConfirmFor = 'UNRANKED' | 'FLAT_NIFTY';
+
 export interface LiveSetup extends HybridSetup {
   /** Since when this side + lead strategy has held continuously. */
   readonly stableSince: number;
@@ -1238,8 +1249,10 @@ export interface LiveSetup extends HybridSetup {
   paperSkipped?: PaperSkip[];
   /** Strong enough to trade against the NIFTY direction, at `marketExemptSize` (see `marketStrongExempt`). */
   marketExempt?: boolean;
-  /** Led by a strategy outside the LIVE top N: trades only on Claude CONFIRM (`claudeConfirmUnranked`). */
+  /** Trades only on Claude CONFIRM; `confirmFor` says why. */
   needsClaudeConfirm?: boolean;
+  /** Led by a strategy outside the LIVE top N (`claudeConfirmUnranked`), and/or the NIFTY is flat (`flatNiftyClaude`). */
+  confirmFor?: ConfirmFor[];
   /** Set only when market-context rules are ALL that blocks it: which ones (see `claudeReviewable`). */
   contextBlocked?: PaperSkip[];
 }
@@ -1734,7 +1747,7 @@ export function decide(
   target: Target,
   cfg: AutoConfig,
   ctx: DecisionContext,
-): { route: Route | null; blockers: string[]; paperSkipped?: PaperSkip[]; marketExempt?: boolean; needsClaudeConfirm?: boolean; contextBlocked?: PaperSkip[] } {
+): { route: Route | null; blockers: string[]; paperSkipped?: PaperSkip[]; marketExempt?: boolean; needsClaudeConfirm?: boolean; confirmFor?: ConfirmFor[]; contextBlocked?: PaperSkip[] } {
   const blockers: string[] = [];
   /** Blocks that came from a market-context rule, to tell them from hard ones. */
   const contextCodes = new Set<PaperSkip>();
@@ -1786,7 +1799,10 @@ export function decide(
     && setup.quality >= cfg.marketExemptMinQuality
     && setup.agreeing.length >= cfg.marketExemptMinAgreeing
     && setup.conflicting.length === 0;
-  if (!marketExempt) context('MARKET', marketHit);
+  // A flat NIFTY is not a trade against it: Claude's CONFIRM may let it through (LIVE rules only).
+  const flatNifty = !marketExempt && marketHit.length > 0 && setup.marketSide === null
+    && cfg.flatNiftyClaude && ctx.mode === 'LIVE' && route === 'EQ_INTRADAY';
+  if (!marketExempt && !flatNifty) context('MARKET', marketHit);
   context('REL_STRENGTH', marketBlockers(setup, target, { ...filterCfg, marketFilter: false }));
   context('ENTRY_LOCATION', [entryLocationBlocker(setup, filterCfg)]);
   context('JUMPY_DAY', [jumpyDayBlocker(setup.style, route, target)]);
@@ -1843,9 +1859,10 @@ export function decide(
   const rankKey: RankCategory = route === 'FNO' ? 'FNO' : setup.style;
   const strong = isStrongSetup(setup, cfg, ctx, rankKey);
   const stratBlocks = strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, strong);
-  const needsClaudeConfirm = stratBlocks.length > 0 && claudeMayRescue(route, cfg, ctx)
+  const unranked = stratBlocks.length > 0 && claudeMayRescue(route, cfg, ctx)
     && strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, strong, true).length === 0;
-  if (!needsClaudeConfirm) blockers.push(...stratBlocks);
+  if (!unranked) blockers.push(...stratBlocks);
+  const confirmFor: ConfirmFor[] = [...(unranked ? ['UNRANKED' as const] : []), ...(flatNifty ? ['FLAT_NIFTY' as const] : [])];
   const dailyCap = paperCaps ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
   if (ctx.entriesToday >= dailyCap) blockers.push(`daily entry cap ${dailyCap} reached`);
   if (setup.style === 'INTRADAY' && route !== 'FNO' && ctx.minutesIst !== undefined && ctx.minutesIst < 565) {
@@ -1904,7 +1921,7 @@ export function decide(
   const uniqueSkipped = skipped.length > 0 ? [...new Set(skipped)] : undefined;
   return {
     route, blockers, ...(uniqueSkipped ? { paperSkipped: uniqueSkipped } : {}), ...(marketExempt ? { marketExempt } : {}),
-    ...(needsClaudeConfirm ? { needsClaudeConfirm } : {}),
+    ...(confirmFor.length > 0 ? { needsClaudeConfirm: true, confirmFor } : {}),
     ...(contextCount > 0 && contextCount === blockers.length ? { contextBlocked: [...contextCodes] } : {}),
   };
 }
@@ -2496,6 +2513,7 @@ export class LiveAnalyzer {
           ...(d.paperSkipped ? { paperSkipped: d.paperSkipped } : {}),
           ...(d.marketExempt ? { marketExempt: true } : {}),
           ...(d.needsClaudeConfirm ? { needsClaudeConfirm: true } : {}),
+          ...(d.confirmFor ? { confirmFor: d.confirmFor } : {}),
           ...(d.contextBlocked ? { contextBlocked: d.contextBlocked } : {}),
         });
       }

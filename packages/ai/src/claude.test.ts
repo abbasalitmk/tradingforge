@@ -90,6 +90,15 @@ describe('contradictedCodes', () => {
   });
 });
 
+describe('a flat NIFTY', () => {
+  it('is sent as FLAT, and unknown is left out', () => {
+    const base = { symbol: 'X', side: 'BUY', strategyId: 'S', minutesIst: 600, entry: 100, stop: 99, target: 102, rewardRisk: 2, quality: 80, agreeing: 0, conflicting: 0, bars: [] } as ClaudeEntryInput;
+    expect(JSON.parse(claudeEntryPayload({ ...base, marketSide: null, marketFlat: true })).mkt).toBe('FLAT');
+    expect(JSON.parse(claudeEntryPayload({ ...base, marketSide: null })).mkt).toBeUndefined();
+    expect(JSON.parse(claudeEntryPayload({ ...base, marketSide: 'SELL' })).mkt).toBe('SELL');
+  });
+});
+
 describe('stops near the engine floor', () => {
   const sell = { side: 'SELL' as const, marketSide: 'SELL' as const, htfSide: null, dailyTrend: null };
 
