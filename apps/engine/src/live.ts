@@ -2044,6 +2044,8 @@ export function restateTarget(s: HybridSetup, r: number, opts?: TargetRestateOpt
   const extraReasons: string[] = [];
   let adrCapped = false;
   let adrExhausted = false;
+  let adrMoved = 0;
+  let adrLimit = 0;
   if (opts?.maxDailyAtrMultiple && opts.maxDailyAtrMultiple > 0 && opts.dailyAtr && opts.dailyAtr > 0 && opts.dayOpen && opts.dayOpen > 0) {
     const timeScale = opts.sessionMinutesLeft != null && opts.sessionMinutesLeft > 0 && opts.sessionMinutesLeft < 225
       ? Math.max(0.5, opts.sessionMinutesLeft / 225)
@@ -2053,6 +2055,8 @@ export function restateTarget(s: HybridSetup, r: number, opts?: TargetRestateOpt
     if (dir === 1 ? target > capPaise : target < capPaise) {
       if (dir === 1 ? capPaise <= lead.signal.entry : capPaise >= lead.signal.entry) {
         adrExhausted = true;
+        adrMoved = ((lead.signal.entry - opts.dayOpen * 100) * dir) / (opts.dailyAtr * 100);
+        adrLimit = effectiveAdrCap;
       } else {
         target = capPaise;
         adrCapped = true;
@@ -2073,7 +2077,7 @@ export function restateTarget(s: HybridSetup, r: number, opts?: TargetRestateOpt
     return {
       ...s,
       rewardRisk: 0,
-      invalidReason: `daily ADR target cap (${opts!.maxDailyAtrMultiple}× ATR) already passed before entry`,
+      invalidReason: `already moved ${adrMoved.toFixed(2)}× its usual day from the open (limit now ${adrLimit.toFixed(2)}×) — no room left for the target`,
     };
   }
 

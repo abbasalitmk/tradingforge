@@ -1,3 +1,4 @@
+import type { Candle } from '@tradeforger/core';
 /**
  * Candle warm-up pacing. Three restarts on 15 Dec each re-fetched ~300 stocks'
  * candles (~1,000 REST calls apiece); the 30-minute REST budget peaked at 167%
@@ -29,6 +30,23 @@ export const WARM_RETRY_MS = 5 * 60_000;
  */
 export function needsTodayBars(o: { readonly marketStarted: boolean; readonly bars: number; readonly fetchedDay: string | undefined; readonly today: string }): boolean {
   return o.marketStarted && (o.bars === 0 || o.fetchedDay !== o.today);
+}
+
+/**
+ * Today's bars with a bar the ticks just closed. After a restart or a new
+ * subscription the ticks saw only the end of that bar: where a fetched one
+ * exists, its fuller range and volume are kept and only the close is newer.
+ */
+export function withClosedBar(bars: readonly Candle[], closed: Candle): Candle[] {
+  const i = bars.findIndex((b) => b.ts === closed.ts);
+  if (i < 0) return [...bars, closed];
+  const had = bars[i]!;
+  const out = [...bars];
+  out[i] = {
+    ts: had.ts, open: had.open, high: Math.max(had.high, closed.high), low: Math.min(had.low, closed.low),
+    close: closed.close, volume: Math.max(had.volume, closed.volume),
+  };
+  return out;
 }
 
 /**

@@ -49,7 +49,7 @@ export function refusedReason(outcome: 'REJECTED' | 'AI_BLOCKED', detail: string
  * the last bar at or before `squareOffMs` closes it. Null while still undecided.
  */
 export function gradeRefused(
-  r: Pick<RefusedEntry, 'at' | 'side' | 'entry' | 'stop' | 'target'>,
+  r: Pick<RefusedEntry, 'at' | 'side' | 'entry' | 'stop' | 'target'> & { readonly detail?: string },
   bars: readonly Candle[],
   squareOffMs: number,
   now: number,
@@ -59,11 +59,21 @@ export function gradeRefused(
   const long = r.side === 'BUY';
   // A bar counts once it opened at or after the refusal's own bar.
   const after = bars.filter((b) => b.ts + 5 * 60_000 > r.at && b.ts <= squareOffMs);
+  // A Claude pullback order waits for its price: until a bar touches it there is no trade to grade.
+  let filled = !r.detail?.startsWith('Claude plan');
   for (const b of after) {
+    if (!filled) {
+      if (long ? b.low > r.entry : b.high < r.entry) continue;
+      filled = true;
+      // The bar that fills it may have shown the target before the entry, so only its stop counts.
+      if (long ? b.low <= r.stop : b.high >= r.stop) return { outcomeR: -1, outcome: 'STOP' };
+      continue;
+    }
     if (long ? b.low <= r.stop : b.high >= r.stop) return { outcomeR: -1, outcome: 'STOP' };
     if (long ? b.high >= r.target : b.low <= r.target) return { outcomeR: round2(Math.abs(r.target - r.entry) / risk), outcome: 'TARGET' };
   }
   if (now < squareOffMs || after.length === 0) return null;
+  if (!filled) return { outcomeR: 0, outcome: 'EOD' };
   const last = after[after.length - 1]!;
   return { outcomeR: round2(((last.close - r.entry) / risk) * (long ? 1 : -1)), outcome: 'EOD' };
 }

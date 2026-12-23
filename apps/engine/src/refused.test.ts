@@ -77,3 +77,15 @@ describe('uniqueRefusals', () => {
     expect(uniqueRefusals([row, { ...row, at: T0 + 86_400_000 }, { ...row, side: 'BUY' as const }, { ...row, reason: 'REVIEW_OTHER' as const }])).toHaveLength(4);
   });
 });
+
+describe('a refused Claude pullback plan', () => {
+  const plan = { at: T0, side: 'SELL' as const, entry: 101, stop: 102, target: 98, detail: 'Claude plan REJECT: x' };
+
+  it('is no trade while the price never comes back to its entry', () => {
+    expect(gradeRefused(plan, [bar(0, 100, 100.5, 99.5, 100), bar(1, 100, 100.2, 97, 97.5)], SQ, SQ)).toEqual({ outcomeR: 0, outcome: 'EOD' });
+  });
+
+  it('is graded from the bar that fills it', () => {
+    expect(gradeRefused(plan, [bar(0, 100, 101.2, 97, 100), bar(1, 100, 100.2, 97.9, 98)], SQ, SQ)).toEqual({ outcomeR: 3, outcome: 'TARGET' });
+  });
+});

@@ -43,19 +43,22 @@ export class CandleAggregator {
    * authoritative; summing last-traded-quantity undercounts whenever several
    * trades are coalesced into one frame, which skews relative volume.
    */
-  private volumeDelta(tick: Tick): number {
+  private volumeDelta(tick: Tick, bucket: number): number {
     if (tick.volume === undefined) return tick.ltq ?? 0;
     const prev = this.lastCumVolume.get(tick.instrumentKey);
     this.lastCumVolume.set(tick.instrumentKey, tick.volume);
     // First sight of an instrument, or a day reset: nothing attributable yet.
     if (prev === undefined || tick.volume < prev) return tick.ltq ?? 0;
+    // After a gap (unsubscribed, feed down) the difference is the whole gap's volume, not this bar's.
+    const last = this.open.get(tick.instrumentKey);
+    if (last && bucket - last.ts > this.intervalMs) return tick.ltq ?? 0;
     return tick.volume - prev;
   }
 
   /** Returns a completed candle when the tick rolls into a new bucket. */
   push(tick: Tick): Candle | null {
     const b = this.bucket(tick.ts);
-    const vol = this.volumeDelta(tick);
+    const vol = this.volumeDelta(tick, b);
     const current = this.open.get(tick.instrumentKey);
 
     if (!current) {

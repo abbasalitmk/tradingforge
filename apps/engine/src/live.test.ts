@@ -852,7 +852,7 @@ describe('session discipline', () => {
     const exhausted = restateTarget(setup({ entry: 110, stopLoss: 108, target: 114, votes: [vote] }), 3, {
       dayOpen: 100, dailyAtr: 5, maxDailyAtrMultiple: 1.5, // max 107.5 <= entry 110!
     });
-    expect(exhausted.invalidReason).toContain('ADR target cap');
+    expect(exhausted.invalidReason).toContain('no room left for the target');
   });
 
   it('identifies stale watched or auto-picked instruments independently of global feed health', () => {

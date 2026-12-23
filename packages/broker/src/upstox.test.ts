@@ -167,3 +167,29 @@ describe('fills come from broker state, not from acknowledgements', () => {
     expect(r.ok).toBe(false);
   });
 });
+
+describe('what became of a bracket whose cancel was refused', () => {
+  const rule = (strategy: string, status: string, order_id?: string) => ({ strategy, status, ...(order_id ? { order_id } : {}) });
+
+  it('reads it from the rules and the order book', async () => {
+    const { client, state } = fakeClient();
+    const { b } = liveBroker('LIVE', client);
+    state.rules = [rule('ENTRY', 'COMPLETED', 'E'), rule('STOPLOSS', 'SCHEDULED'), rule('TARGET', 'SCHEDULED')];
+    expect(await b.bracketState('GTT-1')).toBe('LIVE');
+    state.rules = [rule('STOPLOSS', 'CANCELLED'), rule('TARGET', 'CANCELLED')];
+    expect(await b.bracketState('GTT-1')).toBe('GONE');
+    state.rules = [rule('STOPLOSS', 'COMPLETED', 'S'), rule('TARGET', 'CANCELLED')];
+    state.book = [{ order_id: 'S', status: 'open', filled_quantity: 0 }];
+    expect(await b.bracketState('GTT-1')).toBe('FIRED');
+    state.book = [{ order_id: 'S', status: 'rejected', filled_quantity: 0 }];
+    expect(await b.bracketState('GTT-1')).toBe('GONE');
+  });
+
+  it('nets the held quantity of one instrument', async () => {
+    const { client } = fakeClient({
+      positions: async () => ok([{ instrument_token: KEY, quantity: -40 }, { instrument_token: 'NSE_EQ|X', quantity: 5 }]),
+    });
+    const { b } = liveBroker('LIVE', client);
+    expect(await b.heldQuantity(KEY)).toBe(-40);
+  });
+});

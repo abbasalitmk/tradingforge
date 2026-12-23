@@ -121,6 +121,17 @@ export interface ManagedPosition extends PositionRecord {
   readonly plannedTarget?: Paise;
   /** Ratcheted stop level tracked by staged trailing (initial `stopLoss` stays intact as 1R reference). */
   virtualStopPaise?: Paise | null;
+  /** The engine cancelled the bracket: whatever is held has no stop at the broker and must be sold at market. */
+  bracketCancelled?: boolean;
+  /** The bracket vanished at the broker (`reconcile`): the engine watches the stop and target itself. */
+  bracketLost?: boolean;
+  /** The engine asked for this pending entry to be cancelled, so its cancellation is no broker reject. */
+  cancelRequested?: boolean;
+  /** An exit that was decided but could not be carried out yet; `manage` keeps trying. */
+  exitWanted?: string | null;
+  /** Filled by earlier part-fills of the exit, and their value (paise × quantity). */
+  exitedQuantity?: number;
+  exitedValue?: number;
   readonly contract?: ContractInfo;
   readonly underlyingSymbol?: string;
   readonly strategyId?: string;
@@ -175,6 +186,8 @@ export const isOperatorExit = (reason: string | null | undefined): boolean =>
 
 const LIVE_STATES = new Set(['ENTRY_SENT', 'ENTRY_ACKED', 'ENTRY_FILLED', 'BRACKET_ARMED', 'MANAGING', 'EXIT_TRIGGERED', 'ORPHANED']);
 const REJECT_WINDOW_MS = 5 * 60_000;
+/** Pause between attempts to exit a position whose bracket would not cancel. */
+const EXIT_RETRY_MS = 5_000;
 
 interface Ledger {
   realisedPnl: Paise;
@@ -478,11 +491,12 @@ export class Trader {
         if (p.state !== 'ENTRY_ACKED' && p.state !== 'ENTRY_SENT') return;
         p.exitReason = e.reason;
         await m.transition(p, 'CANCELLED');
-        this.ledger(p.broker).rejectTimes.push(e.at);
+        if (!p.cancelRequested) this.ledger(p.broker).rejectTimes.push(e.at);
         return;
       }
       case 'EXIT_FILLED': {
         if (isTerminal(p.state)) return;
+        if (await this.keepRemainder(p, e.quantity, e.avgPrice, e.leg)) return;
         await this.book(p, e.leg, e.avgPrice, e.quantity, e.at);
         return;
       }
@@ -494,8 +508,33 @@ export class Trader {
     }
   }
 
-  private async book(p: ManagedPosition, leg: ExitLeg, price: Paise, qty: number, at: number): Promise<void> {
+  /** Shares still held after any part-filled exit. */
+  private remaining(p: ManagedPosition): number {
+    return p.filledQuantity - (p.exitedQuantity ?? 0);
+  }
+
+  /**
+   * An exit order that filled only in part and was then cancelled leaves shares
+   * with no stop. Keep the position open and have `manage` sell the rest.
+   */
+  private async keepRemainder(p: ManagedPosition, qty: number, price: Paise, reason: string): Promise<boolean> {
+    const broker = this.brokerOf(p);
+    if (qty <= 0 || qty >= this.remaining(p) || !broker?.refollow || !p.gttOrderId) return false;
+    p.exitedQuantity = (p.exitedQuantity ?? 0) + qty;
+    p.exitedValue = (p.exitedValue ?? 0) + price * qty;
+    p.bracketCancelled = true;
+    p.exitWanted = p.exitReason ?? reason;
+    broker.refollow({ positionId: p.id, gttOrderId: p.gttOrderId, instrumentKey: p.instrumentKey, side: p.side, product: p.product, entryDone: true });
+    if (p.state === 'EXIT_TRIGGERED') await this.d.machine.transition(p, 'MANAGING');
+    this.log(`[partial] ${p.symbol} exit filled ${qty}; ${this.remaining(p)} still held — selling the rest`);
+    return true;
+  }
+
+  private async book(p: ManagedPosition, leg: ExitLeg, fillPrice: Paise, fillQty: number, at: number): Promise<void> {
     const m = this.d.machine;
+    const qty = fillQty + (p.exitedQuantity ?? 0);
+    const price = p.exitedQuantity ? Math.round((fillPrice * fillQty + (p.exitedValue ?? 0)) / qty) as Paise : fillPrice;
+    this.exitRetryAt.delete(p.id);
     if (p.state === 'MANAGING') await m.transition(p, 'EXIT_TRIGGERED');
     if (p.state === 'EXIT_TRIGGERED') await m.transition(p, 'EXIT_FILLED');
     const entry = p.avgEntry ?? p.entry;
@@ -514,14 +553,22 @@ export class Trader {
     this.d.onClosed?.(p);
   }
 
+  private readonly exitRetryAt = new Map<string, number>();
+
   /**
    * Exit one position outside its bracket.
    *
-   * The bracket is cancelled FIRST. If that fails, a leg has probably already
-   * fired — sending our own exit as well would close the position twice and
-   * leave it reversed, so we wait for the leg's fill instead.
+   * The bracket is cancelled FIRST: with a leg still able to fire, our own exit
+   * could close the position twice and leave it reversed. When the cancel is
+   * refused, the broker says why: a leg that fired is left to fill; a bracket
+   * that is gone means nothing protects the position, so it is sold at market;
+   * anything else stays under management and is tried again (`exitWanted`).
    */
-  exit(positionId: string, reason: string): Promise<{ ok: boolean; detail: string }> {
+  async exit(positionId: string, reason: string): Promise<{ ok: boolean; detail: string }> {
+    // A resting entry may just have filled: apply that before deciding what to cancel.
+    const before = this.positions.get(positionId);
+    const wasPending = before?.state === 'ENTRY_ACKED';
+    if (before && wasPending) await this.brokerOf(before)?.sync();
     return this.serial(async () => {
       const p = this.positions.get(positionId);
       if (!p) return { ok: false, detail: 'position not found' };
@@ -530,26 +577,60 @@ export class Trader {
       const m = this.d.machine;
 
       if (p.state === 'ENTRY_ACKED' && p.gttOrderId) {
+        p.cancelRequested = true;
         const c = await broker.cancelBracket(p.gttOrderId);
+        if (c.ok) {
+          // If the entry filled in the same moment, its stop went with the bracket: `manage` then sells at once.
+          p.bracketCancelled = true;
+          p.exitWanted = reason;
+        } else {
+          p.cancelRequested = false;
+          this.exitRetryAt.set(p.id, this.d.clock.ms() + EXIT_RETRY_MS);
+        }
         await broker.sync();
         return c.ok ? { ok: true, detail: 'pending entry cancelled' } : { ok: false, detail: c.error.message };
       }
       if (p.state !== 'MANAGING') return { ok: false, detail: `cannot exit from ${p.state}` };
+      if (wasPending && !p.bracketCancelled && (reason === 'ENTRY_EXPIRED' || reason === 'EOD_CANCEL')) {
+        return { ok: false, detail: 'the entry filled meanwhile — its stop and target stay in place' };
+      }
 
-      p.exitReason = reason;
-      await m.transition(p, 'EXIT_TRIGGERED');
-      if (p.gttOrderId) {
+      const later = async (detail: string): Promise<{ ok: boolean; detail: string }> => {
+        p.exitWanted = reason;
+        this.exitRetryAt.set(p.id, this.d.clock.ms() + EXIT_RETRY_MS);
+        await broker.sync();
+        this.log(`[exit] ${p.symbol} ${reason}: ${detail}`);
+        return { ok: true, detail };
+      };
+      let quantity = this.remaining(p);
+      let verify = p.bracketCancelled === true;
+      if (p.gttOrderId && !p.bracketCancelled) {
         const c = await broker.cancelBracket(p.gttOrderId);
         if (!c.ok) {
-          await broker.sync();
-          return { ok: true, detail: `bracket not cancellable (${c.error.message}); awaiting its fill` };
+          const state = broker.bracketState ? await broker.bracketState(p.gttOrderId) : 'FIRED';
+          if (state === 'FIRED') return later(`bracket not cancellable (${c.error.message}); a leg is already filling`);
+          if (state !== 'GONE') return later(`bracket not cancelled (${c.error.message}); trying again`);
+          verify = true;
         }
+        p.bracketCancelled = true;
       }
+      // Without a clean cancel, something else may have closed it: never sell more than the account holds.
+      if (verify && broker.heldQuantity) {
+        const held = await broker.heldQuantity(p.instrumentKey);
+        if (held === null) return later('the broker position could not be read; trying again');
+        const open = held * (p.side === 'BUY' ? 1 : -1);
+        if (open <= 0) return later('the broker holds none of it; waiting for its fill');
+        quantity = Math.min(quantity, open);
+      }
+
+      p.exitReason = reason;
+      p.exitWanted = null;
+      await m.transition(p, 'EXIT_TRIGGERED');
       const r = await broker.exitPosition({
         positionId: p.id,
         instrumentKey: p.instrumentKey,
         side: p.side === 'BUY' ? 'SELL' : 'BUY',
-        quantity: p.filledQuantity,
+        quantity,
         product: p.product,
       });
       if (!r.ok) {
@@ -625,13 +706,19 @@ export class Trader {
       }
       const ids = new Set<BrokerId>([this.active, ...this.live().map((p) => p.broker)]);
       let n = 0;
+      const failed: string[] = [];
       for (const id of ids) {
         const b = this.brokers.get(id);
         if (!b) continue;
         const r = await b.exitAllPositions();
         await b.sync();
         if (r.ok) n += r.value;
+        else {
+          failed.push(`${id}: ${r.error.message}`);
+          await this.retryFlatten(id);
+        }
       }
+      if (failed.length > 0) throw new Error(`exit-all refused (${failed.join('; ')}) — selling each position separately`);
       return n;
     });
   }
@@ -652,8 +739,20 @@ export class Trader {
       if (!b) return 0;
       const r = await b.exitAllPositions();
       await b.sync();
-      return r.ok ? r.value : 0;
+      if (r.ok) return r.value;
+      await this.retryFlatten(brokerId);
+      throw new Error(`exit-all refused (${brokerId}: ${r.error.message}) — selling each position separately`);
     });
+  }
+
+  /** A refused exit-all: hand its positions back to `manage`, which exits them one by one. */
+  private async retryFlatten(id: BrokerId): Promise<void> {
+    for (const p of this.live(id)) {
+      if (p.state !== 'EXIT_TRIGGERED' || p.exitReason !== 'KILL_SWITCH') continue;
+      p.exitReason = null;
+      p.exitWanted = 'KILL_SWITCH';
+      await this.d.machine.transition(p, 'MANAGING');
+    }
   }
 
   private managing = false;
@@ -672,9 +771,10 @@ export class Trader {
    * Time-driven exits, run every second off a timer — not the tick stream, so a
    * dead feed cannot hold them up. Exits are risk-REDUCING, so they run even
    * when entry breakers are tripped. `eodOnly` keeps just the session-end
-   * cancel and square-off, for when a breaker has stopped every other exit.
+   * cancel and square-off, for when a breaker has stopped every other exit; it
+   * can be decided per broker, so a LIVE mismatch never stops PAPER's exits.
    */
-  async manage(ltpOf: (key: string) => number | null, opts: { eodOnly?: boolean } = {}): Promise<void> {
+  async manage(ltpOf: (key: string) => number | null, opts: { eodOnly?: boolean | ((broker: BrokerId) => boolean) } = {}): Promise<void> {
     if (this.managing) return;
     this.managing = true;
     try {
@@ -683,6 +783,13 @@ export class Trader {
       const mins = istMinutes(this.d.clock.now());
 
       for (const p of this.live()) {
+        const eodOnly = typeof opts.eodOnly === 'function' ? opts.eodOnly(p.broker) : opts.eodOnly === true;
+        if (now < (this.exitRetryAt.get(p.id) ?? 0)) continue;
+        // Decided earlier but not carried out, or held without a stop: before anything else.
+        if (p.state === 'MANAGING' && (p.exitWanted || p.bracketCancelled)) {
+          await this.exit(p.id, p.exitWanted ?? 'NO_BRACKET');
+          continue;
+        }
         // An intraday position still open from an earlier session is overdue, not
         // "before 15:05" — square it off as soon as the market can price the exit.
         const overdue = istDateKey(new Date(p.openedAt)) !== this.day && mins >= SESSION.OPEN;
@@ -694,18 +801,29 @@ export class Trader {
           continue;
         }
         // A retest entry the price never came back to: the setup has moved on.
-        if (p.state === 'ENTRY_ACKED' && !opts.eodOnly && p.entryExpiresAt && now >= p.entryExpiresAt) {
+        if (p.state === 'ENTRY_ACKED' && !eodOnly && p.entryExpiresAt && now >= p.entryExpiresAt) {
           await this.exit(p.id, 'ENTRY_EXPIRED');
           continue;
         }
         if (p.state !== 'MANAGING') continue;
-        if (opts.eodOnly && !eod) continue;
+        if (eodOnly && !eod) continue;
         const ltp = ltpOf(p.instrumentKey);
         if (ltp !== null && ltp > 0) this.excursion(p, rupeesToPaise(ltp));
 
         if (eod) {
           await this.exit(p.id, 'EOD_SQUARE_OFF');
           continue;
+        }
+
+        // No bracket at the broker any more: keep its stop and target here.
+        if (p.bracketLost && ltp !== null && ltp > 0) {
+          const dir = p.side === 'BUY' ? 1 : -1;
+          const px = rupeesToPaise(ltp);
+          const hit = (px - p.stopLoss) * dir <= 0 ? 'STOPLOSS' : (px - p.target) * dir >= 0 ? 'TARGET' : null;
+          if (hit) {
+            await this.exit(p.id, hit);
+            continue;
+          }
         }
 
         // Cost-buffered breakeven & staged ATR trailing: waits for real follow-through

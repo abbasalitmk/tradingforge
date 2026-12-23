@@ -28,7 +28,7 @@ import {
 import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, type ScanFilters, type QuoteLite, type OptionWalls } from '@tradeforger/strategy';
 import { loadConfig, LIVE_CONFIRMATION, MAX_RISK_PCT, type EngineConfig } from './config.ts';
 import { preflight } from './preflight.ts';
-import { WARM_BUDGET_PCT, heavyBudgetPct, needsTodayBars, warmQueue } from './warmup.ts';
+import { WARM_BUDGET_PCT, heavyBudgetPct, needsTodayBars, warmQueue, withClosedBar } from './warmup.ts';
 import { type PriorBars, loadPriorBars, savePriorBars } from './bar-cache.ts';
 import { isOperatorExit, type ManagedPosition } from './trader.ts';
 import { PositionStore, EngineStateStore } from './journal.ts';
@@ -499,6 +499,15 @@ async function fitToFunds(
 // ─────────────────────────────── risk & reconciliation ───────────────────────────────
 
 const reconcileDivergence: Record<EngineId, boolean> = { equity: false, fno: false };
+/** The broker holds a different quantity than the engine: LIVE exits wait for the session-end square-off. */
+const quantityMismatch: Record<EngineId, boolean> = { equity: false, fno: false };
+/** What the previous pass found: only a mismatch seen twice counts, since a fill reaches us seconds after the broker. */
+const lastDivergence: Record<EngineId, ReadonlySet<string>> = { equity: new Set(), fno: new Set() };
+const clearDivergence = (id: EngineId): void => {
+  reconcileDivergence[id] = false;
+  quantityMismatch[id] = false;
+  lastDivergence[id] = new Set();
+};
 
 function sharedRiskInputs(engine: EngineUnit): SharedRiskInputs {
   return {
@@ -517,8 +526,8 @@ async function reconcileLivePositions(): Promise<void> {
   const eqOpen = equity.trader.live('UPSTOX').filter((p) => p.state === 'MANAGING');
   const fnoOpen = fno.trader.live('UPSTOX').filter((p) => p.state === 'MANAGING');
   if (eqOpen.length === 0 && fnoOpen.length === 0) {
-    reconcileDivergence.equity = false;
-    reconcileDivergence.fno = false;
+    clearDivergence('equity');
+    clearDivergence('fno');
     return;
   }
   const [posRes, gttRes] = await Promise.all([client.positions(), client.getGtt()]);
@@ -536,15 +545,25 @@ async function reconcileLivePositions(): Promise<void> {
     ['equity', eqOpen, 'NSE_EQ|'] as const,
     ['fno', fnoOpen, 'NSE_FO|'] as const,
   ]) {
-    if (openList.length === 0) {
-      reconcileDivergence[engId] = false;
+    // Closed, or on its way out, while the broker was answering: nothing to compare.
+    const open = openList.filter((p) => p.state === 'MANAGING' && !p.exitWanted && !p.bracketCancelled);
+    if (open.length === 0) {
+      clearDivergence(engId);
       continue;
     }
     const segBrokerPositions = allBrokerPositions.filter((p) => p.instrumentKey.startsWith(prefix));
-    const diffs = reconcile(openList, segBrokerPositions, liveGttIds);
+    const diffs = reconcile(open, segBrokerPositions, liveGttIds);
     // Ignore UNKNOWN_AT_ENGINE when the user manually holds an unrelated position in their Upstox account,
     // unless an engine-tracked position disagrees or lost its bracket.
-    const critical = diffs.filter((d) => d.kind !== 'UNKNOWN_AT_ENGINE');
+    const seen = diffs.filter((d) => d.kind !== 'UNKNOWN_AT_ENGINE');
+    const critical = seen.filter((d) => lastDivergence[engId].has(`${d.kind}|${d.detail}`));
+    lastDivergence[engId] = new Set(seen.map((d) => `${d.kind}|${d.detail}`));
+    quantityMismatch[engId] = critical.some((d) => d.kind !== 'ORPHANED_BRACKET');
+    for (const d of critical) {
+      if (d.kind !== 'ORPHANED_BRACKET') continue;
+      const p = open.find((o) => o.gttOrderId === d.gttOrderId);
+      if (p) p.bracketLost = true;
+    }
     if (critical.length > 0) {
       reconcileDivergence[engId] = true;
       console.error(`[reconcile:${engId}] LIVE divergence detected:`, critical.map((d) => `${d.kind}: ${d.detail}`).join(' | '));
@@ -597,10 +616,11 @@ function applyTick(t: Tick): void {
   // Pre-open and post-close quotes still update prices above, but never build session candles.
   const closed = isSessionTick(t.ts, nowMs) ? aggregator5m.push(t) : null;
   if (closed) {
-    const arr = intradayCandlesCache.get(t.instrumentKey) ?? [];
-    arr.push(closed);
+    const arr = withClosedBar(intradayCandlesCache.get(t.instrumentKey) ?? [], closed);
     if (arr.length > 120) arr.shift();
     intradayCandlesCache.set(t.instrumentKey, arr);
+    // Bars missing in between (stock dropped and picked again, feed down): fetch the day again before trading it.
+    if (t.ts - closed.ts >= 2 * 5 * 60_000) intradayFetchedDay.delete(t.instrumentKey);
 
     // Entries are decided by the 2-second concurrent liveCycle, not here.
   }
@@ -1778,6 +1798,7 @@ function removeFromWatchlist(symbol: string): string | null {
   if (!item) return DEFAULT_UNIVERSE.some((u) => u.symbol === symbol) ? `${symbol} is in the default universe` : `${symbol} is not on the watchlist`;
   watchlistExtra.delete(item.instrumentKey);
   watchlist.delete(item.instrumentKey);
+  intradayFetchedDay.delete(item.instrumentKey);
   equityAnalyzer.evict(item.instrumentKey);
   shadowAnalyzers.equity.evict(item.instrumentKey);
   mergedIntradayCache.delete(item.instrumentKey);
@@ -1801,6 +1822,7 @@ const autoUniverseView = () => ({
 function dropAutoPick(key: string): void {
   autoPicks.delete(key);
   if (watchlistExtra.has(key) || DEFAULT_UNIVERSE.some((u) => u.instrumentKey === key)) return;
+  intradayFetchedDay.delete(key);
   watchlist.delete(key);
   equityAnalyzer.evict(key);
   shadowAnalyzers.equity.evict(key);
@@ -2578,7 +2600,10 @@ async function maybeActOnRanked(
     ranked = ranked.filter(({ s }) => s.entry >= minP && s.entry <= maxP);
   }
 
-  if (engine.id === 'equity') ranked = ranked.filter(({ a }) => !pricesIncomplete(a.instrumentKey));
+  if (engine.id === 'equity') {
+    if (pricesIncomplete(MARKET_KEY)) return;
+    ranked = ranked.filter(({ a }) => !pricesIncomplete(a.instrumentKey));
+  }
 
   for (const { a, s } of ranked) {
     const key = `${broker}|${a.instrumentKey}|${s.style}`;
@@ -2674,6 +2699,7 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
   if (engine.id !== 'equity' || !auto.enabled || !auto.claudeReplan || !claudeVerifier.configured) return;
   // LIVE's rules only: aggressive PAPER trades these setups anyway, tagged.
   if (broker === 'PAPER' && !auto.paperMirrorLive) return;
+  if (pricesIncomplete(MARKET_KEY)) return;
   if (claudePlans.running.has(broker) || !engine.verdict(sharedRiskInputs(engine), broker).allowEntries) return;
   const now = clock.ms();
   const minutes = istMinutes(clock.now());
@@ -2687,8 +2713,10 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
   }
   if (claudePlans.total >= CLAUDE_PLANS_PER_DAY) return;
   if (broker === 'UPSTOX') {
-    const placed = engine.claudeLog.filter((e) => e.mode === 'LIVE' && e.plan && e.outcome === 'PLACED' && istDateKey(new Date(e.at)) === today).length;
-    if (placed >= auto.claudeReplanMaxLive) return;
+    // The log keeps only its newest rows, so the positions themselves count too.
+    const logged = engine.claudeLog.filter((e) => e.mode === 'LIVE' && e.plan && e.outcome === 'PLACED' && istDateKey(new Date(e.at)) === today).length;
+    const opened = [...engine.trader.positions.values()].filter((p) => p.broker === 'UPSTOX' && p.aiMeta?.claude?.replanned && istDateKey(new Date(p.openedAt)) === today).length;
+    if (Math.max(logged, opened) >= auto.claudeReplanMaxLive) return;
   }
   const refusedByClaude = (s: LiveSetup): string | null => {
     const r = claudePlans.refused.get(planKey(broker, s));
@@ -2768,7 +2796,9 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
         expiresAt: Math.min(clock.ms() + Math.max(10, cd.waitMin) * 60_000, cutoff),
         recheck: () => {
           const c = check();
-          return c.ok ? null : c.reason;
+          if (!c.ok) return c.reason;
+          // Sent as a market order: once the price has left the pullback again, it would buy too high.
+          return again.plan.kind === 'NOW' && c.plan.kind !== 'NOW' ? 'price left the pullback again' : null;
         },
       });
     } finally {
@@ -2902,7 +2932,8 @@ const hasPriorBars = (key: string, today: string): boolean =>
   priorBarsDay.history.get(key) === today && priorBarsDay.daily.get(key) === today;
 
 /** A stock whose morning (or prior sessions) is not loaded yet has a wrong VWAP, day range and opening range: no entries on it. */
-const pricesIncomplete = (key: string): boolean => !historyCache.has(key) || todayBarsMissing(key);
+const pricesIncomplete = (key: string): boolean =>
+  priorBarsDay.history.get(key) !== istDateKey(clock.now()) || todayBarsMissing(key);
 
 let priorBarsSaved = '';
 let savingPriorBars = false;
@@ -2946,9 +2977,10 @@ async function loadCandles(key: string, opts: { onlyMissing?: boolean } = {}): P
   const yesterday = istDateKey(new Date(clock.ms() - 86_400_000));
   const weekAgo = istDateKey(new Date(clock.ms() - 8 * 86_400_000));
   const yearAgo = istDateKey(new Date(clock.ms() - 400 * 86_400_000));
-  const needHist = !opts.onlyMissing || (historyCache.get(key)?.length ?? 0) === 0;
+  // Bars kept from an earlier day do not count: a stock picked again days later would miss the sessions between.
+  const needHist = !opts.onlyMissing || (historyCache.get(key)?.length ?? 0) === 0 || priorBarsDay.history.get(key) !== today;
   const needIntra = !opts.onlyMissing || (intradayCandlesCache.get(key)?.length ?? 0) === 0 || todayBarsMissing(key);
-  const needDaily = !opts.onlyMissing || (dailyCandlesCache.get(key)?.length ?? 0) === 0;
+  const needDaily = !opts.onlyMissing || (dailyCandlesCache.get(key)?.length ?? 0) === 0 || priorBarsDay.daily.get(key) !== today;
   if (!needHist && !needIntra && !needDaily) return { rateLimited: false };
 
   let rateLimited = false;
@@ -2998,10 +3030,13 @@ async function warmMissingCandles(): Promise<void> {
     ? [...fnoDesk.states.values()].map((d) => d.signalKey).filter(Boolean)
     : [];
   const fnoSet = new Set(fnoKeys);
-  const candidates = new Set([...watchlist.keys(), ...fnoKeys]);
+  const today = istDateKey(clock.now());
+  // The NIFTY too: without its morning every stock is judged against a wrong open.
+  const candidates = new Set([MARKET_KEY, ...watchlist.keys(), ...fnoKeys]);
   const missing = [...candidates].filter(
     (k) => (historyCache.get(k)?.length ?? 0) === 0
       || (dailyCandlesCache.get(k)?.length ?? 0) === 0
+      || !hasPriorBars(k, today)
       || todayBarsMissing(k),
   );
   if (missing.length === 0) return;
@@ -3018,7 +3053,7 @@ async function warmMissingCandles(): Promise<void> {
     // Pace at most 30 non-priority stocks per pass so large universes never spike the 30-min candle budget.
     const MAX_NON_PRIORITY_PER_PASS = 30;
     for (const key of queue) {
-      if (!watchlist.has(key) && !fnoSet.has(key)) continue;
+      if (key !== MARKET_KEY && !watchlist.has(key) && !fnoSet.has(key)) continue;
       if (!priority.has(key) && (restBudgetPct() >= WARM_BUDGET_PCT || nonPriorityLoaded >= MAX_NON_PRIORITY_PER_PASS)) {
         deferred++;
         continue;
@@ -3239,7 +3274,9 @@ function startLoops(): void {
   // Each engine manages its own positions with its own breaker verdict independently!
   setInterval(() => {
     for (const eng of allEngines()) {
-      const eodOnly = !eng.verdict(sharedRiskInputs(eng)).allowExits;
+      // A mismatch with the broker holds back LIVE exits only, and only when the quantity itself is in doubt.
+      const halted = eng.verdict(sharedRiskInputs(eng)).trips.some((t) => !t.allowExits && t.id !== 'DIVERGENCE');
+      const eodOnly = (b: BrokerId): boolean => halted || (b === 'UPSTOX' && quantityMismatch[eng.id]);
       void eng.trader.manage(ltpOf, { eodOnly }).catch((e) => console.error(`[manage:${eng.id}]`, e));
     }
   }, 1_000);
@@ -3260,9 +3297,8 @@ function startLoops(): void {
 
   // Broker-truth reconciliation for open LIVE Upstox positions every 30s (segment-isolated).
   setInterval(() => {
-    if (allEngines().some((e) => e.trader.live('UPSTOX').some((p) => p.state === 'MANAGING'))) {
-      void reconcileLivePositions().catch((e) => console.error('[reconcile]', e));
-    }
+    // Always run: with nothing open it only clears an old mismatch, without asking the broker.
+    void reconcileLivePositions().catch((e) => console.error('[reconcile]', e));
   }, 30_000);
 
   // Transitions the database missed while it was unreachable.
@@ -3302,7 +3338,7 @@ function startLoops(): void {
   setInterval(() => {
     const mins = istMinutes(clock.now());
     const today = istDateKey(clock.now());
-    const needsNifty = (historyCache.get(MARKET_KEY)?.length ?? 0) === 0;
+    const needsNifty = (historyCache.get(MARKET_KEY)?.length ?? 0) === 0 || pricesIncomplete(MARKET_KEY);
     if (mins < SESSION.OPEN - 10 || mins > SESSION.CLOSE) return;
     if (indianEnginesIdle()) return;
     if (warmupDay !== today && !seedingWarmup) {
@@ -3922,7 +3958,7 @@ function engineAnalysisView(eng: EngineUnit): Record<string, unknown> {
 }
 
 async function killSingleEngine(eng: EngineUnit, level: KillLevel): Promise<{ fired: KillLevel; result: Awaited<ReturnType<typeof fire>> }> {
-  const seg = eng.id === 'fno' ? 'FO' : 'EQ';
+  const seg = eng.upstoxSegment;
   const result = await fire(level, {
     stopNewEntries: async () => {
       eng.manualHalt = true;
@@ -3966,7 +4002,16 @@ async function verifyUpstoxAccessToken(candidate: string): Promise<boolean> {
   }
 }
 
-const server = createServer(async (req, res) => {
+const server = createServer((req, res) => {
+  // A failed request (a database blip) must never end the process that manages open positions.
+  handleRequest(req, res).catch((e) => {
+    console.error('[http]', req.method, e instanceof Error ? e.message : e);
+    if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
+    res.end(res.headersSent ? undefined : JSON.stringify({ error: 'internal error' }));
+  });
+});
+
+async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<unknown> {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
   const json = (code: number, body: unknown): void => {
     res.writeHead(code, { 'content-type': 'application/json' });
@@ -4821,7 +4866,7 @@ const server = createServer(async (req, res) => {
   }
 
   return json(404, { error: 'not found' });
-});
+}
 
 async function main(): Promise<void> {
   console.log(`TradeForger 2-Engine Daemon booting — TF_MODE ${cfg.TF_MODE}, Equity(${cfg.TF_AUTO_TRADING_MODE}) + F&O(${cfg.TF_FNO_INSTRUMENT}), IST ${istHHMM(clock.now())}`);

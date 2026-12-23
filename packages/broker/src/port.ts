@@ -64,6 +64,12 @@ export type BrokerEvent =
   /** A manual/software exit was rejected or cancelled after bracket cancel — position may be naked. */
   | { readonly kind: 'EXIT_FAILED'; readonly positionId: PositionId; readonly reason: string; readonly at: number };
 
+/**
+ * LIVE: the stop and target still protect the position. FIRED: a leg's order is
+ * working or filled. GONE: no leg can fire any more. UNKNOWN: could not be read.
+ */
+export type BracketState = 'LIVE' | 'FIRED' | 'GONE' | 'UNKNOWN';
+
 export type BrokerListener = (e: BrokerEvent) => void;
 
 export class BrokerError extends Error {
@@ -100,6 +106,15 @@ export interface BrokerPort {
    * then send their own exit, or the position is closed twice and reversed.
    */
   cancelBracket(gttOrderId: string): Promise<Result<void, BrokerError>>;
+  /** What became of a bracket whose cancel was refused, read from the broker. */
+  bracketState?(gttOrderId: string): Promise<BracketState>;
+  /** Net quantity the account holds (negative = short); null when it cannot be read. */
+  heldQuantity?(instrumentKey: string): Promise<number | null>;
+  /** Follow a position again whose exit order filled only in part. */
+  refollow?(a: {
+    readonly positionId: PositionId; readonly gttOrderId: string; readonly instrumentKey: string;
+    readonly side: Side; readonly product: string; readonly entryDone: boolean;
+  }): void;
   /** Market-exit a position. The fill arrives later as an EXIT_FILLED event. */
   exitPosition(req: ExitRequest): Promise<Result<OrderAck, BrokerError>>;
 

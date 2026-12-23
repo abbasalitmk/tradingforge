@@ -74,7 +74,8 @@ export const TRANSITIONS: Readonly<Record<PositionState, readonly PositionState[
   ENTRY_FILLED: ['BRACKET_ARMED', 'ORPHANED'],
   BRACKET_ARMED: ['MANAGING', 'ORPHANED'],
   MANAGING: ['EXIT_TRIGGERED', 'ORPHANED'],
-  EXIT_TRIGGERED: ['EXIT_FILLED', 'ORPHANED'],
+  // Back to MANAGING when an exit filled only in part, or a flatten was refused: the rest is still held.
+  EXIT_TRIGGERED: ['EXIT_FILLED', 'MANAGING', 'ORPHANED'],
   EXIT_FILLED: ['CLOSED'],
   CLOSED: [],
   REJECTED: [],

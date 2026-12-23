@@ -398,7 +398,7 @@ export class UpstoxClient {
 
   async killSwitch(segment: string, action: 'ENABLE' | 'DISABLE'): Promise<Result<unknown, UpstoxError>> {
     return this.http.request('/v2/user/kill-switch', {
-      method: 'POST', body: { segment, action }, plane: 'trading',
+      method: 'POST', body: [{ segment, action }], plane: 'trading',
     });
   }
 

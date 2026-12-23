@@ -6,7 +6,7 @@ import {
 import type { UpstoxClient, schemas } from '@tradeforger/upstox';
 import {
   BrokerError, type BrokerPort, type BracketOrder, type BracketAck,
-  type BrokerEvent, type BrokerListener, type ExitRequest, type ExitLeg,
+  type BracketState, type BrokerEvent, type BrokerListener, type ExitRequest, type ExitLeg,
 } from './port.ts';
 
 /**
@@ -97,6 +97,8 @@ export class UpstoxBroker implements BrokerPort {
   private readonly listeners: BrokerListener[] = [];
   private readonly tracked = new Map<string, Tracked>();
   private syncing: Promise<void> | null = null;
+  /** Exit orders already reported as fills: a part-filled one must not be booked again. */
+  private readonly countedExits = new Set<string>();
 
   constructor(opts: UpstoxBrokerOptions) {
     this.client = opts.client;
@@ -242,12 +244,49 @@ export class UpstoxBroker implements BrokerPort {
     });
   }
 
+  refollow(a: Parameters<UpstoxBroker['adopt']>[0]): void {
+    this.adopt(a);
+  }
+
   async cancelBracket(gttOrderId: string): Promise<Result<void, BrokerError>> {
     const res = await this.client.cancelGtt(gttOrderId);
     if (!res.ok) {
       return err(new BrokerError('REJECTED', res.error.message, res.error.body));
     }
     return ok(undefined);
+  }
+
+  async bracketState(gttOrderId: string): Promise<BracketState> {
+    const [book, bulk] = await Promise.all([this.client.orderBook(), this.client.getGtt()]);
+    if (!book.ok || !bulk.ok) return 'UNKNOWN';
+    let gtt = bulk.value.find((d) => d.gtt_order_id === gttOrderId);
+    if (!gtt) {
+      const one = await this.client.getGtt(gttOrderId);
+      if (one.ok) gtt = one.value.find((d) => d.gtt_order_id === gttOrderId);
+      // Not in the account's list, and not a passing fault: the bracket does not exist.
+      else if (one.error.kind !== 'BAD_REQUEST') return 'UNKNOWN';
+    }
+    if (!gtt) return 'GONE';
+    const byId = new Map(book.value.map((o) => [o.order_id, o]));
+    let state: BracketState = 'GONE';
+    for (const r of (gtt.rules ?? []).filter((x) => x.strategy === 'STOPLOSS' || x.strategy === 'TARGET')) {
+      const order = r.order_id ? byId.get(r.order_id) : undefined;
+      if (order) {
+        const dead = lc(order.status) === 'rejected' || lc(order.status) === 'cancelled';
+        if (!dead || ((order.filled_quantity ?? 0) > 0 && !this.countedExits.has(order.order_id))) return 'FIRED';
+      } else if (!FAILED_RULE.has((r.status ?? '').toUpperCase())) {
+        // COMPLETED without its order in the book: it fired, but the fill is not visible yet.
+        state = (r.status ?? '').toUpperCase() === 'COMPLETED' ? 'UNKNOWN' : 'LIVE';
+        if (state === 'UNKNOWN') return state;
+      }
+    }
+    return state;
+  }
+
+  async heldQuantity(instrumentKey: string): Promise<number | null> {
+    const r = await this.client.positions();
+    if (!r.ok) return null;
+    return r.value.filter((p) => p.instrument_token === instrumentKey).reduce((n, p) => n + p.quantity, 0);
   }
 
   /**
@@ -356,7 +395,8 @@ export class UpstoxBroker implements BrokerPort {
       const status = lc(o.status);
       const filled = o.filled_quantity ?? 0;
       const deadWithFill = (status === 'cancelled' || status === 'rejected') && filled > 0;
-      if ((status !== 'complete' && !deadWithFill) || filled <= 0) return false;
+      if ((status !== 'complete' && !deadWithFill) || filled <= 0 || this.countedExits.has(o.order_id)) return false;
+      this.countedExits.add(o.order_id);
       t.exitDone = true;
       this.emit({
         kind: 'EXIT_FILLED', positionId: t.positionId, leg,
