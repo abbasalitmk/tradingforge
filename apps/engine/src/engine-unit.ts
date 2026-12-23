@@ -170,9 +170,22 @@ export const FnoEngineConfigSchema = z.object({
   autoUniverseSize: z.number().int().min(0).max(15).default(6),
   chainRefreshSec: z.number().int().min(15).max(300).default(60),
   trail: z.boolean().default(false),
-  /** Long-option TRAIL_R activation & trail gap (tighter than equity to defend against intraday theta). */
-  optionTrailStartR: z.number().min(0.25).max(5).default(0.9),
-  optionTrailGapR: z.number().min(0.1).max(3).default(0.55),
+  /**
+   * Long-option TRAIL_R activation & trail gap. 1.2R / 0.8R since 23 Dec 2026: replaying all
+   * 73 F&O trades with option candles on 1-min option bars, 0.9 / 0.55 averaged -0.123R a trade
+   * (the trail gave back about half of each winner: trail exits +0.56R vs +1.10R held), while
+   * 1.2 / 0.8 averaged -0.050R — better in both halves of December and on 7 of 10 days.
+   */
+  optionTrailStartR: z.number().min(0.25).max(5).default(1.2),
+  optionTrailGapR: z.number().min(0.1).max(3).default(0.8),
+  /**
+   * PAPER lot ceiling. PAPER sizes F&O by risk on its own virtual capital (`riskPct` of
+   * `paperCapital`), not LIVE's budget (owner: PAPER differs from LIVE only in capital and
+   * limits). One lot usually risks ₹1,000–3,800, so the F&O engine needs `paperCapital` ₹10L
+   * (set on the VPS 23 Dec) for more than one lot; at ₹2L nearly every trade is one lot.
+   * LIVE keeps `maxLots` and its budget.
+   */
+  paperMaxLots: z.number().int().min(1).max(100).default(10),
 });
 export type FnoEngineConfig = z.infer<typeof FnoEngineConfigSchema>;
 
@@ -340,8 +353,9 @@ export class EngineUnit {
       autoUniverseSize: 6,
       chainRefreshSec: deps.cfg.TF_FNO_CHAIN_REFRESH_SEC,
       trail: false,
-      optionTrailStartR: 0.9,
-      optionTrailGapR: 0.55,
+      optionTrailStartR: 1.2,
+      optionTrailGapR: 0.8,
+      paperMaxLots: 10,
     };
 
     this.paperBroker = new PaperBroker(this.clock);

@@ -16,6 +16,10 @@ export interface FnoEngineConfig {
   maxThetaPctPerDay: number;
   vetoBiasScore: number;
   maxLots: number;
+  /** PAPER lot ceiling (PAPER sizes by risk on its virtual capital). */
+  paperMaxLots: number;
+  optionTrailStartR: number;
+  optionTrailGapR: number;
   timeStopMin: number;
   autoUniverse: boolean;
   autoUniverseSize: number;
@@ -468,6 +472,9 @@ export default function FnoSettingsPanel({
         {numField('maxThetaPctPerDay', 'Max Theta / Day (%)', 1, 50, 1, 'Reject fast-decaying options')}
         {numField('vetoBiasScore', 'Chain Bias Veto Score', 10, 100, 5, 'Reject trades fighting strong OI bias')}
         {numField('timeStopMin', 'Option Time Stop (min)', 0, 360, 5, 'Exit stale long options; 0 = off')}
+        {numField('paperMaxLots', 'PAPER Max Lots / Trade', 1, 100, 1, 'PAPER sizes by 1% risk on its virtual capital up to this; LIVE uses Max Lots and its budget')}
+        {numField('optionTrailStartR', 'Option Trail Starts at (R)', 0.25, 5, 0.1, 'Trail begins once the option is this many R up (1.2 from the 23 Dec replay)')}
+        {numField('optionTrailGapR', 'Option Trail Gap (R)', 0.1, 3, 0.05, 'How far the trail sits behind the best price (0.8 from the 23 Dec replay)')}
         {numField('chainRefreshSec', 'Chain Refresh (sec)', 15, 300, 5, 'Option chain polling cadence')}
       </div>
 

@@ -306,8 +306,9 @@ describe('Two-Engine Concurrency & Isolation (Equity + F&O)', () => {
     equity.recordExitTime('PAPER', 'INFY', clock.ms() - 10 * 60_000, false);
     expect(equity.reentryWaitSec('INFY', 'PAPER')).toBe(0);
     // F&O option trail defaults persist and survive reload
-    expect(fnoReloaded.fnoConfig.optionTrailStartR).toBe(0.9);
-    expect(fnoReloaded.fnoConfig.optionTrailGapR).toBe(0.55);
+    expect(fnoReloaded.fnoConfig.optionTrailStartR).toBe(1.2);
+    expect(fnoReloaded.fnoConfig.optionTrailGapR).toBe(0.8);
+    expect(fnoReloaded.fnoConfig.paperMaxLots).toBe(10);
   });
 
   it('scopes UpstoxBroker flatten to NSE_FO on F&O engine and enables freeze slicing', async () => {

@@ -91,7 +91,7 @@ TradeForger runs a **single-process, dual-engine trading daemon** (`apps/engine`
 | `POST` | `/engines/:engine/auto/config` | Full `AutoConfig` rules (including `paperShadowWhenLive`, `aiReview`, `aiEnforcePaper`, `aiLlmInPaper`) |
 | `POST` | `/engines/:engine/sizing` | Independent sizing (`FIXED_BUDGET`, `FIXED_QTY`, `RISK_BASED`) |
 | `POST` | `/engines/:engine/limits` | Independent capital ceilings (`maxSpendPerTrade`, `maxDeployed`, `dailyLossLimitPct`) |
-| `POST` | `/engines/fno/settings` | Live hot-reload of all F&O desk & option plan settings (`symbols`, `instrument`, `minDte`, `targetDelta`, `maxSpreadPct`, `maxPremiumLossPct`, `minPremiumLossPct`, `maxIv`, `maxThetaPctPerDay`, `vetoBiasScore`, `maxLots`, `timeStopMin`, `chainRefreshSec`, `trail`) |
+| `POST` | `/engines/fno/settings` | Live hot-reload of all F&O desk & option plan settings (`symbols`, `instrument`, `minDte`, `targetDelta`, `maxSpreadPct`, `maxPremiumLossPct`, `minPremiumLossPct`, `maxIv`, `maxThetaPctPerDay`, `vetoBiasScore`, `maxLots` (LIVE), `paperMaxLots` (PAPER, sized at `riskPct` of the F&O `paperCapital`), `optionTrailStartR`, `optionTrailGapR`, `timeStopMin`, `chainRefreshSec`, `trail`) |
 | `POST` | `/engines/:engine/positions/exit` | Exit a position on that engine |
 | `POST` | `/engines/:engine/positions/resolve` | Resolve an ORPHANED position on that engine |
 | `POST` | `/engines/:engine/kill` | Engine-scoped `SOFT` / `HARD` / `NUCLEAR` kill (segment-isolated) |

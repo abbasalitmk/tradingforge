@@ -119,6 +119,7 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
 | **2026-12-18** (post-market) | Claude | `0` (not armed) | `23` / `48%` / `-0.141R` / — / `-₹9,679` | `6` / `67%` / `+0.223R` / `+₹225` | `b92bb61` Claude Haiku (PAPER, enforced from 12:46); this entry: LIVE `minRewardRisk 1.7`, Claude PAPER tag-only + `claudeStudy` | Trail exits +3.7R vs hold; Claude 2/3 right (see entry) |
 | **2026-12-21** (post-market) | Claude | `0` (not armed) | `16` / `38%` / `-0.347R` / — / `-₹20,942` (first count `12` missed early closes — date-filter bug in the review query, fixed 12-22) | `3` / `33%` / `+0.204R` / `+₹2,394` | Claude prompt: with-NIFTY day-extreme entries not a chase; `claudeStudyLive` (LIVE-decidable trades only) | LIVE-like trades `2` / `+1.28R`; all 9 against-NIFTY longs `-4.85R` (see entry) |
 | **2026-12-22** (post-market) | Claude | `0` (not armed) | `5` / `80%` / `+0.661R` / — / `+₹12,257` (first day PAPER = LIVE rules) | `2` / `0%` / `-1.161R` / `-₹3,354` | `refused_entries` (0018): every refused entry graded on real bars, PAPER + LIVE | Claude CONFIRM `+0.87R` (4 traded); its CAUTION blocks `-0.15R` (5) — right |
+| **2026-12-23** (pre-market, F&O review) | Claude | — | — | — | F&O option trail `1.2R / 0.8R`; F&O PAPER sized by risk on ₹10L virtual capital, up to 10 lots | Pending Dec 23 session |
 
 ---
 
@@ -378,3 +379,21 @@ Base = EQ intraday PAPER trades Dec 1–21 that pass every current LIVE filter a
 - **Per-stock follow-up (17:30 IST):** every refused/questioned short peaked 12:06–13:40, at the NIFTY's 12:41 low, then gave back as the NIFTY rallied `+0.77%` into the close. Claude's 6 blocks: 5 right by outcome (TATAMOTORS `-0.02R`, UNIONBANK `-0.30R`, VBL `-0.24R`, NAUKRI `-0.15R`, FIVESTAR `-1.00R`), 1 wrong (NAM-INDIA `+0.92R`, cautioned `AGAINST_MARKET` although the NIFTY was down `0.76%` and the engine's market filter had passed — a misread of its own input). Only VBL and NAUKRI were right for the stated reason. **Watch (not acted on):** gains given back after an intraday NIFTY reversal (APOLLO `+1.73R` → stop, FIVESTAR `+1.2R` → stop) — test a NIFTY-reversal stop tighten over multi-week data before any change.
 - **Change 2 (Claude, PAPER and LIVE):** `contradictedCodes` drops `AGAINST_MARKET` / `AGAINST_HTF` / `AGAINST_DAILY_TREND` when Claude's own input (mkt / htf / dt) is the trade's side, recorded as `contradicted` (verdict unchanged); prompt states the same rule; every Claude call now logs the exact payload it saw (`input`, dashboard "what Claude saw").
 
+### 2026-12-23 (Pre-Market, 08:00 IST) — F&O review: why it loses, why PAPER trades one lot (Model: Claude)
+- **Record (all 91 F&O PAPER trades, Dec 2–22):** 40% wins, `-0.043R` avg, `-₹16,148`. Recent: Dec 18 `6` / `+0.223R`, Dec 21 `3` / `+0.204R`, Dec 22 `2` / `-1.161R` (both full stops).
+- **By exit:** TIME_STOP `34` / `-0.275R`, STOPLOSS `20` / `-1.08R`, TRAILING_STOP `27` / `+0.58R`, TARGET `6` / `+1.69R`. **By strategy:** `OI_WALL_REVERSAL` `37` / `-0.20R` / `-₹21,802` — more than the whole net loss.
+- **Replay on 1-min option candles (73 of 91 trades have them; reproduces actual `-0.117R` as `-0.123R`):** the time stop helps (`-0.296R` vs `-0.656R` held, holding better on 0/10 days) — kept. The trail was too tight (22 trail exits `+0.555R` vs `+1.104R` held).
+
+| Exit rule | Avg R | Days better / worse than current |
+|---|---|---|
+| Trail 0.9 / 0.55 (current) | `-0.123` | — |
+| **Trail 1.2 / 0.8 (chosen)** | `-0.050` | **7 / 3**, better in both halves |
+| Trail 1.5 / 1.0 | `-0.018` | 5 / 5 |
+| No trail | `-0.028` | 4 / 6 |
+| No trail, no time stop | `-0.091` | — |
+
+- **Change 1 (PAPER and LIVE):** `optionTrailStartR` `0.9 → 1.2`, `optionTrailGapR` `0.55 → 0.8`. Caveat: best of six variants on 73 trades, and still slightly negative — it cuts the loss, it does not prove an edge.
+- **Change 2 (PAPER size only):** 88 of 91 trades were one lot. PAPER F&O now sizes by risk (1% of its virtual capital, max `paperMaxLots` 10), with F&O `paperCapital` `₹2L → ₹10L` on the VPS. At ₹2L this alone gives 1.03 lots avg (one lot already risks ₹1,000–3,800); at ₹10L 4.45 lots avg, ₹69k avg cost, ₹1.02L max. It also stops an AI CAUTION (half size) rounding one lot down to zero and dropping the trade. On the same past trades the bigger size would have lost about `-₹29,900` instead of `-₹15,100`: **read F&O PAPER in R, not ₹, across this date.** Flat ₹20 brokerage weighs less on more lots, so PAPER R reads slightly better than one-lot LIVE.
+- **Fewer trades:** `OI_WALL_REVERSAL` (~40% of F&O trades) is outside the F&O top list since PAPER = LIVE rules, so it leads only through `liveStrongOverride` (quality ≥ 88). Dec 22: 8 AI-confirmed signals on 6 stocks, 2 trades. The exact refusal reasons were in memory only and lost in the 22 Dec restart; `refused_entries` keeps them for F&O from today.
+- **Not changed (watch):** stock options `-0.10R` (69) vs index `+0.14R` (22); PE `-0.15R` (38) vs CE `+0.035R` (53); after 14:00 `-0.67R` (5); F&O top-list seats filled by losing records (`PDH_PDL_CPR`, `ORB_STRADDLE_OPT_FNO`, `VWAP_OI_TREND_FNO`) with no Claude check in F&O.
+- **Hypotheses (Dec 23–31):** (1) F&O trail exits average ≥ `+0.7R` over ≥ 10; (2) F&O PAPER median size ≥ 3 lots; (3) F&O PAPER avg ≥ `-0.05R` over ≥ 20 trades — if not, restrict stock options next.

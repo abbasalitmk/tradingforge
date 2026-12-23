@@ -941,7 +941,9 @@ async function sizeFno(
   aiMultiplier: number,
 ): Promise<FnoSizing> {
   const c = plan.contract;
-  const maxLots = engine.fnoConfig.maxLots;
+  const isPaper = broker === 'PAPER';
+  // PAPER: risk-based on its own virtual capital up to `paperMaxLots`; LIVE: its budget and `maxLots`.
+  const maxLots = isPaper ? engine.fnoConfig.paperMaxLots : engine.fnoConfig.maxLots;
   let costPerUnit = plan.entry;
   if (c.instrumentType === 'FUT') {
     // A futures lot locks up exchange margin, not notional. Without the real
@@ -960,7 +962,7 @@ async function sizeFno(
   const cap = engine.capitalPaise(account.capitalPaise, broker);
   const limits = engine.limitsNow(broker, cap);
   const baseInput = {
-    mode: engine.sizing.mode,
+    mode: isPaper ? 'RISK_BASED' as const : engine.sizing.mode,
     entry: plan.entry,
     stopLoss: plan.stopLoss,
     // FIXED_QTY on F&O means "the maximum lots", never raw units.
