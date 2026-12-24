@@ -147,7 +147,7 @@ function SymbolSearch({ onPick }: { onPick: (symbol: string) => void }) {
           if (e.key === 'Escape') setOpen(false);
         }}
         onBlur={() => setTimeout(() => setOpen(false), 150)}
-        placeholder="Search any NSE stock (e.g. TATAMOTORS, Infosys)"
+        placeholder="Search any NSE stock (e.g. TMPV, Infosys)"
         aria-label="Search NSE stock"
         style={{ ...inputStyle, width: '100%' }}
       />

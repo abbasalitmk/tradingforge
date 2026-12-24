@@ -1,6 +1,6 @@
 import { rupeesToPaise } from '@tradeforger/core';
 import type { ClaudePlanDecision, ClaudePlanInput } from '@tradeforger/ai';
-import { entryOrderStatus } from './engine-unit.ts';
+import { entryOrderStatus, type ClaudeLogEntry } from './engine-unit.ts';
 import type { AutoConfig, LiveSetup } from './live.ts';
 import type { ManagedPosition } from './trader.ts';
 
@@ -15,7 +15,7 @@ export const PLAN_MAX_STOP_PCT = 2;
 /** Furthest a pullback entry may wait from the live price. */
 const MAX_PULLBACK_ATR = 2.5;
 const MAX_PULLBACK_PCT = 1;
-/** Same setup: ask again after this long, at most this often a day. */
+/** Same setup, when Claude's plan was dropped by a rule: ask again after this long, at most this often a day. */
 export const PLAN_RETRY_MS = 10 * 60_000;
 export const PLAN_ASKS_PER_SETUP = 4;
 /** No answer (a timeout, an API error) is not a "no": ask again this soon, this many times, then wait like any other ask. */
@@ -39,6 +39,29 @@ export function planAsked(before: PlanAsk | undefined, now: number, answered: bo
   const noAnswer = answered ? 0 : (before?.noAnswer ?? 0) + 1;
   if (!answered && noAnswer <= PLAN_NO_ANSWER_RETRIES) return { nextAt: now + PLAN_NO_ANSWER_RETRY_MS, count, noAnswer };
   return { nextAt: now + PLAN_RETRY_MS, count: count + 1, noAnswer: 0 };
+}
+
+export interface PlanRefusal { readonly at: number; readonly why: string }
+
+export const setupKey = (s: { readonly symbol: string; readonly side: string; readonly strategyId: string }): string => `${s.symbol}|${s.side}|${s.strategyId}`;
+
+/**
+ * Setups Claude looked at today and would not re-plan, from the saved review log.
+ * That "no" stands for the day: asked again until it said yes, Claude approved
+ * MEESHO 4 minutes and UPL 10 minutes after refusing them, and both hit their stop
+ * (24 Dec 2026). The tests behind `claudeReplan` asked once per setup.
+ */
+export function planRefusals(
+  log: Iterable<Pick<ClaudeLogEntry, 'at' | 'symbol' | 'side' | 'strategyId' | 'verdict' | 'why' | 'plan'>>, since: number,
+): Map<string, PlanRefusal> {
+  const out = new Map<string, PlanRefusal>();
+  for (const e of log) {
+    if (!e.plan || e.verdict !== 'REJECT' || e.at < since) continue;
+    const key = setupKey(e);
+    const known = out.get(key);
+    if (!known || e.at < known.at) out.set(key, { at: e.at, why: e.why });
+  }
+  return out;
 }
 
 type ReplanOrder = Parameters<typeof entryOrderStatus>[0] & Pick<ManagedPosition, 'id' | 'broker' | 'openedAt' | 'aiMeta'>;

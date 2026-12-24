@@ -40,7 +40,7 @@ import {
   staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
-import { checkClaudePlan, planLimits, replannedSetup, liveReplansUsed, planAskDue, planAsked, PLAN_RETRY_MS, type CheckedPlan, type PlanAsk } from './claude-plan.ts';
+import { checkClaudePlan, planLimits, replannedSetup, liveReplansUsed, planAskDue, planAsked, planRefusals, setupKey, PLAN_RETRY_MS, type CheckedPlan, type PlanAsk, type PlanRefusal } from './claude-plan.ts';
 import { MarketScanner } from './scan.ts';
 import { ResearchLab } from './research.ts';
 import {
@@ -1414,7 +1414,7 @@ const lab = new ResearchLab({
     const picked: Array<{ instrumentKey: string; symbol: string }> = [];
     const seen = new Set<string>();
     for (const sym of RESEARCH_UNIVERSE_SYMBOLS) {
-      const hit = DEFAULT_UNIVERSE.find((u) => u.symbol === sym) ?? equities.find((e) => e.symbol === sym);
+      const hit = equities.find((e) => e.symbol === sym) ?? DEFAULT_UNIVERSE.find((u) => u.symbol === sym);
       if (hit && !seen.has(hit.instrumentKey)) {
         seen.add(hit.instrumentKey);
         picked.push({ instrumentKey: hit.instrumentKey, symbol: hit.symbol });
@@ -1467,9 +1467,9 @@ function fnoTargets(): Target[] {
   return [...map.values()];
 }
 
-/** An NSE equity by symbol: the default universe first, then the instrument master. */
+/** An NSE equity by symbol: the exchange list first, then the default universe while it is not loaded. */
 function resolveEquity(symbol: string): { instrumentKey: string; symbol: string } | null {
-  const hit = DEFAULT_UNIVERSE.find((u) => u.symbol === symbol) ?? equities.find((e) => e.symbol === symbol);
+  const hit = equities.find((e) => e.symbol === symbol) ?? DEFAULT_UNIVERSE.find((u) => u.symbol === symbol);
   return hit ? { instrumentKey: hit.instrumentKey, symbol: hit.symbol } : null;
 }
 
@@ -1870,6 +1870,13 @@ async function loadMaster(): Promise<boolean> {
       equities = parsed;
       equityTicks = new Map(parsed.flatMap((e) => (e.tickPaise ? [[e.instrumentKey, e.tickPaise] as const] : [])));
       masterDay = istDateKey(clock.now());
+      // The exchange's name for a share wins over ours: Axis Bank ran as KOTAKBANK until 24 Dec 2026.
+      for (const e of parsed) {
+        const w = watchlist.get(e.instrumentKey);
+        if (!w || w.symbol === e.symbol) continue;
+        console.warn(`[master] ${e.instrumentKey} is ${e.symbol}, not ${w.symbol} — relabelled`);
+        Object.assign(w, { symbol: e.symbol, name: e.name });
+      }
     }
     masterContracts = parseMaster(rows);
     console.log(`[master] ${equities.length} NSE equities, ${masterContracts.length} F&O contracts`);
@@ -2342,6 +2349,11 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     }
   };
 
+  // A trade that needs Claude's CONFIRM already has its answer when Claude refused this same setup today. One that
+  // does not need it goes on: top-list setups with the NIFTY made +0.29R (12) after an earlier level refusal.
+  const saidNo = engine.id === 'equity' && s.style === 'INTRADAY' && s.needsClaudeConfirm && !plan ? claudeSaidNo(engine, s) : undefined;
+  if (saidNo) return log('REJECTED', `Claude refused this setup at ${istHHMM(new Date(saidNo.at))}: ${saidNo.why}`);
+
   let ai: AiDecision;
   let effectiveMultiplier = 1;
   let aiMeta: ManagedPosition['aiMeta'];
@@ -2709,6 +2721,19 @@ const claudePlans = {
 };
 const planKey = (broker: BrokerId, s: Pick<LiveSetup, 'symbol' | 'side' | 'primaryStrategyId'>): string => `${broker}|${s.symbol}|${s.side}|${s.primaryStrategyId}`;
 
+/** Claude's "no" to re-planning a setup today, PAPER and LIVE alike; read back from the saved log after a restart. */
+const claudeNo = { day: '', setups: new Map<string, PlanRefusal>() };
+function claudeNoToday(engine: EngineUnit): Map<string, PlanRefusal> {
+  const today = istDateKey(clock.now());
+  if (claudeNo.day !== today) {
+    claudeNo.day = today;
+    claudeNo.setups = planRefusals(engine.claudeLog, istDayStartMs());
+  }
+  return claudeNo.setups;
+}
+const claudeSaidNo = (engine: EngineUnit, s: LiveSetup): PlanRefusal | undefined =>
+  claudeNoToday(engine).get(setupKey({ symbol: s.symbol, side: s.side, strategyId: s.primaryStrategyId }));
+
 function noteClaudeRefused(broker: BrokerId, s: LiveSetup, why: string): void {
   if (s.route === 'EQ_INTRADAY') claudePlans.refused.set(planKey(broker, s), { at: clock.ms(), why });
 }
@@ -2748,7 +2773,7 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
       if (engine.trader.holds(a.instrumentKey, broker) || pricesIncomplete(a.instrumentKey)) return false;
       const ltp = lastLtp.get(a.instrumentKey);
       if (ltp === undefined || repriceToMarket(s, ltp).invalid) return false;
-      return planAskDue(claudePlans.asks.get(planKey(broker, s)), now);
+      return !claudeSaidNo(engine, s) && planAskDue(claudePlans.asks.get(planKey(broker, s)), now);
     })
     .sort((x, y) => y.s.quality - x.s.quality)[0];
   if (!next) return;
@@ -2777,6 +2802,11 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
     const cd = await claudeVerifier.plan(planInput);
     if (!cd.ok) claudePlans.asks.set(key, planAsked(askedBefore, clock.ms(), false));
     if (!cd.reused) claudePlans.total++;
+    if (cd.ok && cd.verdict === 'REJECT') {
+      const no = claudeNoToday(engine);
+      const id = setupKey({ symbol: s.symbol, side: s.side, strategyId: s.primaryStrategyId });
+      if (!no.has(id)) no.set(id, { at: clock.ms(), why: cd.why });
+    }
     // The other ledger already logged this refusal.
     if (cd.reused && cd.verdict === 'REJECT') return;
     const planned = cd.ok && cd.verdict === 'CONFIRM';

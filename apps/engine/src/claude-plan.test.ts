@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  checkClaudePlan, liveReplansUsed, planAskDue, planAsked, planLimits, replannedSetup,
+  checkClaudePlan, liveReplansUsed, planAskDue, planAsked, planLimits, planRefusals, setupKey, replannedSetup,
   PLAN_ASKS_PER_SETUP, PLAN_NO_ANSWER_RETRIES, PLAN_NO_ANSWER_RETRY_MS, PLAN_RETRY_MS, type PlanAsk,
 } from './claude-plan.ts';
 import type { LiveSetup } from './live.ts';
@@ -130,5 +130,24 @@ describe('asking Claude for a plan again', () => {
       ask = planAsked(ask, now, false);
     }
     expect(calls).toBe(PLAN_ASKS_PER_SETUP * (PLAN_NO_ANSWER_RETRIES + 1));
+  });
+});
+
+describe('planRefusals: Claude\'s no to a setup stands for the day', () => {
+  type Row = Parameters<typeof planRefusals>[0] extends Iterable<infer T> ? T : never;
+  const row = (over: Partial<Row>): Row => ({ at: 100, symbol: 'MEESHO', side: 'BUY', strategyId: 'SUPERTREND_MOMENTUM', verdict: 'REJECT', why: 'no honest target', plan: { kind: 'NOW', waitMin: 0, problems: [], was: { entry: 1, stop: 1, target: 1, rewardRisk: 1 } }, ...over });
+  const key = setupKey({ symbol: 'MEESHO', side: 'BUY', strategyId: 'SUPERTREND_MOMENTUM' });
+
+  it('keeps the first refusal, newest rows first as in the log', () => {
+    expect(planRefusals([row({ at: 300, why: 'later' }), row({})], 50).get(key)).toEqual({ at: 100, why: 'no honest target' });
+  });
+  it('another strategy or side on the same stock is a different setup', () => {
+    const no = planRefusals([row({})], 50);
+    expect(no.has(setupKey({ symbol: 'MEESHO', side: 'SELL', strategyId: 'SUPERTREND_MOMENTUM' }))).toBe(false);
+    expect(no.has(setupKey({ symbol: 'MEESHO', side: 'BUY', strategyId: 'ORB_SUPERTREND' }))).toBe(false);
+  });
+  it('a plan, no answer, an entry check or yesterday\'s refusal is not a no', () => {
+    const { plan: _p, ...check } = row({});
+    expect(planRefusals([row({ verdict: 'CONFIRM' }), row({ verdict: null }), check, row({ at: 10 })], 50).size).toBe(0);
   });
 });

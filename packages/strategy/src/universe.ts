@@ -15,6 +15,6 @@ export const DEFAULT_UNIVERSE: readonly UniverseStock[] = [
   { instrumentKey: 'NSE_EQ|INE397D01024', symbol: 'BHARTIARTL', name: 'Bharti Airtel Ltd' },
   { instrumentKey: 'NSE_EQ|INE018A01030', symbol: 'LT', name: 'Larsen & Toubro Ltd' },
   { instrumentKey: 'NSE_EQ|INE154A01025', symbol: 'ITC', name: 'ITC Ltd' },
-  { instrumentKey: 'NSE_EQ|INE238A01034', symbol: 'KOTAKBANK', name: 'Kotak Mahindra Bank' },
-  { instrumentKey: 'NSE_EQ|INE155A01022', symbol: 'TATAMOTORS', name: 'Tata Motors Ltd' },
+  { instrumentKey: 'NSE_EQ|INE238A01034', symbol: 'AXISBANK', name: 'Axis Bank Ltd' },
+  { instrumentKey: 'NSE_EQ|INE155A01022', symbol: 'TMPV', name: 'Tata Motors Passenger Vehicles Ltd' },
 ];
