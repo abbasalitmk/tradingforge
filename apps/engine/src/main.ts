@@ -19,7 +19,7 @@ import { PositionMachine, reconcile } from '@tradeforger/execution';
 import {
   StrategyManager, type AutoTradingStrategyMode, IntradayProfile, SwingProfile, StockScanner, DEFAULT_UNIVERSE,
 } from '@tradeforger/strategy';
-import { AiReviewer, ClaudeVerifier, claudeAppliesTo, claudeEntryPayload, claudePlanPayload, CLAUDE_MODEL, type AiDecision, type ClaudeEntryInput } from '@tradeforger/ai';
+import { AiReviewer, ClaudeVerifier, claudeEntryPayload, claudePlanPayload, CLAUDE_MODEL, type AiDecision, type ClaudeEntryInput } from '@tradeforger/ai';
 import {
   DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseMaster, parseEquities, FnoDesk, reanchorOptionPlan,
   pickFnoAutoUnderlyings, daysToExpiry, optionTimeStopMinutes,
@@ -28,8 +28,8 @@ import {
 import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, type ScanFilters, type QuoteLite, type OptionWalls } from '@tradeforger/strategy';
 import { loadConfig, LIVE_CONFIRMATION, MAX_RISK_PCT, type EngineConfig } from './config.ts';
 import { preflight } from './preflight.ts';
-import { WARM_BUDGET_PCT, heavyBudgetPct, needsTodayBars, warmQueue, withClosedBar } from './warmup.ts';
-import { type PriorBars, loadPriorBars, savePriorBars } from './bar-cache.ts';
+import { WARM_BUDGET_PCT, heavyBudgetPct, needsTodayBars, savedBarsGoodUntil, warmQueue, withClosedBar } from './warmup.ts';
+import { type PriorBars, loadPriorBars, loadTodayBars, savePriorBars, saveTodayBars } from './bar-cache.ts';
 import { isOperatorExit, type ManagedPosition } from './trader.ts';
 import { PositionStore, EngineStateStore } from './journal.ts';
 import { planRecovery, type UpstoxView } from './recovery.ts';
@@ -37,7 +37,7 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth, claudeRules,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
 import { checkClaudePlan, planLimits, replannedSetup, liveReplansUsed, planAskDue, planAsked, planRefusals, setupKey, PLAN_RETRY_MS, type CheckedPlan, type PlanAsk, type PlanRefusal } from './claude-plan.ts';
@@ -2461,10 +2461,10 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       ? { ...aiMeta, models: { ...(aiMeta.models ?? {}), [CLAUDE_MODEL]: 'CONFIRM' }, claude }
       : { verdict: 'CONFIRM', grade: null, confidence: c.confidence, enforced: true, models: { [CLAUDE_MODEL]: 'CONFIRM' }, claude };
     claudeTag = ` · Claude re-planned (${plan.checked.kind === 'PULLBACK' ? 'waits for a pullback' : 'enter now'})`;
-  } else if (engine.id === 'equity' && (mustConfirm || claudeAppliesTo(engine.auto.claudeMode, orderMode))) {
+  } else if (engine.id === 'equity' && (mustConfirm || claudeRules(engine.auto, orderMode).ask)) {
     const checked = claudeInputFor(engine, s, consensusLabel);
     const cd = await claudeVerifier.verify(checked);
-    const enforced = isLiveOrder || engine.auto.claudeEnforcePaper || mustConfirm;
+    const enforced = claudeRules(engine.auto, orderMode).enforced || mustConfirm;
     claudeEntry = {
       at: clock.ms(),
       mode: orderMode,
@@ -2608,6 +2608,25 @@ function targetsThisCycle(engineId: EngineId): Target[] {
   return [...priority, ...batch];
 }
 
+const incompleteNoted = { day: '', keys: new Set<string>() };
+/** A setup that passed every rule but whose prices are still loading: leave a trace, once per setup a day. */
+function notePricesIncomplete(engine: EngineUnit, broker: BrokerId, a: LiveAnalysis, s: LiveSetup): void {
+  const today = istDateKey(clock.now());
+  if (incompleteNoted.day !== today) {
+    incompleteNoted.day = today;
+    incompleteNoted.keys.clear();
+  }
+  const key = `${broker}|${a.instrumentKey}|${s.side}|${s.primaryStrategyId}`;
+  if (incompleteNoted.keys.has(key)) return;
+  incompleteNoted.keys.add(key);
+  const detail = 'prices of today still loading: no entry';
+  console.log(`[auto] ${broker} ${a.symbol} ${s.side} ${s.primaryStrategyId} Q${s.quality}: ${detail}`);
+  void audit(sql, {
+    kind: 'RISK_REJECTED', actor: 'engine', mode: broker === 'UPSTOX' ? 'LIVE' : 'PAPER',
+    payload: { engine: engine.id, symbol: a.symbol, side: s.side, style: s.style, strategyId: s.primaryStrategyId, quality: s.quality, outcome: 'SKIPPED', detail },
+  });
+}
+
 async function maybeActOnRanked(
   engine: EngineUnit,
   broker: BrokerId,
@@ -2640,7 +2659,11 @@ async function maybeActOnRanked(
 
   if (engine.id === 'equity') {
     if (pricesIncomplete(MARKET_KEY)) return;
-    ranked = ranked.filter(({ a }) => !pricesIncomplete(a.instrumentKey));
+    ranked = ranked.filter(({ a, s }) => {
+      if (!pricesIncomplete(a.instrumentKey)) return true;
+      notePricesIncomplete(engine, broker, a, s);
+      return false;
+    });
   }
 
   for (const { a, s } of ranked) {
@@ -2992,7 +3015,51 @@ const hasPriorBars = (key: string, today: string): boolean =>
 
 /** A stock whose morning (or prior sessions) is not loaded yet has a wrong VWAP, day range and opening range: no entries on it. */
 const pricesIncomplete = (key: string): boolean =>
-  priorBarsDay.history.get(key) !== istDateKey(clock.now()) || todayBarsMissing(key);
+  priorBarsDay.history.get(key) !== istDateKey(clock.now())
+  || (todayBarsMissing(key) && !((savedBarsUntil.get(key) ?? 0) > clock.ms() && (intradayCandlesCache.get(key)?.length ?? 0) > 0));
+
+/** Until when each stock's bars restored after a restart may stand in for the fetch still queued. */
+const savedBarsUntil = new Map<string, number>();
+const TODAY_BARS_PATH = resolve(dirname(PRIOR_BARS_PATH), 'today-bars.json.gz');
+let todayBarsSaved = '';
+let savingTodayBars = false;
+/** Save today's closed bars of every fully loaded stock, once per new bar and at shutdown. */
+async function persistTodayBars(): Promise<void> {
+  if (savingTodayBars) return;
+  const now = clock.ms();
+  const today = istDateKey(clock.now());
+  const bars = new Map<string, Candle[]>();
+  for (const [key, all] of intradayCandlesCache) {
+    if (intradayFetchedDay.get(key) !== today) continue;
+    const closed = all.filter((b) => b.ts + 5 * 60_000 <= now && istDateKey(new Date(b.ts)) === today);
+    if (closed.length > 0) bars.set(key, closed);
+  }
+  const sig = `${today}|${[...bars].map(([key, b]) => `${key}:${b.length}`).join(',')}`;
+  if (bars.size === 0 || sig === todayBarsSaved) return;
+  savingTodayBars = true;
+  try {
+    await saveTodayBars(TODAY_BARS_PATH, today, bars);
+    todayBarsSaved = sig;
+  } catch (e) {
+    console.warn('[candles] today bars not saved:', e instanceof Error ? e.message : e);
+  } finally {
+    savingTodayBars = false;
+  }
+}
+
+async function restoreTodayBars(): Promise<void> {
+  const today = istDateKey(clock.now());
+  const open = new Date(`${today}T09:15:00+05:30`).getTime();
+  let usable = 0;
+  for (const [key, bars] of await loadTodayBars(TODAY_BARS_PATH, today)) {
+    const until = savedBarsGoodUntil(bars, open, clock.ms());
+    if (until === null) continue;
+    intradayCandlesCache.set(key, bars);
+    savedBarsUntil.set(key, until);
+    usable++;
+  }
+  if (usable > 0) console.log(`[candles] ${usable} stocks' bars of today restored from disk, until their fetch`);
+}
 
 let priorBarsSaved = '';
 let savingPriorBars = false;
@@ -3367,6 +3434,7 @@ function startLoops(): void {
   setInterval(() => void persistExcursions(), 5_000);
   setInterval(persistReviewLogs, 5_000);
   setInterval(() => void persistPriorBars(), 60_000);
+  setInterval(() => void persistTodayBars(), 60_000);
   setInterval(() => {
     const mins = istMinutes(clock.now());
     if (mins >= SESSION.OPEN && mins <= SESSION.CLOSE + 10) gradeRefusals();
@@ -4992,6 +5060,7 @@ async function main(): Promise<void> {
   await restoreSettings();
   await restoreReviewLogs();
   await restorePriorBars();
+  await restoreTodayBars();
   // Before the loops start: nothing may enter until every journaled position is accounted for.
   await recoverPositions();
   await usEngine.init();
@@ -5052,6 +5121,7 @@ const shutdown = async (sig: string): Promise<void> => {
     },
   });
   usEngine.stop();
+  await persistTodayBars();
   // Close frames let Upstox free both connection slots now, not at its own timeout.
   await Promise.allSettled([feed.closeGracefully(), portfolioFeed.closeGracefully()]);
   server.close();

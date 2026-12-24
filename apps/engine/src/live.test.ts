@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target, retestLevel, equityTickPaise, levelsOnTick,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target, retestLevel, equityTickPaise, levelsOnTick, claudeRules,
 } from './live.ts';
 import { analyzeClosedTrade, ledgerFor, type TradeLogEntry } from './memory.ts';
 
@@ -1325,5 +1325,21 @@ describe('retestLevel keeps the stop floor', () => {
     expect(retestLevel('BUY', 9950, 10000, 9800, 0.85)).toBe(9950);
     expect(retestLevel('BUY', 9950, 10000, 9950, 0.85)).toBe(10000);
     expect(retestLevel('SELL', 10050, 10000, 10050, 0.85)).toBe(10000);
+  });
+});
+
+describe('claudeRules: PAPER that mirrors LIVE follows Claude as LIVE does', () => {
+  const at = (claudeMode: 'OFF' | 'PAPER' | 'LIVE' | 'BOTH', paperMirrorLive: boolean, claudeEnforcePaper = false) =>
+    claudeRules({ claudeMode, paperMirrorLive, claudeEnforcePaper }, 'PAPER');
+  it('asks and binds whatever the PAPER settings say (24 Dec 2026: mode LIVE, enforce off)', () => {
+    expect(at('LIVE', true)).toEqual({ ask: true, enforced: true });
+    expect(at('BOTH', true)).toEqual({ ask: true, enforced: true });
+  });
+  it('leaves PAPER to its own settings without the mirror, and LIVE as it was', () => {
+    expect(at('LIVE', false)).toEqual({ ask: false, enforced: false });
+    expect(at('BOTH', false)).toEqual({ ask: true, enforced: false });
+    expect(at('OFF', true).ask).toBe(false);
+    expect(claudeRules({ claudeMode: 'PAPER', paperMirrorLive: true, claudeEnforcePaper: true }, 'LIVE').ask).toBe(false);
+    expect(claudeRules({ claudeMode: 'LIVE', paperMirrorLive: true, claudeEnforcePaper: false }, 'LIVE')).toEqual({ ask: true, enforced: true });
   });
 });

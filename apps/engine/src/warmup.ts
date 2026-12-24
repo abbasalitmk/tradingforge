@@ -64,3 +64,18 @@ export function warmQueue(
   });
   return [...due.filter((k) => o.priority.has(k)), ...due.filter((k) => !o.priority.has(k))];
 }
+
+const BAR_MS = 5 * 60_000;
+
+/**
+ * Until when today's bars saved before a restart may stand in for a fetch, or null
+ * when they may not. They must run from 09:15 without a gap up to the last closed
+ * bar. The bar forming during the restart lost part of its range and volume, so
+ * they serve only until it closes; the fetch goes on meanwhile and replaces them.
+ */
+export function savedBarsGoodUntil(bars: readonly Candle[], sessionOpenMs: number, now: number): number | null {
+  const forming = Math.floor(now / BAR_MS) * BAR_MS;
+  if (bars.length === 0 || bars[0]!.ts !== sessionOpenMs) return null;
+  for (let i = 1; i < bars.length; i++) if (bars[i]!.ts - bars[i - 1]!.ts !== BAR_MS) return null;
+  return bars[bars.length - 1]!.ts === forming - BAR_MS ? forming + BAR_MS : null;
+}

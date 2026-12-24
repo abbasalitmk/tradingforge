@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { heavyBudgetPct, needsTodayBars, warmQueue, withClosedBar, WARM_RETRY_MS } from './warmup.ts';
+import { heavyBudgetPct, needsTodayBars, warmQueue, withClosedBar, WARM_RETRY_MS, savedBarsGoodUntil } from './warmup.ts';
 
 describe('candle warm-up queue', () => {
   const now = 10 * WARM_RETRY_MS;
@@ -48,5 +48,24 @@ describe('withClosedBar', () => {
   });
   it('appends a new bar', () => {
     expect(withClosedBar([b(1, 1, 1, 1, 1, 1)], b(2, 2, 2, 2, 2, 2))).toHaveLength(2);
+  });
+});
+
+describe('savedBarsGoodUntil: today\'s bars across a restart', () => {
+  const M = 60_000;
+  const open = Date.parse('2026-12-24T09:15:00+05:30');
+  const bars = (n: number) => Array.from({ length: n }, (_, i) => ({ ts: open + i * 5 * M, open: 1, high: 1, low: 1, close: 1, volume: 1 }));
+  // Down 10:52:00 to 10:52:20; the 10:45 bar is the last closed one.
+  const now = Date.parse('2026-12-24T10:52:20+05:30');
+  const full = bars(19);
+
+  it('serves until the bar cut by the restart closes, and no longer', () => {
+    expect(savedBarsGoodUntil(full, open, now)).toBe(Date.parse('2026-12-24T10:55:00+05:30'));
+  });
+  it('is refused when a bar is missing at the end, inside or at the start', () => {
+    expect(savedBarsGoodUntil(full, open, now + 5 * M)).toBeNull();
+    expect(savedBarsGoodUntil(full.filter((_, i) => i !== 7), open, now)).toBeNull();
+    expect(savedBarsGoodUntil(full.slice(1), open, now)).toBeNull();
+    expect(savedBarsGoodUntil([], open, now)).toBeNull();
   });
 });

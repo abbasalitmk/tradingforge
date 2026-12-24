@@ -1080,6 +1080,23 @@ export function liveEnforcedSkips(
   return on;
 }
 
+/**
+ * Whether Claude is asked about an equity entry, and whether its answer binds. PAPER that
+ * mirrors LIVE follows it exactly as LIVE does, whatever the PAPER settings say: with
+ * `claudeMode: LIVE` saved on 24 Dec 2026, PAPER would have taken trades LIVE refuses and
+ * counted them towards LIVE's top strategies.
+ */
+export function claudeRules(
+  cfg: Pick<AutoConfig, 'claudeMode' | 'claudeEnforcePaper' | 'paperMirrorLive'>, orderMode: 'PAPER' | 'LIVE',
+): { ask: boolean; enforced: boolean } {
+  const live = cfg.claudeMode === 'LIVE' || cfg.claudeMode === 'BOTH';
+  const asLive = orderMode === 'LIVE' || (cfg.paperMirrorLive && live);
+  return {
+    ask: asLive ? live : cfg.claudeMode === 'PAPER' || cfg.claudeMode === 'BOTH',
+    enforced: asLive || cfg.claudeEnforcePaper,
+  };
+}
+
 /** Whether a closed trade counts toward the LIVE ranking under `cfg` (see `rankLiveEligibleOnly`). */
 export function rankEligible(
   paperSkipped: readonly string[] | undefined,

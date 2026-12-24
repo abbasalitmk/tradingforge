@@ -31,11 +31,34 @@ const unpack = (rows: unknown): Candle[] | null => {
 
 /** Writes `bars` for `day`; the file is replaced in one step, so a crash never leaves half of it. */
 export async function savePriorBars(path: string, day: string, bars: ReadonlyMap<string, PriorBars>): Promise<void> {
-  const json = JSON.stringify({ day, bars: [...bars].map(([key, b]) => [key, pack(b.history), pack(b.daily)]) });
-  const body = await promisify(gzip)(json);
+  await writeBars(path, { day, bars: [...bars].map(([key, b]) => [key, pack(b.history), pack(b.daily)]) });
+}
+
+async function writeBars(path: string, value: unknown): Promise<void> {
+  const body = await promisify(gzip)(JSON.stringify(value));
   await mkdir(dirname(path), { recursive: true });
   await writeFile(`${path}.tmp`, body);
   await rename(`${path}.tmp`, path);
+}
+
+/** Today's closed bars per stock, for a restart during the session. Same file rules as the prior bars. */
+export async function saveTodayBars(path: string, day: string, bars: ReadonlyMap<string, readonly Candle[]>): Promise<void> {
+  await writeBars(path, { day, bars: [...bars].map(([key, b]) => [key, pack(b)]) });
+}
+
+export async function loadTodayBars(path: string, day: string): Promise<Map<string, Candle[]>> {
+  const out = new Map<string, Candle[]>();
+  try {
+    const raw = JSON.parse((await promisify(gunzip)(await readFile(path))).toString('utf8')) as { day?: unknown; bars?: unknown };
+    if (raw.day !== day || !Array.isArray(raw.bars)) return out;
+    for (const entry of raw.bars) {
+      const bars = Array.isArray(entry) && typeof entry[0] === 'string' ? unpack(entry[1]) : null;
+      if (bars) out.set(entry[0] as string, bars);
+    }
+  } catch {
+    // Missing or damaged: every stock is fetched, as before.
+  }
+  return out;
 }
 
 /** The bars saved for `day`. Empty when there are none, they are from another day, or the file is damaged. */
