@@ -19,7 +19,7 @@ import { PositionMachine, reconcile } from '@tradeforger/execution';
 import {
   StrategyManager, type AutoTradingStrategyMode, IntradayProfile, SwingProfile, StockScanner, DEFAULT_UNIVERSE,
 } from '@tradeforger/strategy';
-import { AiReviewer, ClaudeVerifier, claudeEntryPayload, claudePlanPayload, CLAUDE_MODEL, type AiDecision, type ClaudeEntryInput } from '@tradeforger/ai';
+import { AiReviewer, ClaudeVerifier, claudeEntryPayload, claudePlanPayload, CLAUDE_MODEL, type AiDecision, type ClaudeEntryInput, type ClaudeUsage } from '@tradeforger/ai';
 import {
   DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseMaster, parseEquities, FnoDesk, reanchorOptionPlan,
   pickFnoAutoUnderlyings, daysToExpiry, optionTimeStopMinutes,
@@ -28,6 +28,7 @@ import {
 import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, type ScanFilters, type QuoteLite, type OptionWalls } from '@tradeforger/strategy';
 import { loadConfig, LIVE_CONFIRMATION, MAX_RISK_PCT, type EngineConfig } from './config.ts';
 import { preflight } from './preflight.ts';
+import { NseCalendar } from './nse-calendar.ts';
 import { WARM_BUDGET_PCT, heavyBudgetPct, needsTodayBars, savedBarsGoodUntil, warmQueue, withClosedBar } from './warmup.ts';
 import { type PriorBars, loadPriorBars, loadTodayBars, savePriorBars, saveTodayBars } from './bar-cache.ts';
 import { isOperatorExit, type ManagedPosition } from './trader.ts';
@@ -428,7 +429,10 @@ function syncClaudeOrders(eng: EngineUnit): void {
 function persistReviewLogs(): void {
   for (const eng of allEngines()) {
     syncClaudeOrders(eng);
-    const value = { claudeLog: eng.claudeLog, aiReviewLog: eng.aiReviewLog };
+    const value = {
+      claudeLog: eng.claudeLog, aiReviewLog: eng.aiReviewLog,
+      ...(eng.id === 'equity' ? { claudeUsage: claudeVerifier.usage() } : {}),
+    };
     const json = JSON.stringify(value);
     if (json === (savedReviewLogs.get(eng.id) ?? '{"claudeLog":[],"aiReviewLog":[]}')) continue;
     savedReviewLogs.set(eng.id, json);
@@ -443,11 +447,12 @@ async function restoreReviewLogs(): Promise<void> {
   const today = istDateKey(clock.now());
   for (const eng of allEngines()) {
     try {
-      const saved = await settingsStore.get<{ claudeLog?: ClaudeLogEntry[]; aiReviewLog?: AiReviewLogEntry[] }>(reviewLogKey(eng.id));
+      const saved = await settingsStore.get<{ claudeLog?: ClaudeLogEntry[]; aiReviewLog?: AiReviewLogEntry[]; claudeUsage?: ClaudeUsage }>(reviewLogKey(eng.id));
       const todays = <T extends { at: number }>(rows: T[] | undefined): T[] => (rows ?? []).filter((r) => istDateKey(new Date(r.at)) === today);
       eng.claudeLog.push(...todays(saved?.claudeLog).map((e) => (e.outcome === null
         ? { ...e, outcome: 'REJECTED' as const, detail: 'the engine restarted during this check' } : e)));
       eng.aiReviewLog.push(...todays(saved?.aiReviewLog));
+      if (eng.id === 'equity') claudeVerifier.restoreUsage(saved?.claudeUsage);
     } catch (e) {
       console.warn(`[reviews:${eng.id}] not loaded:`, e instanceof Error ? e.message : e);
     }
@@ -520,6 +525,12 @@ const clearDivergence = (id: EngineId): void => {
   lastDivergence[id] = new Set();
 };
 
+const nse = new NseCalendar(clock, async () => {
+  const r = await client.marketHolidays();
+  if (!r.ok) console.warn('[calendar] NSE holidays not read:', r.error.message);
+  return r.ok ? r.value : null;
+});
+
 function sharedRiskInputs(engine: EngineUnit): SharedRiskInputs {
   return {
     ltpOf,
@@ -528,6 +539,7 @@ function sharedRiskInputs(engine: EngineUnit): SharedRiskInputs {
     accountCapitalPaise: account.capitalPaise,
     accountUsedPaise: account.usedPaise,
     accountAvailablePaise: account.availablePaise,
+    marketClosed: nse.closedReason(),
   };
 }
 
@@ -640,14 +652,12 @@ function applyTick(t: Tick): void {
 feed.on('tick', applyTick);
 
 /**
- * Market-data WebSocket window (08:55–15:40 IST, Mon–Fri). Keeping the market WS
+ * Market-data WebSocket window (08:55–15:40 IST on trading days). Keeping the market WS
  * closed overnight avoids Upstox's 00:00–05:30 IST feeder-gateway maintenance restarts
  * (1006/502) that leak both account WS slots and trigger all-day HTTP 403 refusals.
  */
 function isMarketFeedWindow(now: Date): boolean {
-  const ist = new Date(now.getTime() + 330 * 60_000);
-  const dow = ist.getUTCDay();
-  if (dow === 0 || dow === 6) return false;
+  if (nse.closedReason(now)) return false;
   const mins = istMinutes(now);
   return mins >= SESSION.OPEN - 20 && mins <= SESSION.CLOSE + 10;
 }
@@ -2694,7 +2704,7 @@ const claudeReviews = { day: '', keys: new Set<string>(), running: false };
  */
 async function reviewBlockedWithClaude(engine: EngineUnit, broker: BrokerId, results: readonly LiveAnalysis[]): Promise<void> {
   if (engine.id !== 'equity' || !engine.auto.enabled || !engine.auto.claudeReviewBlocked) return;
-  if (!claudeVerifier.configured || claudeReviews.running) return;
+  if (!claudeVerifier.configured || claudeReviews.running || nse.closedReason()) return;
   const today = istDateKey(clock.now());
   if (claudeReviews.day !== today) {
     claudeReviews.day = today;
@@ -2937,12 +2947,10 @@ async function runEngineCycle(engine: EngineUnit): Promise<void> {
 let liveCycleRunning = false;
 let lastOffHoursCycleMs = 0;
 
-/** True during NSE weekday session window (Mon–Fri 09:10–15:35 IST). */
+/** True during NSE weekday session window (09:10–15:35 IST on trading days). */
 function isMarketAnalysisWindow(): boolean {
-  const ist = new Date(clock.ms() + 330 * 60_000);
-  const dow = ist.getUTCDay(); // 0 = Sun, 6 = Sat
-  if (dow === 0 || dow === 6) return false;
-  const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  if (nse.closedReason()) return false;
+  const mins = istMinutes(clock.now());
   return mins >= SESSION.OPEN - 5 && mins <= SESSION.CLOSE + 5;
 }
 
@@ -3381,7 +3389,7 @@ function startLoops(): void {
 
   // The day's movers for Equity, from 09:20–14:45 in LIVE, or all intraday market hours (09:15–15:05) in PAPER.
   const runUniverseSweep = () => {
-    if (equity.power === 'OFF') return;
+    if (equity.power === 'OFF' || nse.closedReason()) return;
     const mins = istMinutes(clock.now());
     const due = clock.ms() - autoUniverse.attemptedAt >= AUTO_UNIVERSE_REFRESH_MS;
     const inWin = !equity.isLive()
@@ -3433,6 +3441,7 @@ function startLoops(): void {
   }, 5_000);
   setInterval(() => void persistExcursions(), 5_000);
   setInterval(persistReviewLogs, 5_000);
+  setInterval(() => void nse.refresh(), 60_000);
   setInterval(() => void persistPriorBars(), 60_000);
   setInterval(() => void persistTodayBars(), 60_000);
   setInterval(() => {
@@ -5057,6 +5066,8 @@ async function main(): Promise<void> {
     console.error('[registry] failed to load (run npm run migrate) — LIVE autonomous entries will find no approved strategy:', e instanceof Error ? e.message : e);
   }
 
+  await nse.refresh();
+  if (nse.closedReason()) console.log(`[calendar] ${nse.closedReason()}: no entries`);
   await restoreSettings();
   await restoreReviewLogs();
   await restorePriorBars();

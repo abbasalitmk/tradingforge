@@ -172,6 +172,22 @@ describe('ClaudeVerifier', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('keeps the day\'s calls and spend across a restart, and drops another day\'s', async () => {
+    const one = { ...cfg, maxCallsPerDay: 1 };
+    const before = new ClaudeVerifier(one, { client: fakeClient(() => reply(OK)).client, clock: clockAt() });
+    await before.verify(input);
+    const { client, sent } = fakeClient(() => reply(OK));
+    const after = new ClaudeVerifier(one, { client, clock: clockAt() });
+    after.restoreUsage(JSON.parse(JSON.stringify(before.usage())));
+    expect(after.stats()).toEqual(before.stats());
+    expect((await after.verify({ ...input, symbol: 'TCS' })).error).toMatch(/daily cap/);
+    expect(sent).toHaveLength(0);
+    const nextDay = new ClaudeVerifier(one, { client, clock: clockAt() });
+    nextDay.restoreUsage({ ...before.usage(), day: '2020-01-01' });
+    nextDay.restoreUsage(undefined);
+    expect(nextDay.stats().calls).toBe(0);
+  });
+
   it('reports no verdict on a refusal, a cut-off answer, an error, or a missing key', async () => {
     const refused = new ClaudeVerifier(cfg, { client: fakeClient(() => reply(OK, { stop_reason: 'refusal' })).client, clock: clockAt() });
     expect((await refused.verify(input)).error).toBe('refused');

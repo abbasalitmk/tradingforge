@@ -16,6 +16,16 @@ export const ltpResponse = envelope(z.record(z.string(), ltpQuote));
 export const candleTuple = z.tuple([
   z.string(), z.number(), z.number(), z.number(), z.number(), z.number(), z.number(),
 ]);
+/** One day of `/v2/market/holidays`; `closed_exchanges` lists who does not trade that day. */
+export const marketHoliday = z.object({
+  date: z.string(),
+  description: z.string(),
+  holiday_type: z.string(),
+  closed_exchanges: z.array(z.string()),
+});
+export type MarketHoliday = z.infer<typeof marketHoliday>;
+export const holidaysResponse = envelope(z.array(marketHoliday));
+
 export const candlesResponse = envelope(z.object({ candles: z.array(candleTuple) }));
 
 export const instrumentSearchItem = z.object({

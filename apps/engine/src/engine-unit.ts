@@ -247,6 +247,8 @@ export interface SharedRiskInputs {
   readonly accountCapitalPaise: Paise | null;
   readonly accountUsedPaise: Paise | null;
   readonly accountAvailablePaise: Paise | null;
+  /** Why NSE is closed for the whole day, or null. */
+  readonly marketClosed?: string | null;
 }
 
 const UNBOUNDED_PAISE = 100_000_000_000 as Paise;
@@ -610,6 +612,7 @@ export class EngineUnit {
       marginUtilisationPct: this.marginUtilisationPct(inputs, broker),
       divergenceDetected: this.trader.hasOrphan(broker) || (!isPaper && inputs.brokerDivergence),
       manualHalt: this.manualHalt,
+      marketClosed: inputs.marketClosed ?? null,
       worstOpenLossPaise: Math.abs(worst) as Paise,
     };
   }

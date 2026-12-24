@@ -182,6 +182,14 @@ export class UpstoxClient {
       : err(new UpstoxError('BAD_REQUEST', `unexpected candle shape: ${parsed.error.message}`));
   }
 
+  /** This year's market holidays. */
+  async marketHolidays(): Promise<Result<S.MarketHoliday[], UpstoxError>> {
+    const r = await this.http.request<unknown>('/v2/market/holidays', { plane: 'data' });
+    if (!r.ok) return r;
+    const parsed = S.holidaysResponse.safeParse(r.value);
+    return parsed.success ? ok(parsed.data.data) : err(new UpstoxError('BAD_REQUEST', `unexpected holiday shape: ${parsed.error.message}`));
+  }
+
   async intradayCandles(
     instrumentKey: string,
     unit: Unit,

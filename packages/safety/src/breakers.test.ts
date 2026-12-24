@@ -156,6 +156,16 @@ describe('divergence and maintenance block exits too', () => {
   });
 });
 
+describe('market closed for the day', () => {
+  it('blocks entries in the middle of the session with a fresh price, and still allows exits', () => {
+    const v = evaluate(snapshot({ marketClosed: 'NSE is closed today (Christmas)' }), DEFAULT_LIMITS, midSession());
+    expect(ids(v)).toEqual(['MARKET_CLOSED']);
+    expect(v.allowEntries).toBe(false);
+    expect(v.allowExits).toBe(true);
+    expect(evaluate(snapshot({ marketClosed: null }), DEFAULT_LIMITS, midSession()).allowEntries).toBe(true);
+  });
+});
+
 describe('session windows', () => {
   it.each([
     ['09:16 IST — opening volatility',          '2026-09-14T03:46:00Z', true],

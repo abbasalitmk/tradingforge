@@ -435,6 +435,16 @@ function failed(error: string, latencyMs: number): ClaudeDecision {
   };
 }
 
+export interface ClaudeUsage {
+  readonly day: string;
+  readonly calls: number;
+  readonly reused: number;
+  readonly errors: number;
+  readonly verdicts: Readonly<Record<'CONFIRM' | 'CAUTION' | 'REJECT', number>>;
+  readonly tokens: Readonly<Record<'input' | 'output' | 'cacheRead' | 'cacheWrite', number>>;
+  readonly latencyTotal: number;
+}
+
 export class ClaudeVerifier {
   private readonly cfg: ClaudeVerifierConfig | null;
   private readonly client: ClaudeMessagesClient | null;
@@ -615,6 +625,27 @@ export class ClaudeVerifier {
     this.tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     this.latencyTotal = 0;
     this.lastError = null;
+  }
+
+  /** What a restart must not reset: today's calls count towards the daily cap, and the spend is shown. */
+  usage(): ClaudeUsage {
+    this.rollDay();
+    return {
+      day: this.day, calls: this.calls, reused: this.reusedCount, errors: this.errors,
+      verdicts: { ...this.verdicts }, tokens: { ...this.tokens }, latencyTotal: this.latencyTotal,
+    };
+  }
+
+  /** Carry on from the usage saved earlier the same day; another day's is ignored. */
+  restoreUsage(u: ClaudeUsage | undefined): void {
+    this.rollDay();
+    if (!u || u.day !== this.day) return;
+    this.calls += u.calls;
+    this.reusedCount += u.reused;
+    this.errors += u.errors;
+    this.latencyTotal += u.latencyTotal;
+    for (const k of ['CONFIRM', 'CAUTION', 'REJECT'] as const) this.verdicts[k] += u.verdicts[k];
+    for (const k of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) this.tokens[k] += u.tokens[k];
   }
 
   /** Today's (IST) usage and spend, for the dashboard. */

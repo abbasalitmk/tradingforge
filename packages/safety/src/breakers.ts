@@ -5,7 +5,7 @@ export type BreakerId =
   | 'DAILY_LOSS' | 'PER_TRADE_LOSS' | 'CONSECUTIVE_LOSSES'
   | 'MAX_POSITIONS' | 'ORDERS_PER_DAY' | 'ORDERS_PER_MINUTE'
   | 'REJECT_RATE' | 'FEED_STALE' | 'DIVERGENCE' | 'MARGIN'
-  | 'OUTSIDE_WINDOW' | 'MAINTENANCE_WINDOW' | 'MANUAL_HALT';
+  | 'OUTSIDE_WINDOW' | 'MARKET_CLOSED' | 'MAINTENANCE_WINDOW' | 'MANUAL_HALT';
 
 export interface Trip {
   readonly id: BreakerId;
@@ -29,6 +29,8 @@ export interface RiskSnapshot {
   readonly marginUtilisationPct: number;
   readonly divergenceDetected: boolean;
   readonly manualHalt: boolean;
+  /** Why the market is closed for the whole day (weekend, holiday); null or absent on a trading day. */
+  readonly marketClosed?: string | null;
   /** Worst open position's unrealised loss, as a positive number. */
   readonly worstOpenLossPaise: Paise;
 }
@@ -155,6 +157,8 @@ export function evaluate(snap: RiskSnapshot, limits: Limits, clock: Clock): Verd
   if (mins >= SESSION.MAINTENANCE_START && mins < SESSION.MAINTENANCE_END) {
     trips.push({ id: 'MAINTENANCE_WINDOW', detail: 'Upstox maintenance 00:00-05:30 IST', allowExits: false });
   }
+
+  if (snap.marketClosed) trips.push({ id: 'MARKET_CLOSED', detail: snap.marketClosed, allowExits: true });
 
   const outside = limits.allowAnyMarketHour
     ? (mins < SESSION.OPEN ? 'before market open' : mins >= SESSION.SQUARE_OFF ? 'after 15:05 square-off' : null)
