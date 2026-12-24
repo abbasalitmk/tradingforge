@@ -53,6 +53,8 @@ export interface ClaudeLogEntry {
   /** REVIEW: a rule had already blocked it; Claude's opinion only, never traded. */
   outcome: 'PLACED' | 'AI_BLOCKED' | 'REJECTED' | 'REVIEW' | null;
   detail: string | null;
+  /** What became of a PLACED entry's order at the broker. */
+  order?: { status: 'WAITING' | 'FILLED' | 'EXPIRED' | 'FAILED'; reason: string | null };
   tagged: boolean;
   input?: string;
   contradicted?: string[];
@@ -110,12 +112,24 @@ function Level({ price, grade }: { price: number; grade: string | null }) {
   );
 }
 
+/** An accepted order is not a trade yet: say whether it filled. Rows from before order tracking keep the old label. */
+function placedLabel(e: ClaudeLogEntry): [string, string] {
+  const tag = e.tagged ? ' · tagged CLAUDE_REJECT' : '';
+  switch (e.order?.status) {
+    case 'FILLED': return [`${e.side === 'BUY' ? 'Bought' : 'Sold'}${tag}`, e.tagged ? 'var(--warn)' : 'var(--ok)'];
+    case 'WAITING': return [`Waiting for the price · not filled yet${tag}`, 'var(--warn)'];
+    case 'EXPIRED': return ['Expired · the price never came', 'var(--muted)'];
+    case 'FAILED': return ['Not filled · refused or cancelled', 'var(--danger)'];
+    default: return e.plan?.kind === 'PULLBACK' ? ['Order waiting for the pullback', 'var(--ok)'] : [`Order sent${tag}`, e.tagged ? 'var(--warn)' : 'var(--ok)'];
+  }
+}
+
 /** How the entry ended after Claude looked at it. */
 function Result({ e }: { e: ClaudeLogEntry }) {
   const [label, color] = e.outcome === null
     ? ['Checking…', 'var(--muted)']
     : e.outcome === 'PLACED'
-      ? (e.plan?.kind === 'PULLBACK' ? ['Order waiting for the pullback', 'var(--ok)'] : e.tagged ? ['Placed · tagged CLAUDE_REJECT', 'var(--warn)'] : ['Placed', 'var(--ok)'])
+      ? placedLabel(e)
       : e.outcome === 'AI_BLOCKED'
         ? (e.verdict === null ? ['Blocked · no answer', 'var(--danger)'] : ['Blocked by Claude', 'var(--danger)'])
         : e.outcome === 'REVIEW'
@@ -124,6 +138,9 @@ function Result({ e }: { e: ClaudeLogEntry }) {
   return (
     <div title={e.detail ?? undefined}>
       <span style={{ fontSize: 11.5, fontWeight: 700, color }}>{label}</span>
+      {e.order?.status === 'FAILED' && e.order.reason && (
+        <div style={{ fontSize: 10.5, color: 'var(--muted)', maxWidth: 200 }}>{e.order.reason}</div>
+      )}
       {(e.outcome === 'REJECTED' || e.outcome === 'REVIEW') && e.detail && (
         <div style={{ fontSize: 10.5, color: 'var(--muted)', maxWidth: 200 }}>{e.detail}</div>
       )}

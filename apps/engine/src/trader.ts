@@ -50,6 +50,8 @@ export interface TradeIntent {
   readonly stopLoss: Paise;
   readonly target: Paise;
   readonly trailingGap: Paise | null;
+  /** The instrument's price step in paise: the broker rounds every order price to it. */
+  readonly tickSizePaise?: number;
   readonly stagedTrail?: StagedTrailRule | null;
   /**
    * The strategy's own target when `target` is only a far runner ceiling
@@ -441,6 +443,7 @@ export class Trader {
         targetPrice: p.target,
         stopLossPrice: p.stopLoss,
         ...(intent.trailingGap ? { trailingGap: intent.trailingGap } : {}),
+        ...(intent.tickSizePaise ? { tickSizePaise: intent.tickSizePaise } : {}),
       });
 
       if (!r.ok) {
@@ -489,7 +492,7 @@ export class Trader {
       }
       case 'ENTRY_FAILED': {
         if (p.state !== 'ENTRY_ACKED' && p.state !== 'ENTRY_SENT') return;
-        p.exitReason = e.reason;
+        p.exitReason = p.exitWanted === 'ENTRY_EXPIRED' ? 'expired: the price did not reach the order in time' : e.reason;
         await m.transition(p, 'CANCELLED');
         if (!p.cancelRequested) this.ledger(p.broker).rejectTimes.push(e.at);
         return;

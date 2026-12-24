@@ -80,6 +80,8 @@ export interface EquityInstrument {
   readonly symbol: string;          // "RELIANCE"
   readonly name: string;
   readonly isin: string | null;
+  /** Price step in PAISE, as the master publishes it (10 = ₹0.10). The exchange refuses any other price. */
+  readonly tickPaise?: number;
 }
 
 /**
@@ -100,6 +102,7 @@ export function parseEquities(rows: readonly unknown[]): EquityInstrument[] {
       symbol,
       name: typeof r['short_name'] === 'string' ? r['short_name'] : typeof r['name'] === 'string' ? r['name'] : symbol,
       isin: typeof r['isin'] === 'string' ? r['isin'] : null,
+      ...(typeof r['tick_size'] === 'number' && r['tick_size'] > 0 ? { tickPaise: r['tick_size'] } : {}),
     });
   }
   return out;

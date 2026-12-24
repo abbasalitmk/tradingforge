@@ -65,6 +65,14 @@ describe('mode gate is read at the moment of every order write', () => {
 });
 
 describe('GTT MULTIPLE payload', () => {
+  it("sends every price on the instrument's own step", async () => {
+    const { client, calls } = fakeClient();
+    const { b } = liveBroker('LIVE', client);
+    await b.placeBracketOrder({ ...bracket, entryPrice: P(1826.44), targetPrice: P(1886.16), stopLossPrice: P(1808.42), tickSizePaise: 10 });
+    const body = calls[0]!.arg as { rules: Array<{ trigger_price: number }> };
+    expect(body.rules.map((r) => r.trigger_price)).toEqual([1826.4, 1886.2, 1808.4]);
+  });
+
   it('carries the mandatory ENTRY leg and uses the ENTRY side as transaction_type', async () => {
     const { client, calls } = fakeClient();
     const { b } = liveBroker('LIVE', client);

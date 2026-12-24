@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { FixedClock, err, ok, type Paise, type Result } from '@tradeforger/core';
-import { BrokerError, type BracketState, type BrokerEvent, type BrokerListener, type BrokerPort, type ExitRequest } from '@tradeforger/broker';
+import { BrokerError, type BracketOrder, type BracketState, type BrokerEvent, type BrokerListener, type BrokerPort, type ExitRequest } from '@tradeforger/broker';
 import { PositionMachine } from '@tradeforger/execution';
 import { Trader, type TradeIntent } from './trader.ts';
+import { entryOrderStatus } from './engine-unit.ts';
 
 const P = (r: number) => Math.round(r * 100) as Paise;
 const KEY = 'NSE_EQ|WIPRO';
@@ -18,14 +19,14 @@ function setup() {
   const clock = new FixedClock(new Date('2026-12-23T11:00:00+05:30'));
   const listeners: BrokerListener[] = [];
   const s = {
-    clock, exits: [] as ExitRequest[], cancels: 0, refollowed: 0,
+    clock, placed: [] as BracketOrder[], exits: [] as ExitRequest[], cancels: 0, refollowed: 0,
     cancelOk: true, bracket: 'LIVE' as BracketState, held: -40 as number | null, exitAllOk: true,
     onCancel: () => {},
   };
   const emit = (e: BrokerEvent) => listeners.forEach((l) => l(e));
   const broker = {
     name: 'UPSTOX', onEvent: (l: BrokerListener) => { listeners.push(l); },
-    placeBracketOrder: async () => ok({ gttOrderId: 'GTT-1', acceptedAt: clock.ms() }),
+    placeBracketOrder: async (o: BracketOrder) => { s.placed.push(o); return ok({ gttOrderId: 'GTT-1', acceptedAt: clock.ms() }); },
     cancelBracket: async (): Promise<Result<void, BrokerError>> => {
       s.cancels++;
       s.onCancel();
@@ -186,5 +187,39 @@ describe('kill switch, breakers and a lost bracket', () => {
     await t.manage(102.1);
     expect(t.s.exits).toHaveLength(1);
     expect(p.exitReason).toBe('STOPLOSS');
+  });
+});
+
+describe('the entry order: price step, and what became of it', () => {
+  it("hands the stock's price step to the broker", async () => {
+    const t = setup();
+    await t.open({ tickSizePaise: 10 });
+    expect(t.s.placed[0]!.tickSizePaise).toBe(10);
+  });
+
+  it('an accepted order is waiting, not a trade; a refused one says why', async () => {
+    const t = setup();
+    const p = await t.open({}, false);
+    expect(entryOrderStatus(p).status).toBe('WAITING');
+    t.emit({ kind: 'ENTRY_FAILED', positionId: p.id, reason: 'invalid order price', at: t.s.clock.ms() } as BrokerEvent);
+    await t.settle();
+    expect(entryOrderStatus(p)).toEqual({ status: 'FAILED', reason: 'invalid order price' });
+  });
+
+  it('tells an expired wait from a refusal, and stays FILLED after the exit', async () => {
+    const t = setup();
+    const p = await t.open({ entryTrigger: 'ABOVE', entryExpiresAt: t.s.clock.ms() + 1_000 }, false);
+    t.s.clock.advance(2_000);
+    await t.manage(100);
+    t.emit({ kind: 'ENTRY_FAILED', positionId: p.id, reason: 'entry CANCELLED', at: t.s.clock.ms() } as BrokerEvent);
+    await t.settle();
+    expect(entryOrderStatus(p).status).toBe('EXPIRED');
+    expect(p.exitReason).toMatch(/^expired/);
+
+    const t2 = setup();
+    const q = await t2.open();
+    await t2.trader.exit(q.id, 'MANUAL');
+    await t2.exitFilled(q.id, 40, 99);
+    expect(entryOrderStatus(q).status).toBe('FILLED');
   });
 });

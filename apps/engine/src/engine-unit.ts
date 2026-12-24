@@ -74,6 +74,22 @@ export interface AiReviewLogEntry {
   readonly noAnswer?: readonly string[];
 }
 
+/** WAITING: accepted, not filled yet. FAILED: the broker refused or cancelled it, `reason` says why. */
+export interface ClaudeOrderStatus {
+  readonly status: 'WAITING' | 'FILLED' | 'EXPIRED' | 'FAILED';
+  readonly reason: string | null;
+}
+
+/** An accepted order is not a trade: what the position says about its entry order. */
+export function entryOrderStatus(p: {
+  readonly state: string; readonly filledQuantity: number; readonly exitReason: string | null; readonly exitWanted?: string | null;
+}): ClaudeOrderStatus {
+  if (p.filledQuantity > 0) return { status: 'FILLED', reason: null };
+  if (p.state !== 'CANCELLED' && p.state !== 'REJECTED') return { status: 'WAITING', reason: null };
+  if (p.exitWanted === 'ENTRY_EXPIRED' || p.exitWanted === 'EOD_CANCEL') return { status: 'EXPIRED', reason: null };
+  return { status: 'FAILED', reason: p.exitWanted ?? p.exitReason };
+}
+
 /**
  * One Claude Haiku verification of an equity entry, and what then happened to
  * the entry. `verdict: null` means Claude gave no answer (`why` says why).
@@ -102,6 +118,9 @@ export interface ClaudeLogEntry {
   /** Filled in when the entry finishes: placed, blocked, or rejected by a later check. */
   outcome: AutoLogEntry['outcome'] | 'REVIEW' | null;
   detail: string | null;
+  /** The position a PLACED entry opened, and what became of its order at the broker. */
+  positionId?: string;
+  order?: ClaudeOrderStatus;
   /** PAPER traded a Claude REJECT anyway, tagged CLAUDE_REJECT (`claudeEnforcePaper` off). */
   tagged: boolean;
   /** Exactly what Claude was sent (the compact payload), to trace a wrong reason to bad input or a misread. */

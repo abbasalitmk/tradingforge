@@ -37,14 +37,14 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, decide, repriceToMarket, retestLevel, shouldRetestEntry, computeSectorBreadth,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
 import { checkClaudePlan, planLimits, replannedSetup, PLAN_ASKS_PER_SETUP, PLAN_RETRY_MS, type CheckedPlan } from './claude-plan.ts';
 import { MarketScanner } from './scan.ts';
 import { ResearchLab } from './research.ts';
 import {
-  EngineUnit, EngineLimitsSchema, FnoEngineConfigSchema,
+  EngineUnit, EngineLimitsSchema, FnoEngineConfigSchema, entryOrderStatus,
   type AutoLogEntry, type ClaudeLogEntry, type PersistedEngineUnitSettings, type SharedRiskInputs, type SignalWithAi,
   type AiReviewLogEntry,
 } from './engine-unit.ts';
@@ -415,8 +415,19 @@ function persistSettings(engineId?: EngineId): void {
 const reviewLogKey = (id: EngineId): string => `reviews:${id}`;
 const savedReviewLogs = new Map<EngineId, string>();
 
+/** Bring each placed entry's order status up to date; kept as it was once the position is gone. */
+function syncClaudeOrders(eng: EngineUnit): void {
+  const placed = eng.claudeLog.filter((e) => e.positionId && (!e.order || e.order.status === 'WAITING'));
+  if (placed.length === 0) return;
+  for (const e of placed) {
+    const p = eng.trader.positions.get(e.positionId!);
+    if (p) e.order = entryOrderStatus(p);
+  }
+}
+
 function persistReviewLogs(): void {
   for (const eng of allEngines()) {
+    syncClaudeOrders(eng);
     const value = { claudeLog: eng.claudeLog, aiReviewLog: eng.aiReviewLog };
     const json = JSON.stringify(value);
     if (json === (savedReviewLogs.get(eng.id) ?? '{"claudeLog":[],"aiReviewLog":[]}')) continue;
@@ -800,7 +811,7 @@ interface EntryMeta {
   /** Claude's plan decides how to enter: now, or resting at `signal.entry` until `expiresAt`. */
   readonly plan?: { readonly kind: 'NOW' | 'PULLBACK'; readonly expiresAt: number } | undefined;
 }
-type EntryResult = { ok: true; detail?: string } | { ok: false; reason: string };
+type EntryResult = { ok: true; detail?: string; positionId?: string } | { ok: false; reason: string };
 
 /** Round-trip slippage the cost-vs-risk check adds to charges, % of entry (market-lab: 0.02% a side). */
 const COST_CHECK_SLIPPAGE_PCT = 0.04;
@@ -853,6 +864,9 @@ async function enterEquity(
     }
     signal = { ...signal, entry: level };
   }
+  // On the stock's price step before anything is sized or checked, so PAPER and LIVE trade prices the exchange accepts.
+  const tick = equityTickPaise(equityTicks.get(key), signal.entry);
+  signal = { ...signal, ...levelsOnTick(signal.side, signal, tick) as { entry: Paise; stopLoss: Paise; target: Paise } };
 
   const deployed = engine.trader.deployed(broker);
   const dailyBars = dailyCandlesCache.get(key) ?? [];
@@ -932,7 +946,7 @@ async function enterEquity(
   const trailR = signal.style === 'INTRADAY' && auto.exitMode === 'TRAIL_R' && riskPaise > 0;
   const runner = trailR && auto.runnerTargetR > 0;
   const orderTarget = runner
-    ? (signal.entry + (long ? 1 : -1) * Math.round(Math.max(auto.runnerTargetR * riskPaise, Math.abs(signal.target - signal.entry)))) as Paise
+    ? (signal.entry + (long ? 1 : -1) * Math.floor(Math.max(auto.runnerTargetR * riskPaise, Math.abs(signal.target - signal.entry)) / tick) * tick) as Paise
     : signal.target;
   // Swing chandelier: the stop follows swingTrailAtr daily ATRs below the best price since entry.
   const swingTrail = signal.style === 'SWING' && auto.swingTrailAtr > 0 && signal.atr > 0
@@ -967,6 +981,7 @@ async function enterEquity(
     entry: signal.entry,
     stopLoss: signal.stopLoss,
     target: orderTarget,
+    tickSizePaise: tick,
     ...(runner ? { plannedTarget: signal.target } : {}),
     // Keep native exchange GTT trailing optional; stagedTrail runs the cost-buffered breakeven, profit lock and 0.85 ATR trail in manage().
     trailingGap: auto.trailStop ? (Math.abs(signal.entry - signal.stopLoss) as Paise) : null,
@@ -987,7 +1002,7 @@ async function enterEquity(
     ...(meta.aiMeta ? { aiMeta: meta.aiMeta } : {}),
   }, { broker });
   return r.ok
-    ? { ok: true, detail: `${qty} × ₹${entryRs.toFixed(2)}${meta.plan?.kind === 'PULLBACK' ? ` (Claude's pullback order, ${Math.round((meta.plan.expiresAt - clock.ms()) / 60_000)} min)` : retest ? ` (retest order, ${auto.retestBars} bars)` : ''} · net R:R ${netRR.toFixed(2)} after ~₹${costAtTarget.toFixed(2)} charges${trailR ? ` · trail ${auto.trailGapR}R from +${auto.trailStartR}R` : stagedTrail ? ' · staged trail' : auto.trailStop ? ' · trailing stop' : ''}` }
+    ? { ok: true, positionId: r.position.id, detail: `${qty} × ₹${entryRs.toFixed(2)}${meta.plan?.kind === 'PULLBACK' ? ` (Claude's pullback order, ${Math.round((meta.plan.expiresAt - clock.ms()) / 60_000)} min)` : retest ? ` (retest order, ${auto.retestBars} bars)` : ''} · net R:R ${netRR.toFixed(2)} after ~₹${costAtTarget.toFixed(2)} charges${trailR ? ` · trail ${auto.trailGapR}R from +${auto.trailStartR}R` : stagedTrail ? ' · staged trail' : auto.trailStop ? ' · trailing stop' : ''}` }
     : { ok: false, reason: r.reason };
 }
 
@@ -1217,6 +1232,7 @@ async function enterFno(
     stopLoss: plan.stopLoss,
     target: plan.target,
     trailingGap: plan.trailingGap,
+    ...(c.tickSize > 0 ? { tickSizePaise: Math.round(c.tickSize * 100) } : {}),
     stagedTrail: fnoStagedTrail,
     costPaise: Math.round((sized.cost * funded.quantity) / sized.qty) as Paise,
     timeStopMin: effectiveTimeStopMin,
@@ -1263,6 +1279,10 @@ async function analyzeFno(symbol: string): Promise<{ analytics: unknown; plan: F
 const registry = new StrategyRegistry(sql);
 const memory = new TradeMemory(sql);
 let equities: EquityInstrument[] = [];
+/** Price step (paise) by instrument key, from the master: the exchange refuses any price off it. */
+let equityTicks: ReadonlyMap<string, number> = new Map();
+/** IST day the master was loaded: price steps change, so it is loaded again each day. */
+let masterDay: string | null = null;
 let masterContracts: DerivativeContract[] | null = null;
 
 /** The index autonomous trend entries are judged against: direction and relative strength. */
@@ -1845,7 +1865,12 @@ async function loadMaster(): Promise<boolean> {
   masterAttemptAt = clock.ms();
   try {
     const rows = await fetchMasterRows();
-    equities = parseEquities(rows);
+    const parsed = parseEquities(rows);
+    if (parsed.length > 0) {
+      equities = parsed;
+      equityTicks = new Map(parsed.flatMap((e) => (e.tickPaise ? [[e.instrumentKey, e.tickPaise] as const] : [])));
+      masterDay = istDateKey(clock.now());
+    }
     masterContracts = parseMaster(rows);
     console.log(`[master] ${equities.length} NSE equities, ${masterContracts.length} F&O contracts`);
     return equities.length > 0;
@@ -1867,7 +1892,7 @@ async function refreshAutoUniverse(): Promise<void> {
   }
   if (autoUniverse.busy) return;
   // A failed boot download must not leave the whole day on the 11 default large caps.
-  if (equities.length === 0 && !(await loadMaster())) {
+  if (masterDay !== istDateKey(clock.now()) && !(await loadMaster()) && equities.length === 0) {
     autoUniverse.error = 'instrument master not loaded';
     return;
   }
@@ -2529,6 +2554,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     if (session) tally.bySession[session]++;
     const shadowTag = isLiveOrder ? '' : engine.isLive() ? ' [SHADOW PAPER]' : '';
     const exemptTag = s.marketExempt ? ' · strong entry against NIFTY' : '';
+    if (claudeEntry && r.positionId) claudeEntry.positionId = r.positionId;
     log('PLACED', `${ai.verdict}${claudeTag} · size ×${effectiveMultiplier}${exemptTag}${evidenceTag}${shadowTag}${r.detail ? ` · ${r.detail}` : ''}`);
   } else {
     log('REJECTED', r.reason);

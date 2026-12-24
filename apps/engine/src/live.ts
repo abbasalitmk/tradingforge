@@ -319,7 +319,7 @@ export const AutoConfigSchema = z.object({
    * that day, on again at the owner's request. A 14-session replay gave these -0.20R
    * over 63 trades BEFORE Claude, so Claude's CONFIRM has to earn it back: watch it.
    */
-  flatNiftyClaude: z.boolean().default(false),
+  flatNiftyClaude: z.boolean().default(true),
   /**
    * With `marketFilter` on, a strong equity intraday setup against the NIFTY
    * (quality ≥ `againstNiftyMinQuality`, no strategy against it) that passes
@@ -327,7 +327,7 @@ export const AutoConfigSchema = z.object({
    * 2026); a REJECT from the AI consensus still blocks it, as for any trade. PAPER and LIVE alike, normal size: half size
    * fails `maxCostPctOfRisk` on a small account. Off: always blocked.
    */
-  againstNiftyClaude: z.boolean().default(false),
+  againstNiftyClaude: z.boolean().default(true),
   againstNiftyMinQuality: z.number().int().min(0).max(100).default(75),
   /**
    * Claude re-plans an equity intraday setup that only its price levels block
@@ -619,8 +619,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMirrorLive: true,
   claudeConfirmUnranked: true,
   claudeReviewBlocked: true,
-  flatNiftyClaude: false,
-  againstNiftyClaude: false,
+  flatNiftyClaude: true,
+  againstNiftyClaude: true,
   againstNiftyMinQuality: 75,
   claudeReplan: true,
   claudeReplanMaxLive: 2,
@@ -711,6 +711,33 @@ export function retestLevel(side: Side, wanted: number, entry: number, stop: num
   return side === 'BUY'
     ? Math.min(entry, Math.max(wanted, Math.ceil(floor)))
     : Math.max(entry, Math.min(wanted, Math.floor(floor)));
+}
+
+/**
+ * The price step (paise) an order in this stock must use: the instrument
+ * master's, else the NSE price band. On 24 Dec 2026 every stock was rounded to
+ * ₹0.05, and Upstox refused ASTRAMICRO (step ₹0.10) at ₹1,826.45.
+ */
+export function equityTickPaise(known: number | undefined, pricePaise: number): number {
+  if (known !== undefined && known > 0) return known;
+  const rs = pricePaise / 100;
+  return rs < 250 ? 1 : rs < 1_000 ? 5 : rs < 5_000 ? 10 : rs < 10_000 ? 50 : rs < 20_000 ? 100 : 500;
+}
+
+/**
+ * Entry, stop and target (paise) on the price step: the entry to the nearest,
+ * the stop away from the entry (never under the stop floor by rounding) and the
+ * target toward it (never a better R:R by rounding).
+ */
+export function levelsOnTick(
+  side: Side,
+  l: { readonly entry: number; readonly stopLoss: number; readonly target: number },
+  tick: number,
+): { entry: number; stopLoss: number; target: number } {
+  const down = (p: number): number => Math.floor(p / tick) * tick;
+  const up = (p: number): number => Math.ceil(p / tick) * tick;
+  const away = side === 'BUY' ? down : up;
+  return { entry: Math.round(l.entry / tick) * tick, stopLoss: away(l.stopLoss), target: away(l.target) };
 }
 
 export function shouldRetestEntry(

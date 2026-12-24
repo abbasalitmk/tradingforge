@@ -26,7 +26,7 @@ export interface BracketOrder {
   readonly trailingGap?: Paise;
   /** -1 auto, 0 none, 1-25 percent. Caps slippage on the market exit leg. */
   readonly marketProtection?: number;
-  /** Contract tick size in paise (defaults to 5 = ₹0.05 for NSE). */
+  /** The instrument's price step in paise (defaults to 5 = ₹0.05). Many stocks above ₹1,000 use 10 or more. */
   readonly tickSizePaise?: number;
 }
 

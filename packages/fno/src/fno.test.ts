@@ -98,6 +98,7 @@ describe('instrument master', () => {
     ]);
     expect(eq.map((e) => e.symbol)).toEqual(['X', 'RELIANCE']);
     expect(eq[1]!.name).toBe('Reliance Industries');
+    expect(eq.map((e) => e.tickPaise)).toEqual([5, undefined]);
   });
 
   it('counts days to expiry in calendar days', () => {

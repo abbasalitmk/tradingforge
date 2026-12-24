@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target, retestLevel,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target, retestLevel, equityTickPaise, levelsOnTick,
 } from './live.ts';
 import { analyzeClosedTrade, ledgerFor, type TradeLogEntry } from './memory.ts';
 
@@ -1291,6 +1291,23 @@ describe('claudeStudy', () => {
     expect(claudeStudy([]).map((r) => [r.verdict, r.trades, r.expectancyR])).toEqual([
       ['CONFIRM', 0, null], ['CAUTION', 0, null], ['REJECT', 0, null],
     ]);
+  });
+});
+
+describe('order prices sit on the price step of the stock', () => {
+  it('ASTRAMICRO, 24 Dec 2026: Upstox refused ₹1,826.45 on a ₹0.10 step', () => {
+    expect(levelsOnTick('BUY', { entry: 182644, stopLoss: 180842, target: 186810 }, 10))
+      .toEqual({ entry: 182640, stopLoss: 180840, target: 186810 });
+    expect(levelsOnTick('BUY', { entry: 183909, stopLoss: 181609, target: 188616 }, 10))
+      .toEqual({ entry: 183910, stopLoss: 181600, target: 188610 });
+  });
+  it('rounds the stop away from the entry and the target toward it, for a SELL too', () => {
+    expect(levelsOnTick('SELL', { entry: 110200, stopLoss: 111201, target: 108351 }, 10))
+      .toEqual({ entry: 110200, stopLoss: 111210, target: 108360 });
+  });
+  it("uses the master's step, else the NSE price band", () => {
+    expect(equityTickPaise(10, 90_000)).toBe(10);
+    expect([14_630, 80_000, 182_644, 600_000].map((p) => equityTickPaise(undefined, p))).toEqual([1, 5, 10, 50]);
   });
 });
 
