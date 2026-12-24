@@ -315,19 +315,20 @@ export const AutoConfigSchema = z.object({
   /**
    * With `marketFilter` on and the NIFTY flat (no clear direction), an equity
    * intraday setup that passes every other rule trades only when Claude answers
-   * CONFIRM (owner, 23 Dec 2026). PAPER and LIVE alike. Off for two hours
-   * that day, on again at the owner's request. A 14-session replay gave these -0.20R
-   * over 63 trades BEFORE Claude, so Claude's CONFIRM has to earn it back: watch it.
+   * CONFIRM. PAPER and LIVE alike. Off: always blocked. Off by default since
+   * 24 Dec 2026 (owner): 55 sessions gave -0.36R over 57 trades before Claude,
+   * and past Claude CONFIRMs made -0.02R (60).
    */
-  flatNiftyClaude: z.boolean().default(true),
+  flatNiftyClaude: z.boolean().default(false),
   /**
    * With `marketFilter` on, a strong equity intraday setup against the NIFTY
    * (quality ≥ `againstNiftyMinQuality`, no strategy against it) that passes
    * every other rule trades only when Claude answers CONFIRM (owner, 23 Dec
    * 2026); a REJECT from the AI consensus still blocks it, as for any trade. PAPER and LIVE alike, normal size: half size
-   * fails `maxCostPctOfRisk` on a small account. Off: always blocked.
+   * fails `maxCostPctOfRisk` on a small account. Off: always blocked. Off by default since 24 Dec
+   * 2026 (owner): -0.31R over 53 trades before Claude, -0.15R (62) on past CONFIRMs.
    */
-  againstNiftyClaude: z.boolean().default(true),
+  againstNiftyClaude: z.boolean().default(false),
   againstNiftyMinQuality: z.number().int().min(0).max(100).default(75),
   /**
    * Claude re-plans an equity intraday setup that only its price levels block
@@ -620,8 +621,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMirrorLive: true,
   claudeConfirmUnranked: true,
   claudeReviewBlocked: true,
-  flatNiftyClaude: true,
-  againstNiftyClaude: true,
+  flatNiftyClaude: false,
+  againstNiftyClaude: false,
   againstNiftyMinQuality: 75,
   claudeReplan: true,
   claudeReplanMaxLive: 2,
