@@ -455,3 +455,16 @@ Base = EQ intraday PAPER trades Dec 1–21 that pass every current LIVE filter a
   - *Overshoot limit on Claude's pullback entries:* the stop must still be ≥ 0.85% away at the live price and the planned stops are 0.90–0.96% (median 0.93%), so an overshoot past ~0.1% already drops the plan.
   - *Bounce entry (wait for a 5-min close back above the pullback level):* `+0.13R` over 7 with the 1.7 R:R rule, `+0.25R` over 15 at R:R 1.2, against `+0.05R` over 30 for the resting order. Promising, too few; re-test with ≥ 40 fills.
   - *A lead strategy hiding another:* 3 cases in 8 days, none in the top 10. Left alone.
+
+### 2026-12-24 (Pre-Market, 07:30 IST) — Two Gemini reviews checked against the code and data; two settings changed (Model: Claude)
+- **Changes (equity, PAPER and LIVE; applied on the VPS at 07:27, no restart):**
+  1. `lastIntradayEntryMin` `875 → 840` (last new entry 14:00, was 14:35). Entries 14:00–14:35: 15 trades on 9 days, 20% wins, `-0.54R` (se 0.19); before 13:30 `-0.15R` (447). Most of the 15 were taken under older rules. Code default changed too.
+  2. `claudeOnError` `ALLOW → BLOCK` (the code default already was): with no answer from Claude, no strategy trades, top 10 included.
+- **Owner decisions:** do not cap the size of one LIVE trade (`maxSpendPerTrade` stays ₹1,00,000: a cap also cuts the profit). No phone alerts.
+- **Claimed, checked, not real:**
+  - *"Morning picks lock out later movers" (`refreshAutoUniverse`):* `pickUniverse` replayed every 5 min, 09:20–14:30, on 9–23 Dec (Upstox 5-min bars; no spread or circuit data): about 340 stocks qualified at most for 350 slots, no top-50 mover was missed. **With `maxPrice` 15,000 up to 392 qualify and movers are missed after about 13:00, so raise `autoUniverseSize` together with `maxPrice`.**
+  - *"The top-7 rules earn `+0.377R`":* the strategies were picked on the same trades. Picked on earlier trades only (stop ≥ 0.85%, R:R ≥ 1.7; simpler than the live ranking): `-0.05R` (84, se 0.12).
+  - *"APOLLO went from `+1.73R` to `-1.0R`":* it closed at `+1.18R`; `-1.0R` is the held-without-trail figure from the 22 Dec review.
+- **Do not use as proposed:** `autoFromCapital: true` caps a trade at about ₹2,000 on ₹20,000 capital. F&O `autoUniverse: false` still leaves six stocks in `fnoConfig.symbols`.
+- **Left open:** index-only F&O (index `+0.14R`, 22, but two trades made ₹7,951 of ₹7,977; the 23 Dec test decides). The Upstox stop does not follow the engine's trailing stop: needs a 1-share test, since the docs do not say a stop can be modified after the entry fills.
+- **Hypotheses:** (1) setups refused only as `LATE_ENTRY` between 14:00 and 14:35 stay below `0R` over 10; (2) `claudeOnError: BLOCK` costs at most one entry a week.

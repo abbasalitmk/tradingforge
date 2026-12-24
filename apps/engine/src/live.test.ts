@@ -924,9 +924,9 @@ describe('session discipline', () => {
     expect(snapped.rewardRisk).toBe(0.8);
     expect(decide({ ...setup(), target: snapped.target, rewardRisk: snapped.rewardRisk }, equity, on, paper).blockers).toContain('R:R 0.80 < 1.7');
 
-    // Late-afternoon entry cutoff (14:35 IST = 875 min) blocks cash equity intraday but leaves F&O and swing open.
-    expect(decide(setup(), equity, on, { ...paper, minutesIst: 875 }).blockers.join()).toContain('past 14:35 IST intraday entry cutoff');
-    expect(decide(setup(), equity, on, { ...paper, minutesIst: 870 }).blockers).toEqual([]);
+    // Late-afternoon entry cutoff (14:00 IST = 840 min) blocks cash equity intraday but leaves F&O and swing open.
+    expect(decide(setup(), equity, on, { ...paper, minutesIst: 840 }).blockers.join()).toContain('past 14:00 IST intraday entry cutoff');
+    expect(decide(setup(), equity, on, { ...paper, minutesIst: 839 }).blockers).toEqual([]);
     expect(decide(setup(), index, { ...on, segments: { ...on.segments, fno: true } }, { ...paper, minutesIst: 880 }).blockers).toEqual([]);
   });
 });
@@ -983,7 +983,7 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
     expect(liveEnforcedSkips({ ...cfg, claudeMode: 'PAPER' }).has('CLAUDE_REJECT')).toBe(false);
     expect(rankEligible(['MIDDAY_CHOP'], cfg)).toBe(false);
     expect(rankEligible(['MIDDAY_CHOP'], { ...cfg, blockMiddayChop: false })).toBe(true);
-    // Aggressive PAPER tags LOW_RR (1.25 <= R:R < 1.5) and LATE_ENTRY (>= 14:35 IST) instead of blocking, while LIVE blocks both and excludes them from LIVE ranking.
+    // Aggressive PAPER tags LOW_RR (1.25 <= R:R < 1.5) and LATE_ENTRY (past the cutoff) instead of blocking, while LIVE blocks both and excludes them from LIVE ranking.
     const aggPaper = { ...on, paperAggressive: true, paperRespectFilters: [] };
     const lowRrLate = decide(setup({ rewardRisk: 1.45 }), equity, aggPaper, { ...paper, minutesIst: 880 });
     expect(lowRrLate.blockers).toEqual([]);

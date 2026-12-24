@@ -367,8 +367,8 @@ export const AutoConfigSchema = z.object({
   paperMaxPerStrategy: z.number().int().min(1).max(1000).default(1000),
   paperMaxSameSide: z.number().int().min(1).max(1000).default(1000),
   paperMaxPerSector: z.number().int().min(1).max(1000).default(1000),
-  /** Latest IST minute (e.g. 875 = 14:35 IST) for new LIVE cash intraday entries so positions have >=30m runway before 15:05 square-off (tagged LATE_ENTRY in aggressive PAPER). 0 = use SESSION.ENTRY_END (14:45). */
-  lastIntradayEntryMin: z.number().int().min(0).max(905).default(875),
+  /** Latest IST minute (840 = 14:00 IST) for new cash intraday entries so positions have >=65m runway before 15:05 square-off (tagged LATE_ENTRY in aggressive PAPER). 0 = use SESSION.ENTRY_END (14:45). */
+  lastIntradayEntryMin: z.number().int().min(0).max(905).default(840),
   /** Virtual capital (₹) for PAPER sizing; PAPER also skips spend-per-trade and deployed ceilings. */
   paperCapital: z.number().min(10_000).max(10_000_000).default(200_000),
   liveTopStrategies: z.number().int().min(1).max(36).default(10),
@@ -630,7 +630,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMaxPerStrategy: 1000,
   paperMaxSameSide: 1000,
   paperMaxPerSector: 1000,
-  lastIntradayEntryMin: 875,
+  lastIntradayEntryMin: 840,
   paperAggressive: true,
   // STOP_FLOOR added 16 Dec: 0.75–0.85% stops lost -0.269R (19) vs +0.045R (117) in guarded EQ PAPER since
   // Dec 3, worse on 4 of 6 days, and LIVE's ranking already ignores them — PAPER paid for trades LIVE can't learn from.
