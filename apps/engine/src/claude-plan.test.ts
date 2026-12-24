@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { checkClaudePlan, planLimits, replannedSetup } from './claude-plan.ts';
+import {
+  checkClaudePlan, liveReplansUsed, planAskDue, planAsked, planLimits, replannedSetup,
+  PLAN_ASKS_PER_SETUP, PLAN_NO_ANSWER_RETRIES, PLAN_NO_ANSWER_RETRY_MS, PLAN_RETRY_MS, type PlanAsk,
+} from './claude-plan.ts';
 import type { LiveSetup } from './live.ts';
 
 const cfg = { minStopPct: 0.85, minStopDailyAtr: 0.12, minRewardRisk: 1.7, maxTargetDailyAtr: 1.25 };
@@ -74,5 +77,58 @@ describe('replannedSetup', () => {
     expect(r.votes[1]!.signal).toMatchObject({ entry: 1 });
     expect(r.levelsBlocked).toBeUndefined();
     expect(r.needsClaudeConfirm).toBeUndefined();
+  });
+});
+
+describe('liveReplansUsed: which orders use up LIVE\'s re-planned entries a day', () => {
+  type P = Parameters<typeof liveReplansUsed>[0] extends Iterable<infer T> ? T : never;
+  const DAY = 1_000_000;
+  const pos = (id: string, over: Partial<P> = {}): P => ({
+    id: id as P['id'], broker: 'UPSTOX', openedAt: DAY + 1, state: 'CLOSED', filledQuantity: 10, exitReason: null, exitWanted: null,
+    aiMeta: { claude: { replanned: 'PULLBACK' } } as unknown as NonNullable<P['aiMeta']>, ...over,
+  });
+  const expired = pos('INFY', { state: 'CANCELLED', filledQuantity: 0, exitWanted: 'ENTRY_EXPIRED' });
+
+  it('24 Dec 2026: the filled VIKRAMSOLR counts, the expired INFY gives its place back', () => {
+    expect(liveReplansUsed([pos('VIKRAMSOLR'), expired], [], DAY)).toBe(1);
+  });
+  it('counts an order still waiting, not one the broker refused', () => {
+    expect(liveReplansUsed([], [pos('A', { state: 'ENTRY_PENDING', filledQuantity: 0 })], DAY)).toBe(1);
+    expect(liveReplansUsed([pos('A', { state: 'CANCELLED', filledQuantity: 0, exitReason: 'invalid price' })], [], DAY)).toBe(0);
+  });
+  it('counts a part fill whose rest was cancelled', () => {
+    expect(liveReplansUsed([{ ...expired, filledQuantity: 3 }], [], DAY)).toBe(1);
+  });
+  it('counts a position once, as it is now', () => {
+    expect(liveReplansUsed([pos('INFY', { state: 'ENTRY_PENDING', filledQuantity: 0 })], [expired], DAY)).toBe(0);
+    expect(liveReplansUsed([pos('A')], [pos('A')], DAY)).toBe(1);
+  });
+  it('leaves out PAPER, yesterday and entries on the engine\'s own levels', () => {
+    expect(liveReplansUsed([pos('A', { broker: 'PAPER' }), pos('B', { openedAt: DAY - 1 }), pos('C', { aiMeta: {} as unknown as NonNullable<P['aiMeta']> })], [], DAY)).toBe(0);
+  });
+});
+
+describe('asking Claude for a plan again', () => {
+  it('waits the full time after an answer', () => {
+    const a = planAsked(undefined, 0, true);
+    expect(planAskDue(undefined, 0)).toBe(true);
+    expect(planAskDue(a, PLAN_RETRY_MS - 1)).toBe(false);
+    expect(planAskDue(a, PLAN_RETRY_MS)).toBe(true);
+  });
+  it('asks again soon after no answer, without using up an ask', () => {
+    const a = planAsked(undefined, 0, false);
+    expect(a.count).toBe(0);
+    expect(planAskDue(a, PLAN_NO_ANSWER_RETRY_MS - 1)).toBe(false);
+    expect(planAskDue(a, PLAN_NO_ANSWER_RETRY_MS)).toBe(true);
+  });
+  it('an outage cannot loop: the day\'s calls per setup are bounded', () => {
+    let ask: PlanAsk | undefined;
+    let calls = 0;
+    for (let now = 0; now < 6 * 3_600_000; now += 5_000) {
+      if (!planAskDue(ask, now)) continue;
+      calls++;
+      ask = planAsked(ask, now, false);
+    }
+    expect(calls).toBe(PLAN_ASKS_PER_SETUP * (PLAN_NO_ANSWER_RETRIES + 1));
   });
 });

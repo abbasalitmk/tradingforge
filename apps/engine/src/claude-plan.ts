@@ -1,6 +1,8 @@
 import { rupeesToPaise } from '@tradeforger/core';
 import type { ClaudePlanDecision, ClaudePlanInput } from '@tradeforger/ai';
+import { entryOrderStatus } from './engine-unit.ts';
 import type { AutoConfig, LiveSetup } from './live.ts';
+import type { ManagedPosition } from './trader.ts';
 
 /**
  * Claude's re-planned entries (`claudeReplan`). Claude proposes; this file and
@@ -16,6 +18,46 @@ const MAX_PULLBACK_PCT = 1;
 /** Same setup: ask again after this long, at most this often a day. */
 export const PLAN_RETRY_MS = 10 * 60_000;
 export const PLAN_ASKS_PER_SETUP = 4;
+/** No answer (a timeout, an API error) is not a "no": ask again this soon, this many times, then wait like any other ask. */
+export const PLAN_NO_ANSWER_RETRY_MS = 30_000;
+export const PLAN_NO_ANSWER_RETRIES = 2;
+
+/** What one ledger has asked Claude about one setup today. */
+export interface PlanAsk {
+  readonly nextAt: number;
+  readonly count: number;
+  /** Asks in a row that got no answer. */
+  readonly noAnswer: number;
+}
+
+export const planAskDue = (ask: PlanAsk | undefined, now: number): boolean =>
+  !ask || (now >= ask.nextAt && ask.count < PLAN_ASKS_PER_SETUP);
+
+/** The record after an ask: a quick retry is not used up as one of the day's asks. */
+export function planAsked(before: PlanAsk | undefined, now: number, answered: boolean): PlanAsk {
+  const count = before?.count ?? 0;
+  const noAnswer = answered ? 0 : (before?.noAnswer ?? 0) + 1;
+  if (!answered && noAnswer <= PLAN_NO_ANSWER_RETRIES) return { nextAt: now + PLAN_NO_ANSWER_RETRY_MS, count, noAnswer };
+  return { nextAt: now + PLAN_RETRY_MS, count: count + 1, noAnswer: 0 };
+}
+
+type ReplanOrder = Parameters<typeof entryOrderStatus>[0] & Pick<ManagedPosition, 'id' | 'broker' | 'openedAt' | 'aiMeta'>;
+
+/**
+ * LIVE entries on Claude's levels since `since` that use up `claudeReplanMaxLive`:
+ * filled, or still waiting to fill. An order that expired or was refused gives its
+ * place back. `saved` is the journal, which outlives a restart; `current` wins.
+ */
+export function liveReplansUsed(saved: Iterable<ReplanOrder>, current: Iterable<ReplanOrder>, since: number): number {
+  const byId = new Map<string, ReplanOrder>();
+  for (const p of saved) byId.set(p.id, p);
+  for (const p of current) byId.set(p.id, p);
+  return [...byId.values()].filter((p) => {
+    if (p.broker !== 'UPSTOX' || !p.aiMeta?.claude?.replanned || p.openedAt < since) return false;
+    const { status } = entryOrderStatus(p);
+    return status === 'FILLED' || status === 'WAITING';
+  }).length;
+}
 
 type PlanLimits = ClaudePlanInput['limits'];
 

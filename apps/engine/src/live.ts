@@ -334,7 +334,8 @@ export const AutoConfigSchema = z.object({
    * (R:R, stop distance, chased entry), or one it refused itself: a pullback
    * entry, stop and target (owner, 23 Dec 2026). The plan must
    * pass `checkClaudePlan` and then every rule in `decide` again. PAPER and
-   * LIVE alike; `claudeReplanMaxLive` caps LIVE entries a day while it is new.
+   * LIVE alike; `claudeReplanMaxLive` caps LIVE entries a day while it is new,
+   * counting orders filled or still waiting, not expired or refused ones.
    */
   claudeReplan: z.boolean().default(true),
   claudeReplanMaxLive: z.number().int().min(0).max(50).default(2),

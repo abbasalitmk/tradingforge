@@ -40,7 +40,7 @@ import {
   staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
-import { checkClaudePlan, planLimits, replannedSetup, PLAN_ASKS_PER_SETUP, PLAN_RETRY_MS, type CheckedPlan } from './claude-plan.ts';
+import { checkClaudePlan, planLimits, replannedSetup, liveReplansUsed, planAskDue, planAsked, PLAN_RETRY_MS, type CheckedPlan, type PlanAsk } from './claude-plan.ts';
 import { MarketScanner } from './scan.ts';
 import { ResearchLab } from './research.ts';
 import {
@@ -2702,7 +2702,7 @@ const CLAUDE_PLANS_PER_DAY = 300;
 const claudePlans = {
   day: '',
   total: 0,
-  asks: new Map<string, { at: number; count: number }>(),
+  asks: new Map<string, PlanAsk>(),
   /** Setups that passed every rule and that Claude itself refused: worth one try with better levels. */
   refused: new Map<string, { at: number; why: string }>(),
   running: new Set<BrokerId>(),
@@ -2738,12 +2738,6 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
     claudePlans.refused.clear();
   }
   if (claudePlans.total >= CLAUDE_PLANS_PER_DAY) return;
-  if (broker === 'UPSTOX') {
-    // The log keeps only its newest rows, so the positions themselves count too.
-    const logged = engine.claudeLog.filter((e) => e.mode === 'LIVE' && e.plan && e.outcome === 'PLACED' && istDateKey(new Date(e.at)) === today).length;
-    const opened = [...engine.trader.positions.values()].filter((p) => p.broker === 'UPSTOX' && p.aiMeta?.claude?.replanned && istDateKey(new Date(p.openedAt)) === today).length;
-    if (Math.max(logged, opened) >= auto.claudeReplanMaxLive) return;
-  }
   const refusedByClaude = (s: LiveSetup): string | null => {
     const r = claudePlans.refused.get(planKey(broker, s));
     return s.eligible && r && now - r.at < PLAN_RETRY_MS ? r.why : null;
@@ -2754,17 +2748,19 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
       if (engine.trader.holds(a.instrumentKey, broker) || pricesIncomplete(a.instrumentKey)) return false;
       const ltp = lastLtp.get(a.instrumentKey);
       if (ltp === undefined || repriceToMarket(s, ltp).invalid) return false;
-      const asked = claudePlans.asks.get(planKey(broker, s));
-      return !asked || (now - asked.at >= PLAN_RETRY_MS && asked.count < PLAN_ASKS_PER_SETUP);
+      return planAskDue(claudePlans.asks.get(planKey(broker, s)), now);
     })
     .sort((x, y) => y.s.quality - x.s.quality)[0];
   if (!next) return;
   const { a, s } = next;
   const key = planKey(broker, s);
-  claudePlans.asks.set(key, { at: now, count: (claudePlans.asks.get(key)?.count ?? 0) + 1 });
+  const askedBefore = claudePlans.asks.get(key);
   const input = claudeInputFor(engine, s, null);
   const limits = planLimits(s.side, input.entry, input.atr5m, input.dailyAtr, input.day, auto);
-  if (!limits || !input.atr5m) return;
+  if (!limits || !input.atr5m) {
+    claudePlans.asks.set(key, planAsked(askedBefore, now, true));
+    return;
+  }
   const atr5m = input.atr5m;
   const problems = s.eligible ? [refusedByClaude(s)!] : [...s.blockers];
   // Claude is asked for a little more than the rules need, so a small price move does not sink a good plan.
@@ -2772,7 +2768,14 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
 
   claudePlans.running.add(broker);
   try {
+    if (broker === 'UPSTOX') {
+      const since = istDayStartMs();
+      const used = liveReplansUsed(await positionStore.loadSince(since), engine.trader.positions.values(), since);
+      if (used >= auto.claudeReplanMaxLive) return;
+    }
+    claudePlans.asks.set(key, planAsked(askedBefore, now, true));
     const cd = await claudeVerifier.plan(planInput);
+    if (!cd.ok) claudePlans.asks.set(key, planAsked(askedBefore, clock.ms(), false));
     if (!cd.reused) claudePlans.total++;
     // The other ledger already logged this refusal.
     if (cd.reused && cd.verdict === 'REJECT') return;
