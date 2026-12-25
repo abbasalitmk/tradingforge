@@ -1,0 +1,41 @@
+@layer components {
+  .hist { display: grid; gap: 14px; max-width: 980px; }
+  .hist h1 { margin: 0; font-size: 30px; font-stretch: 112%; }
+  .hist-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+  .hist-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .hist-filters select, .hist-filters input { min-height: 44px; min-width: 0; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--panel); color: var(--fg); font-size: 16px; }
+  .hist-groups { display: flex; gap: 6px; overflow-x: auto; margin: 0 -16px; padding: 2px 16px; scrollbar-width: none; }
+  .hist-groups button { flex: none; min-height: 42px; padding: 0 14px; border: 1px solid var(--line); border-radius: 21px; background: none; color: var(--fg-secondary); font-size: 14px; font-weight: 600; cursor: pointer; }
+  .hist-groups button[aria-pressed="true"] { background: var(--fg); border-color: var(--fg); color: var(--bg); }
+  .hist-groups b { margin-left: 6px; font-weight: 600; opacity: .7; font-variant-numeric: tabular-nums; }
+  .hist ul, .hist ol { list-style: none; margin: 0; padding: 0; }
+  .hist-row { border-top: 1px solid var(--line); }
+  .hist-row > button, .hist-stock { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: 12px; align-items: start; width: 100%; min-height: 64px; padding: 11px 0; border: 0; background: none; color: inherit; text-align: left; }
+  .hist-row > button { cursor: pointer; }
+  .hist time { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+  .hist-row time small { display: block; font-size: 12px; }
+  .hist strong { font-size: 16px; font-weight: 700; }
+  .hist-tag { margin-left: 7px; color: var(--muted); font-size: 13px; font-weight: 500; }
+  .hist-tag.is-live { color: var(--danger-fg); font-weight: 700; }
+  .hist p { margin: 2px 0 0; color: var(--muted); font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+  .hist-row[data-open="false"] p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .hist em { font-style: normal; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+  .hist em small { display: block; color: var(--muted); font-size: 12px; font-weight: 500; }
+  .hist .up { color: var(--ok-fg); } .hist .down { color: var(--danger-fg); }
+  .hist-steps { margin: 0 0 16px 20px !important; border-left: 2px solid var(--line); }
+  .hist-steps li { position: relative; padding: 0 0 14px 20px; }
+  .hist-steps li::before { content: ""; position: absolute; left: -6px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 0 3px var(--bg); }
+  .hist-steps li[data-tone="up"]::before { background: var(--ok); }
+  .hist-steps li[data-tone="down"]::before { background: var(--danger); }
+  .hist-steps li > div { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; }
+  .hist-steps b { font-size: 15px; font-weight: 650; }
+  .hist-steps summary { min-height: 34px; display: inline-flex; align-items: center; color: var(--accent-fg); font-size: 13.5px; font-weight: 600; cursor: pointer; }
+  .hist-steps dl { display: grid; grid-template-columns: minmax(90px, auto) minmax(0, 1fr); gap: 3px 14px; margin: 2px 0 6px; font-size: 13px; }
+  .hist-steps dt { color: var(--muted); } .hist-steps dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .hist-rule { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .hist-btn { min-height: 44px; padding: 0 16px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--panel); color: var(--fg); font-size: 14px; font-weight: 600; cursor: pointer; }
+  .hist-btn:disabled { opacity: .55; cursor: default; }
+  .hist button:focus-visible, .hist summary:focus-visible, .hist select:focus-visible, .hist input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (min-width: 700px) { .hist-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+  @media (min-width: 900px) { .hist-groups { margin: 0; padding: 2px 0; flex-wrap: wrap; } }
+}

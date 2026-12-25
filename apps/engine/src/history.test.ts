@@ -1,0 +1,248 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { Candle, Clock } from '@tradeforger/core';
+import { HistoryLog, historyKey, ruleName, type HistoryEvent, type HistoryRow, type HistoryStore, type SetupSeen, type TradeSeen } from './history.ts';
+import { historyFilter } from './history-store.ts';
+
+const DAY = '2026-12-28';
+const at = (hhmm: string): number => new Date(`${DAY}T${hhmm}:00+05:30`).getTime();
+
+class FakeStore implements HistoryStore {
+  rows = new Map<string, HistoryRow>();
+  events: HistoryEvent[] = [];
+  down = false;
+  saves = 0;
+  async save(rows: readonly HistoryRow[], events: readonly HistoryEvent[]): Promise<void> {
+    if (this.down) throw new Error('database down');
+    this.saves++;
+    for (const r of rows) this.rows.set(r.key, structuredClone(r) as HistoryRow);
+    this.events.push(...events);
+  }
+  async load(): Promise<HistoryRow[]> { return [...this.rows.values()].map((r) => structuredClone(r)); }
+  async lists() {
+    const on = new Set<string>();
+    for (const e of this.events) if (e.kind === 'STOCK_ADDED') on.add(e.symbol); else if (e.kind === 'STOCK_REMOVED') on.delete(e.symbol);
+    return [...on].map((symbol) => ({ engine: 'equity' as const, day: DAY, symbol }));
+  }
+  async syncResults(): Promise<number> { return 0; }
+}
+
+function make(store = new FakeStore(), start = at('10:00')) {
+  const time = { ms: start };
+  const clock: Clock = { now: () => new Date(time.ms), ms: () => time.ms };
+  const warn = vi.fn();
+  return { time, store, warn, log: new HistoryLog({ clock, store, dayOf: () => DAY, warn }) };
+}
+
+const setup = (over: Partial<SetupSeen> = {}): SetupSeen => ({
+  engine: 'equity', ledger: 'PAPER', symbol: 'TATASTEEL', side: 'BUY', strategyId: 'ORB_15', style: 'INTRADAY', instrumentKey: 'NSE_EQ|INE1',
+  entry: 100, stop: 99, target: 102, rewardRisk: 2, quality: 70, blockers: [], context: () => ({ marketSide: 'BUY' }), ...over,
+});
+const trade = (state: string, over: Partial<TradeSeen> = {}): TradeSeen => ({
+  engine: 'equity', ledger: 'PAPER', symbol: 'TATASTEEL', side: 'BUY', strategyId: 'ORB_15', style: 'INTRADAY', instrumentKey: 'NSE_EQ|INE1',
+  positionId: 'p1', signalId: 'sig1', state, entry: 100, stop: 99, target: 102, quantity: 10, filled: 0, ...over,
+});
+const KEY = historyKey(DAY, setup());
+const bar = (hhmm: string, low: number, high: number): Candle => ({ ts: at(hhmm), open: low, high, low, close: high, volume: 1 }) as Candle;
+const kinds = (s: FakeStore): string[] => s.events.map((e) => e.kind);
+
+describe('ruleName', () => {
+  it('gives one name to a rule whatever its numbers, stock or strategy', () => {
+    const ref = { symbol: 'TATASTEEL', strategyId: 'EMA_CROSS_9_21' };
+    expect(ruleName('R:R 1.32 < 1.5', ref)).toBe('R:R # < #');
+    expect(ruleName('EMA_CROSS_9_21 not enabled', ref)).toBe('strategy not enabled');
+    expect(ruleName('re-entry cooldown: TATASTEEL closed recently, 42s left', ref)).toBe('re-entry cooldown: stock closed recently, #s left');
+  });
+});
+
+describe('setups', () => {
+  it('writes a setup that only flickered, without judging it', async () => {
+    const { log, store } = make();
+    log.setups([setup({ blockers: ['stable 2s < 20s', 'R:R 1.2 < 1.5'] })]);
+    await log.flush();
+    expect(store.rows.get(KEY)).toMatchObject({ status: 'BRIEF', anchor_at: null, seen_count: 1 });
+    expect(kinds(store)).toEqual(['FOUND']);
+  });
+
+  it('keeps the rules that blocked it, once per change and not per tick', async () => {
+    const { log, store, time } = make();
+    for (const rr of ['1.20', '1.21', '1.22']) {
+      log.setups([setup({ blockers: [`R:R ${rr} < 1.5`] })]);
+      time.ms += 2_000;
+    }
+    await log.flush();
+    expect(kinds(store)).toEqual(['FOUND', 'BLOCKED']);
+    expect(store.rows.get(KEY)).toMatchObject({ status: 'BLOCKED', gate: 'RULES', rules: ['R:R # < #'], seen_count: 3 });
+  });
+
+  it('takes the levels again when it first passes every rule', async () => {
+    const { log, store, time } = make();
+    log.setups([setup({ entry: 100, blockers: ['R:R 1.2 < 1.5'] })]);
+    time.ms += 60_000;
+    log.setups([setup({ entry: 101 })]);
+    log.held(setup(), 'Already holding this stock');
+    log.held(setup(), 'Already holding this stock');
+    await log.flush();
+    expect(store.rows.get(KEY)).toMatchObject({ status: 'PASSED', entry: 101, anchor_at: time.ms, rules: [], gate: 'HELD', reason: 'Already holding this stock' });
+    expect(kinds(store)).toEqual(['FOUND', 'BLOCKED', 'PASSED', 'HELD']);
+  });
+
+  it('does not write a price on the edge again and again', async () => {
+    const { log, store, time } = make();
+    for (let i = 0; i < 20; i++) {
+      log.setups([setup({ blockers: i % 2 ? [] : ['R:R 1.2 < 1.5'] })]);
+      time.ms += 2_000;
+    }
+    await log.flush();
+    expect(kinds(store)).toEqual(['FOUND', 'BLOCKED', 'PASSED']);
+  });
+
+  it('stops writing rule changes of one setup after a while, but never hides that it passed', async () => {
+    const { log, store, time } = make();
+    for (let i = 0; i < 40; i++) {
+      log.setups([setup({ blockers: [`rule ${'x'.repeat(i + 1)}`] })]);
+      time.ms += 2_000;
+    }
+    log.setups([setup()]);
+    await log.flush();
+    expect(kinds(store).filter((k) => k === 'BLOCKED')).toHaveLength(20);
+    expect(kinds(store).at(-1)).toBe('PASSED');
+  });
+
+  it('keeps PAPER and LIVE apart', async () => {
+    const { log, store } = make();
+    log.setups([setup(), setup({ ledger: 'LIVE' })]);
+    await log.flush();
+    expect(store.rows.size).toBe(2);
+  });
+});
+
+describe('trades', () => {
+  it('follows one setup from the AI votes to the closed trade', async () => {
+    const { log, store } = make();
+    log.setups([setup()]);
+    log.step(setup(), 'AI', 'CONFIRM A 4/5');
+    log.step(setup(), 'CLAUDE', 'CONFIRM: clean breakout');
+    log.expect('sig1', setup());
+    for (const s of ['ENTRY_SENT', 'ENTRY_FILLED', 'MANAGING']) log.trade(trade(s));
+    log.step(setup(), 'PLACED', 'CONFIRM');
+    await log.flush();
+    expect(store.rows.get(KEY)).toMatchObject({ status: 'OPEN', position_id: 'p1' });
+    log.trade(trade('CLOSED'));
+    log.result(trade('CLOSED'), 'GOOD: reached the target', {});
+    log.setups([setup({ blockers: ['re-entry cooldown: TATASTEEL closed recently, 42s left'] })]);
+    await log.flush();
+    expect(store.rows.size).toBe(1);
+    expect(store.rows.get(KEY)).toMatchObject({ status: 'CLOSED', position_id: 'p1' });
+    expect(kinds(store).slice(0, 8)).toEqual(['FOUND', 'PASSED', 'AI', 'CLAUDE', 'ORDER', 'FILLED', 'ORDER', 'PLACED']);
+  });
+
+  it('gives a second trade of the same setup, and a manual trade, their own rows', async () => {
+    const { log, store } = make();
+    log.setups([setup()]);
+    log.expect('sig1', setup());
+    log.trade(trade('ENTRY_SENT'));
+    log.trade(trade('CANCELLED'));
+    log.expect('sig2', setup());
+    log.trade(trade('ENTRY_SENT', { positionId: 'p2', signalId: 'sig2' }));
+    log.trade(trade('ENTRY_FILLED', { positionId: 'p3', signalId: 'by-hand', strategyId: 'manual' }));
+    await log.flush();
+    expect(store.rows.get(KEY)).toMatchObject({ status: 'UNFILLED', position_id: 'p1' });
+    expect(store.rows.get(`${KEY}|p2`)).toMatchObject({ status: 'ORDERED', position_id: 'p2' });
+    expect(store.rows.get('trade:p3')).toMatchObject({ status: 'OPEN', strategy_id: 'manual' });
+  });
+
+  it('finds the trade again after a restart', async () => {
+    const { log, store } = make();
+    log.setups([setup()]);
+    log.stocks('equity', [{ symbol: 'TATASTEEL' }]);
+    log.expect('sig1', setup());
+    log.trade(trade('ENTRY_FILLED'));
+    await log.stop();
+    const next = make(store, at('10:05'));
+    await next.log.restore();
+    next.log.stocks('equity', [{ symbol: 'TATASTEEL' }]);
+    next.log.trade(trade('CLOSED'));
+    await next.log.flush();
+    expect(store.rows.size).toBe(1);
+    expect(store.rows.get(KEY)).toMatchObject({ status: 'CLOSED', first_seen: at('10:00') });
+    expect(kinds(store).filter((k) => k === 'STOCK_ADDED')).toHaveLength(1);
+  });
+});
+
+describe('stocks', () => {
+  it('writes who came and who left', async () => {
+    const { log, store } = make();
+    log.stocks('equity', [{ symbol: 'A' }, { symbol: 'B' }]);
+    log.stocks('equity', [{ symbol: 'A' }, { symbol: 'B' }]);
+    log.stocks('equity', [{ symbol: 'B' }, { symbol: 'C' }]);
+    await log.flush();
+    expect(store.events.map((e) => `${e.kind} ${e.symbol}`)).toEqual(['STOCK_ADDED A', 'STOCK_ADDED B', 'STOCK_ADDED C', 'STOCK_REMOVED A']);
+  });
+});
+
+describe('grading', () => {
+  it('says what a blocked setup would have made, and never grades a traded one', async () => {
+    const { log, store, time } = make();
+    log.setups([setup({ blockers: ['R:R 1.2 < 1.5'] }), setup({ symbol: 'UPL', instrumentKey: 'NSE_EQ|INE2' })]);
+    log.expect('sig1', setup({ symbol: 'UPL' }));
+    log.trade(trade('ENTRY_FILLED', { symbol: 'UPL' }));
+    time.ms = at('11:00');
+    expect(log.grade('equity', () => [bar('10:05', 99.5, 101), bar('10:10', 100, 102.5)], at('15:05'))).toEqual([]);
+    await log.flush();
+    expect(store.rows.get(KEY)).toMatchObject({ would_r: 2, would_end: 'TARGET', status: 'BLOCKED' });
+    expect([...store.rows.values()].find((r) => r.symbol === 'UPL')?.would_r).toBeNull();
+  });
+
+  it('asks for the rest of the day when the bars stop early, instead of closing at an old price', () => {
+    const { log, time } = make();
+    log.setups([setup({ blockers: ['R:R 1.2 < 1.5'] })]);
+    time.ms = at('15:40');
+    expect(log.grade('equity', () => [bar('10:05', 99.5, 101)], at('15:05'))).toEqual(['NSE_EQ|INE1']);
+    expect(log.grade('equity', () => [bar('10:05', 99.5, 101), bar('15:00', 100, 101)], at('15:05'))).toEqual([]);
+  });
+});
+
+describe('when the database fails', () => {
+  it('never throws, keeps everything and saves it later', async () => {
+    const { log, store, warn } = make();
+    store.down = true;
+    log.setups([setup()]);
+    await log.flush();
+    await log.flush();
+    expect(warn).toHaveBeenCalledTimes(1);
+    store.down = false;
+    await log.flush();
+    expect(store.rows.size).toBe(1);
+    expect(kinds(store)).toEqual(['FOUND', 'PASSED']);
+  });
+
+  it('swallows a broken step', () => {
+    const { log, warn } = make();
+    expect(() => log.setups([setup({ context: () => { throw new Error('bad'); } })])).not.toThrow();
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('saves a row where nothing but the time moved only once a minute', async () => {
+    const { log, store, time } = make();
+    log.setups([setup()]);
+    await log.flush();
+    for (let i = 0; i < 10; i++) {
+      time.ms += 5_000;
+      log.setups([setup()]);
+      await log.flush();
+    }
+    expect(store.saves).toBe(1);
+    time.ms += 15_000;
+    await log.flush();
+    expect(store.rows.get(KEY)?.seen_count).toBe(11);
+  });
+});
+
+describe('historyFilter', () => {
+  const f = (q: string) => historyFilter(new URLSearchParams(q), DAY);
+  it('defaults to today and drops what it does not know', () => {
+    expect(f('engine=x&ledger=LIVE&status=nope&limit=-3')).toMatchObject({ from: DAY, to: DAY, engine: null, ledger: 'LIVE', status: null, limit: 100, offset: 0 });
+    expect(f('from=2026-12-20&to=2026-12-24&limit=99999&symbol= upl ')).toMatchObject({ from: '2026-12-20', to: '2026-12-24', limit: 1000, symbol: 'UPL' });
+    expect(f("from=2026-13-45'")).toMatchObject({ from: DAY, to: DAY });
+  });
+});

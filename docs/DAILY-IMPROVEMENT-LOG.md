@@ -66,6 +66,20 @@ fetch(\"http://127.0.0.1:4000/analysis/live\", { headers: hdr }).then(r=>r.json(
 '"
 ```
 
+```bash
+# 4. Every setup of the last session: what blocked it, and what it would have made (setup_history)
+ssh root@189.72.158.175 "docker exec tradeforger-postgres-1 psql -U tradeforger -d tradeforger -c \"
+SELECT engine, ledger, status, gate, count(*) AS n, count(would_r) AS graded, round(avg(would_r)::numeric, 2) AS would_r,
+  round(avg(result_r)::numeric, 2) AS result_r, round(sum(net_pnl)::numeric, 0) AS net
+FROM setup_history WHERE day = (SELECT max(day) FROM setup_history) GROUP BY 1,2,3,4 ORDER BY 1,2,3,4;
+\""
+# One stock step by step: replace UPL
+ssh root@189.72.158.175 "docker exec tradeforger-postgres-1 psql -U tradeforger -d tradeforger -c \"
+SELECT to_char(at AT TIME ZONE 'Asia/Kolkata','HH24:MI:SS') AS ist, ledger, kind, left(text, 150) AS what
+FROM history_events WHERE symbol = 'UPL' AND day = (SELECT max(day) FROM history_events) ORDER BY at, length(uid), uid;
+\""
+```
+
 ### Step 2 — Grade Yesterday's Hypotheses First
 Before proposing anything new, check the previous entry's **Hypotheses to Verify** against yesterday's actual numbers. Mark each `[CONFIRMED]`, `[MIXED]`, or `[REVERT]`.
 
@@ -518,3 +532,4 @@ Base = EQ intraday PAPER trades Dec 1–21 that pass every current LIVE filter a
     - *Raise `minDte` for stock options:* 3 trades at 3–6 days (`-0.10R`), none closer.
     - *Claude's re-plan skips its own check:* by design (owner, 23 Dec); its plan is its CONFIRM, and its refusal of a plan stands for the day since 24 Dec.
 - **25 Dec 2026, dashboard redesign (owner's request; design only, no trading rule changed):** phone-first Home with the day's profit, `/api/home` (about 13–21 KB vs `/state` ~350 KB), and the redesigned **Neural Flow River + Hero Telemetry Deck** (`Line.tsx` + `home.css`): a 60fps interactive `<canvas>` Sankey funnel (`Found → Rules → Claude AI → Order → Trade`) with ambient scanner flow, rotating Claude AI neural core, golden upper pullback re-plan arc, downward refusal collector streams, clickable orbs/station nodes, filterable 1-tap stock replay ribbon (`All / Trades / Re-Plans / Refused`), visual Stop→Entry→Target price ladder, and day event scrubber. Auto on/off, PAPER/LIVE and Stop are in the top bar; bottom bar holds Home, Trades, Stocks, More; all legacy panels and `#` routes remain intact. The status bar no longer shows a made-up "38ms" and "50" when it has no value.
+- **25 Dec 2026, permanent history of every stock, setup and trade (owner's request; no trading rule changed):** until now Claude's and the AI models' answers were kept for one day, setups stopped by a rule were not kept at all, and nothing recorded when a stock was on the list (why BLUESTARCO, LGEINDIA and TFCILTD at 10:30 could not be explained). Migration 0021 adds `setup_history` (one row per setup: rules against it, market around it, how it ended, what it would have made if not traded) and `history_events` (each step with its time). Equity, F&O and US write the same shape, PAPER and LIVE alike. The past 649 trades and 147 refusals are filled in. Screen: More → History, with a table of what each rule blocked and a spreadsheet download. Commands: Step 1, no. 4. **To check on the first session (28 Dec):** rows for both engines, no `[history]` warning in the engine log, `would_r` filled after 15:35, and the size of a day.

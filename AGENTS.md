@@ -22,6 +22,7 @@ Any AI assistant working on this repository (Antigravity, Claude, Gemini, Codex,
 ## 3. Critical Operational Rules
 - **Persisted VPS Config Overrides `DEFAULT_AUTO`:** Whenever changing `AutoConfig` defaults in `apps/engine/src/live.ts`, also apply the change to the running Hostinger VPS (`189.72.158.175`) via `POST /engines/equity/auto/config` and/or `POST /engines/fno/auto/config` so PostgreSQL `engine_state` stays in sync.
 - **Immutable Audit Chain:** Never run `UPDATE` or `DELETE` on `audit_log`; verify integrity with `SELECT * FROM verify_audit_chain();`.
+- **Every decision goes into the history:** any new rule, check, engine or order path must report what it did to `HistoryLog` (`apps/engine/src/history.ts`), PAPER and LIVE alike, so each setup and trade can be followed from start to end. It is for study only: no trading decision reads `setup_history` / `history_events`, and nothing deletes from them.
 - **Mandatory Pre-Deploy Checks:** Always pass ALL three before committing or deploying:
   ```bash
   npx tsc --noEmit && npx tsc --noEmit -p apps/web/tsconfig.json && npx vitest run

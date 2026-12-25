@@ -23,6 +23,8 @@ describe('parseRoute', () => {
     expect(navOf(parseRoute('#equity/scanner'))).toBe('stocks');
     expect(navOf(parseRoute('#equity/desk'))).toBe('more');
     expect(navOf(parseRoute('#system'))).toBe('more');
+    expect(parseRoute('#history').view).toBe('history');
+    expect(navOf(parseRoute('#history'))).toBe('more');
     expect(navOf(parseRoute('#us'))).toBe('more');
   });
 });

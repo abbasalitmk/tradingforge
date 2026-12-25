@@ -150,7 +150,7 @@ const NSE_OPEN = 9 * 60 + 15;
 const NSE_CLOSE = 15 * 60 + 30;
 
 /** `SMC_STRUCTURE_15M` → `SMC Structure 15m`, for a strategy the engine did not name. */
-const prettyStrategy = (id: string | null | undefined): string => (id
+export const prettyStrategy = (id: string | null | undefined): string => (id
   ? id.split('_').map((w) => (/^\d+M$/.test(w) ? w.toLowerCase() : w.length <= 3 ? w : w[0] + w.slice(1).toLowerCase())).join(' ')
   : 'Strategy');
 

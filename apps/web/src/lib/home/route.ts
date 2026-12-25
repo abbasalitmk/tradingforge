@@ -1,7 +1,7 @@
 /** Where the dashboard is, read from the address (`#...`), so links and the phone's back button work. */
 export type EqTab = 'desk' | 'breakouts' | 'scanner' | 'analysis' | 'lab';
 export type FnoTab = 'settings' | 'chain' | 'positions' | 'lab';
-export type View = 'home' | 'trades' | 'work' | 'more' | 'system';
+export type View = 'home' | 'trades' | 'work' | 'more' | 'system' | 'history';
 
 export interface Route { view: View; engine: 'equity' | 'fno'; us: boolean; eq: EqTab; fno: FnoTab }
 
@@ -13,7 +13,7 @@ const HOME: Route = { view: 'home', engine: 'equity', us: false, eq: 'desk', fno
 export function parseRoute(hash: string): Route {
   const h = hash.replace(/^#/, '').toLowerCase();
   const [head = '', sub = ''] = h.split('/');
-  if (head === 'trades' || head === 'more' || head === 'system') return { ...HOME, view: head };
+  if (head === 'trades' || head === 'more' || head === 'system' || head === 'history') return { ...HOME, view: head };
   if (head === 'us') return { ...HOME, view: 'work', us: true };
   if (head === 'fno') return { ...HOME, view: 'work', engine: 'fno', fno: FNO.includes(sub) ? (sub as FnoTab) : 'settings' };
   if (head === 'equity') return { ...HOME, view: 'work', eq: EQ.includes(sub) ? (sub as EqTab) : 'desk' };

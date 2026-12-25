@@ -6,7 +6,7 @@ import {
   SystemClock, istHHMM, istDateKey, istMinutes, SESSION, rupeesToPaise, paiseToRupees, entrySession, type EntrySession,
   type EngineId, type Paise, type Candle, type Tick, type Side, type Signal, type SizingMode, type Mode, type Product, type PositionId, pctOf, computeIndianCharges,
 } from '@tradeforger/core';
-import { db, audit, closeDb, runMigrations } from '@tradeforger/db';
+import { db, audit, closeDb, runMigrations, type JsonObject } from '@tradeforger/db';
 import { CANDLE_CHAIN_LIMITS, TokenStore, UpstoxClient, UpstoxUsClient } from '@tradeforger/upstox';
 import { type BrokerId } from '@tradeforger/broker';
 import {
@@ -51,11 +51,14 @@ import {
 } from './engine-unit.ts';
 import { TransportGuard } from './transport-guard.ts';
 import { UsEngine } from './us/engine.ts';
+import { nyDateKey } from './us/session.ts';
 import { AlpacaUsData, YahooUsData, type UsMarketData } from './us/data.ts';
 import { PgUsStore } from './us/store.ts';
 import { loadUsMaster } from './us/universe.ts';
 import { usRoute } from './us/routes.ts';
 import { RefusedStore, gradeRefused, isReview, refusedReason, refusedStudy, uniqueRefusals, type RefusedEntry } from './refused.ts';
+import { HistoryLog, type SetupRef, type SetupSeen, type TradeSeen } from './history.ts';
+import { historyRoute, PgHistoryStore } from './history-store.ts';
 
 const clock = SystemClock;
 let cfg: EngineConfig;
@@ -198,8 +201,15 @@ const usData: UsMarketData = (() => {
   }
   return new YahooUsData();
 })();
+/** Permanent record of every stock, setup, decision and trade, for study; it only listens (`history.ts`). */
+const history = new HistoryLog({
+  clock,
+  store: new PgHistoryStore(sql),
+  dayOf: (engine) => (engine === 'us' ? nyDateKey(clock.ms()) : istDateKey(clock.now())),
+});
 const usEngine = new UsEngine({
   clock,
+  history,
   data: usData,
   store: usStore,
   api: new UpstoxUsClient(client.http, clock),
@@ -337,7 +347,27 @@ const positionMachine = new PositionMachine(async (p, from, to) => {
     positionId: p.id,
     payload: { engine: mp.segment === 'FO' ? 'fno' : 'equity', symbol: p.symbol, from, to, qty: p.quantity, filled: p.filledQuantity },
   });
+  history.trade({ ...historyTrade(mp), state: to });
 });
+
+/** A position as the history knows it. For F&O the setup is the underlying's, the levels are the option's. */
+function historyTrade(p: ManagedPosition): Omit<TradeSeen, 'state'> {
+  return {
+    engine: p.segment === 'FO' ? 'fno' : 'equity', ledger: p.broker === 'UPSTOX' ? 'LIVE' : 'PAPER',
+    symbol: p.underlyingSymbol ?? p.symbol, instrumentKey: p.instrumentKey, side: p.side, strategyId: p.strategyId ?? 'manual', style: p.style,
+    positionId: p.id, signalId: p.signalId, quantity: p.quantity, filled: p.filledQuantity,
+    entry: paiseToRupees(p.avgEntry ?? p.entry), stop: paiseToRupees(p.stopLoss), target: paiseToRupees(p.target),
+    data: {
+      ...(p.contract ? { contract: p.contract.tradingSymbol } : {}),
+      ...(p.paperSkipped?.length ? { tags: [...p.paperSkipped] } : {}),
+      ...(p.virtualStopPaise ? { stopNow: paiseToRupees(p.virtualStopPaise) } : {}),
+      ...(p.exitWanted ? { exitWanted: p.exitWanted } : {}),
+      ...(p.exitReason ? { exitReason: p.exitReason } : {}),
+      ...(p.exitPrice !== null ? { exit: paiseToRupees(p.exitPrice) } : {}),
+      ...(p.realisedPnl !== null ? { pnl: paiseToRupees(p.realisedPnl) } : {}),
+    },
+  };
+}
 
 function findPosition(id: string): { engine: EngineUnit; position: ManagedPosition } | null {
   for (const eng of allEngines()) {
@@ -762,6 +792,7 @@ function onPositionClosed(engineId: EngineId, p: ManagedPosition): void {
   const closedMode = p.broker === 'UPSTOX' ? 'LIVE' : 'PAPER';
   void memory.record(p, closedMode).then((analysis) => {
     if (analysis) {
+      history.result(historyTrade(p), `${analysis.verdict}: ${analysis.diagnosis}`, JSON.parse(JSON.stringify(analysis)) as JsonObject);
       console.log(
         `[trade-analysis:${engineId}] ${p.symbol} ${p.strategyId ?? 'manual'} (${closedMode}) ${analysis.verdict} [${analysis.findings.join(',')}] — ${analysis.diagnosis}`,
       );
@@ -2312,6 +2343,75 @@ interface ClaudeEntryPlan {
   readonly recheck: () => string | null;
 }
 
+const historyRef = (engine: EngineUnit, broker: BrokerId, s: LiveSetup): SetupRef => ({
+  engine: engine.id, ledger: broker === 'UPSTOX' ? 'LIVE' : 'PAPER', symbol: s.symbol, side: s.side, strategyId: s.primaryStrategyId, style: s.style,
+});
+
+/** Claude's answer with everything it was shown, so a decision can be judged again later. */
+function historyClaude(ref: SetupRef, kind: 'CLAUDE' | 'CLAUDE_PLAN', e: ClaudeLogEntry): void {
+  const { at: _at, mode: _mode, symbol: _symbol, strategyId: _strategy, side: _side, outcome: _outcome, detail: _detail, ...rest } = e;
+  history.step(ref, kind, `${e.verdict ?? 'No answer'}: ${e.why}`, JSON.parse(JSON.stringify(rest)) as JsonObject);
+}
+
+/** Every setup of one pass, with what the market looked like and what blocks it. */
+function historySetups(engine: EngineUnit, broker: BrokerId, results: readonly LiveAnalysis[]): void {
+  if (!isMarketAnalysisWindow()) return;
+  history.setups(results.flatMap((a) => a.setups.map((s): SetupSeen => ({
+    ...historyRef(engine, broker, s), instrumentKey: a.instrumentKey, entry: s.entry, stop: s.stopLoss, target: s.target,
+    rewardRisk: s.rewardRisk, quality: s.quality, blockers: s.eligible ? [] : s.blockers,
+    context: () => ({
+      route: s.route, price: a.ltp, marketSide: s.marketSide ?? null, trend15m: s.bias?.side ?? null, dailyTrend: s.dailyTrend ?? null,
+      relStrengthPct: s.relStrengthPct ?? null, sectorGreenPct: s.sectorGreenPct ?? null, dayRangePos: s.dayRangePos ?? null,
+      morningRangeAtr: s.morningRangeAtr ?? null, vwapStretchAtr: s.vwapStretchAtr ?? null, atr5m: s.atr ?? null, dailyAtr: s.dailyAtr ?? null,
+      chop: s.twoSidedChopReason ?? null, agreeing: [...s.agreeing], conflicting: [...s.conflicting], reasons: s.reasons.slice(0, 6),
+      ...(s.paperSkipped?.length ? { tags: [...s.paperSkipped] } : {}), ...(s.confirmFor?.length ? { confirmFor: [...s.confirmFor] } : {}),
+    }),
+  }))));
+}
+
+/** The stocks this engine scans, once the day's picks are in: before that the list is only the built-in one. */
+function historyStocks(engine: EngineUnit): void {
+  if (!isMarketAnalysisWindow()) return;
+  if (engine.id === 'equity' && engine.auto.autoUniverse && autoUniverse.refreshedAt === null) return;
+  const targets = engine.id === 'fno' ? fnoTargets() : equityTargets();
+  history.stocks(engine.id, targets.map((t) => ({
+    symbol: t.symbol,
+    data: () => {
+      const w = watchlist.get(t.instrumentKey);
+      return {
+        why: autoPicks.has(t.instrumentKey) ? 'picked by the scan' : watchlistExtra.has(t.instrumentKey) ? 'added by you' : engine.id === 'fno' ? 'F&O desk' : 'built-in list',
+        price: lastLtp.get(t.instrumentKey) ?? null, changePct: w?.changePct ?? null, volume: w?.volume ?? null, sector: t.sector ?? null,
+      };
+    },
+  })));
+}
+
+/** Grade what was not traded; after the close, fetch the day's bars of stocks that had left the list. */
+let gradingHistory = false;
+async function gradeHistory(): Promise<void> {
+  if (gradingHistory || nse.closedReason()) return;
+  const mins = istMinutes(clock.now());
+  if (mins < SESSION.OPEN || mins > 18 * 60) return;
+  gradingHistory = true;
+  try {
+    const today = istDateKey(clock.now());
+    const squareOff = new Date(`${today}T15:05:00+05:30`).getTime();
+    if (historyBars.day !== today) Object.assign(historyBars, { day: today, bars: new Map(), tried: new Set() });
+    const barsOf = (key: string): readonly Candle[] => historyBars.bars.get(key) ?? mergedIntradayFor(key);
+    const short = new Set([...history.grade('equity', barsOf, squareOff), ...history.grade('fno', barsOf, squareOff)]);
+    if (mins < SESSION.CLOSE + 5) return;
+    for (const key of [...short].filter((k) => !historyBars.tried.has(k)).slice(0, 10)) {
+      const r = await client.intradayCandles(key, 'minutes', 5);
+      if (!r.ok && r.error.kind === 'RATE_LIMITED') return;
+      historyBars.tried.add(key);
+      if (r.ok && r.value.length > 0) historyBars.bars.set(key, r.value);
+    }
+  } finally {
+    gradingHistory = false;
+  }
+}
+const historyBars = { day: '', bars: new Map<string, Candle[]>(), tried: new Set<string>() };
+
 async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: BrokerId, plan?: ClaudeEntryPlan): Promise<void> {
   const lead = s.votes.find((v) => v.strategyId === s.primaryStrategyId)?.signal;
   if (!lead) return;
@@ -2320,6 +2420,8 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   /** PAPER under LIVE's rules: the AI and R:R gates bind as they do in LIVE. */
   const liveRules = isLiveOrder || engine.auto.paperMirrorLive;
   const route = engine.id === 'fno' ? 'FNO' : (s.route ?? '-');
+  const ref = historyRef(engine, broker, s);
+  history.expect(lead.id, ref);
   /** This entry's Claude verification row; `log` records how the entry ended. */
   let claudeEntry: ClaudeLogEntry | null = plan?.entry ?? null;
 
@@ -2333,6 +2435,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       quality: s.quality, strategyId: s.primaryStrategyId, broker, outcome, detail,
     });
     if (outcome === 'REJECTED' || outcome === 'AI_BLOCKED') recordRefused(engine, broker, a, s, outcome, detail);
+    history.step(ref, outcome === 'PLACED' ? 'PLACED' : 'REFUSED', detail, { outcome, price: lastLtp.get(a.instrumentKey) ?? null, entry: s.entry, stop: s.stopLoss, target: s.target });
     // LIVE dispositions must always leave a durable log + audit trail so post-AI drops
     // (brokerage/net-R:R, funds, chase, AI block) are never invisible after a restart.
     if (isLiveOrder) {
@@ -2395,6 +2498,11 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       rationale: consensus.rationale,
       latencyMs: consensus.latencyMs,
       ...(consensus.noAnswer ? { noAnswer: consensus.noAnswer } : {}),
+    });
+    history.step(ref, 'AI', `${consensusLabel}: ${consensus.rationale}`, {
+      verdict: consensus.verdict, grade: consensus.consensusGrade, size: consensus.sizeMultiplier, blocked: consensus.blocked, enforced, latencyMs: consensus.latencyMs,
+      votes: consensus.votes.map((v) => ({ model: v.model, verdict: v.verdict, confidence: v.confidence, why: v.rationale, flags: [...v.flags] })),
+      ...(consensus.noAnswer ? { noAnswer: [...consensus.noAnswer] } : {}),
     });
     await recordSignal(engine, lead, consensus, orderMode);
     aiMeta = {
@@ -2505,6 +2613,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       ...(cd.contradicted?.length ? { contradicted: cd.contradicted } : {}),
     };
     engine.logClaude(claudeEntry);
+    historyClaude(ref, 'CLAUDE', claudeEntry);
     const outside = [
       ...(s.confirmFor?.includes('UNRANKED') ? [`${s.primaryStrategyId} is outside the LIVE top ${engine.auto.liveTopStrategies}`] : []),
       ...(s.confirmFor?.includes('FLAT_NIFTY') ? ['NIFTY has no clear direction'] : []),
@@ -2646,8 +2755,12 @@ async function maybeActOnRanked(
   results: readonly LiveAnalysis[],
   ctx: DecisionContext,
 ): Promise<void> {
-  if (!engine.auto.enabled || engine.isActing(broker)) return;
-  if (!engine.verdict(sharedRiskInputs(engine), broker).allowEntries) return;
+  const heldBack = (s: LiveSetup, why: string): void => history.held(historyRef(engine, broker, s), why);
+  const holdAll = (why: string): void => { for (const a of results) for (const s of a.setups) if (s.eligible) heldBack(s, why); };
+  if (!engine.auto.enabled) return holdAll('Auto trading is off');
+  if (engine.isActing(broker)) return;
+  const verdict = engine.verdict(sharedRiskInputs(engine), broker);
+  if (!verdict.allowEntries) return holdAll(`Entries stopped: ${verdict.trips.map((t) => t.detail).join('; ')}`);
 
   const isPaper = broker === 'PAPER';
   const priority = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, engine.id === 'fno' ? 'FNO' : s.style) ?? null);
@@ -2667,13 +2780,18 @@ async function maybeActOnRanked(
     && !(isPaper && engine.auto.paperAggressive && !engine.auto.paperMirrorLive)) {
     const minP = engine.auto.minPrice ?? 0;
     const maxP = (engine.auto.maxPrice ?? 0) > 0 ? engine.auto.maxPrice : Number.MAX_SAFE_INTEGER;
-    ranked = ranked.filter(({ s }) => s.entry >= minP && s.entry <= maxP);
+    ranked = ranked.filter(({ s }) => {
+      if (s.entry >= minP && s.entry <= maxP) return true;
+      heldBack(s, `Price outside your range ${minP} to ${maxP}`);
+      return false;
+    });
   }
 
   if (engine.id === 'equity') {
-    if (pricesIncomplete(MARKET_KEY)) return;
+    if (pricesIncomplete(MARKET_KEY)) return holdAll('NIFTY prices of today still loading');
     ranked = ranked.filter(({ a, s }) => {
       if (!pricesIncomplete(a.instrumentKey)) return true;
+      heldBack(s, 'Prices of today still loading');
       notePricesIncomplete(engine, broker, a, s);
       return false;
     });
@@ -2682,8 +2800,11 @@ async function maybeActOnRanked(
   for (const { a, s } of ranked) {
     const key = `${broker}|${a.instrumentKey}|${s.style}`;
     if ((engine.cooldown.get(key) ?? 0) > clock.ms()) continue;
-    if (engine.trader.holds(a.instrumentKey, broker)) continue;
-    if (engine.id === 'fno' && engine.trader.live(broker).some((p) => p.underlyingSymbol === a.symbol)) continue;
+    if (engine.trader.holds(a.instrumentKey, broker)
+      || (engine.id === 'fno' && engine.trader.live(broker).some((p) => p.underlyingSymbol === a.symbol))) {
+      heldBack(s, 'Already holding this stock');
+      continue;
+    }
     engine.cooldown.set(key, clock.ms() + 5 * 60_000);
     engine.setActing(broker, true);
     try {
@@ -2730,14 +2851,16 @@ async function reviewBlockedWithClaude(engine: EngineUnit, broker: BrokerId, res
     const cd = await claudeVerifier.verify(checked, { review: true });
     if (!cd.ok) return;
     const detail = `Review only, not traded. Blocked by: ${s.blockers.join('; ')}`;
-    engine.logClaude({
+    const entry: ClaudeLogEntry = {
       at: clock.ms(), mode: broker === 'UPSTOX' ? 'LIVE' : 'PAPER', symbol: a.symbol, strategyId: s.primaryStrategyId, side: s.side,
       entry: checked.entry, stop: checked.stop, target: checked.target, rewardRisk: checked.rewardRisk,
       verdict: cd.verdict, entryGrade: cd.entry, stopGrade: cd.stop, targetGrade: cd.target,
       codes: cd.codes, why: cd.why, confidence: cd.confidence, enforced: false, reused: cd.reused, latencyMs: cd.latencyMs,
       outcome: 'REVIEW', detail, tagged: false, input: claudeEntryPayload(checked),
       ...(cd.contradicted?.length ? { contradicted: cd.contradicted } : {}),
-    });
+    };
+    engine.logClaude(entry);
+    historyClaude(historyRef(engine, broker, s), 'CLAUDE', { ...entry, why: `${cd.why} (opinion only: a rule blocks it)` });
     recordRefused(engine, broker, a, { ...s, entry: checked.entry, stopLoss: checked.stop, target: checked.target }, 'REJECTED',
       `Claude ${cd.verdict}: ${cd.why} — ${detail}`, cd.verdict === 'CONFIRM' ? 'REVIEW_CONFIRM' : 'REVIEW_OTHER');
   } finally {
@@ -2857,10 +2980,12 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
       plan: { kind: cd.kind, waitMin: cd.waitMin, problems, was: { entry: input.entry, stop: input.stop, target: input.target, rewardRisk: input.rewardRisk } },
     };
     engine.logClaude(entry);
+    historyClaude(historyRef(engine, broker, s), 'CLAUDE_PLAN', entry);
     const drop = (detail: string, review: 'REVIEW_CONFIRM' | 'REVIEW_OTHER'): void => {
       entry.outcome = planned ? 'REJECTED' : 'REVIEW';
       entry.detail = detail;
       console.log(`[claude:plan] ${broker} ${a.symbol} ${s.side} ${s.primaryStrategyId}: ${detail}`);
+      if (planned) history.step(historyRef(engine, broker, s), 'REFUSED', detail, { gate: 'CLAUDE_PLAN' });
       if (cd.ok) recordRefused(engine, broker, a, { ...s, entry: entry.entry, stopLoss: entry.stop, target: entry.target }, 'REJECTED', `Claude plan ${cd.verdict}: ${cd.why} — ${detail}`, review);
     };
     if (!planned) return drop(`No better plan. The engine had refused it: ${problems.join('; ')}`, 'REVIEW_OTHER');
@@ -2925,6 +3050,8 @@ async function runEngineCycle(engine: EngineUnit): Promise<void> {
     ctx,
   );
   if (engine.id === 'equity') void refreshFocusAi();
+  historyStocks(engine);
+  historySetups(engine, activeBroker, results);
 
   await maybeActOnRanked(engine, activeBroker, results, ctx);
   // Not awaited: a plan or a review must never hold up an entry.
@@ -2942,6 +3069,7 @@ async function runEngineCycle(engine: EngineUnit): Promise<void> {
       engine.auto,
       paperCtx,
     );
+    historySetups(engine, 'PAPER', paperResults);
     await maybeActOnRanked(engine, 'PAPER', paperResults, paperCtx);
     replanInBackground(engine, 'PAPER', paperResults);
   }
@@ -3445,6 +3573,8 @@ function startLoops(): void {
   }, 5_000);
   setInterval(() => void persistExcursions(), 5_000);
   setInterval(persistReviewLogs, 5_000);
+  history.start();
+  setInterval(() => void gradeHistory().catch((e) => console.warn('[history] grading:', e instanceof Error ? e.message : e)), 60_000);
   setInterval(() => void nse.refresh(), 60_000);
   setInterval(() => void persistPriorBars(), 60_000);
   setInterval(() => void persistTodayBars(), 60_000);
@@ -4378,6 +4508,11 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     return json(200, { trades, summary });
   }
 
+  if (url.pathname.startsWith('/history/') && req.method === 'GET') {
+    const r = await historyRoute(sql, url.pathname, url.searchParams, istDateKey(clock.now()));
+    if (r) return json(r[0], r[1]);
+  }
+
   if (url.pathname.startsWith('/engines/us/')) {
     const r = await usRoute(usEngine, usStore, req.method ?? 'GET', url.pathname, async () => {
       try {
@@ -5074,6 +5209,7 @@ async function main(): Promise<void> {
   if (nse.closedReason()) console.log(`[calendar] ${nse.closedReason()}: no entries`);
   await restoreSettings();
   await restoreReviewLogs();
+  await history.restore();
   await restorePriorBars();
   await restoreTodayBars();
   // Before the loops start: nothing may enter until every journaled position is accounted for.
@@ -5137,6 +5273,8 @@ const shutdown = async (sig: string): Promise<void> => {
   });
   usEngine.stop();
   await persistTodayBars();
+  // At most 5 s: the container is killed after 10.
+  await Promise.race([history.stop(), new Promise((r) => setTimeout(r, 5_000))]);
   // Close frames let Upstox free both connection slots now, not at its own timeout.
   await Promise.allSettled([feed.closeGracefully(), portfolioFeed.closeGracefully()]);
   server.close();

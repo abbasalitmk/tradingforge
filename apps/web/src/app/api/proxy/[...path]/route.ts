@@ -35,6 +35,12 @@ const GET_PATHS = new Set([
   '/engines/us/config',
   '/engines/us/trades',
   '/engines/power',
+  // The permanent record: setups, decisions, trades
+  '/history/days',
+  '/history/setups',
+  '/history/stocks',
+  '/history/rules',
+  '/history/timeline',
 ]);
 
 const POST_PATHS = new Set([

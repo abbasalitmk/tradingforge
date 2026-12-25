@@ -101,6 +101,9 @@ export function AppNav({ active, onGo, status, news, onStop, ...switches }: Swit
 }
 
 const GROUPS: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string, string]>]> = [
+  ['Records', [
+    ['history', 'History', 'Every stock, every setup and every trade, step by step'],
+  ]],
   ['Autopilot', [
     ['equity/desk', 'Stock trading rules', 'Rules, limits, Claude checks, live setups and studies'],
     ['fno/settings', 'F&O trading rules', 'Options and futures settings'],

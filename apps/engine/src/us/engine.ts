@@ -12,6 +12,7 @@ import { US_MAX_ORDER_USD, US_MIN_ORDER_USD, type UpstoxUsClient, type UsFunds }
 import type { UsMarketData } from './data.ts';
 import { UsLiveBroker, UsPaperBroker, type UsBroker, type UsBrokerId } from './broker.ts';
 import type { UsStore, UsStrategyStat } from './store.ts';
+import type { HistoryLog, SetupRef } from '../history.ts';
 import {
   NY_CLOSE_MIN,
   NY_OPEN_MIN,
@@ -178,6 +179,8 @@ export interface UsEngineDeps {
   readonly clock: Clock;
   readonly data: UsMarketData;
   readonly store: UsStore;
+  /** The permanent record of setups, decisions and trades. */
+  readonly history?: HistoryLog;
   /** Upstox US API; null means PAPER only (LIVE arm refused). */
   readonly api: UsAccountApi | null;
   /** Replaces the live broker (tests). */
@@ -299,6 +302,10 @@ let idSeq = 0;
 const newPositionId = (now: number): string =>
   `us-${now.toString(36)}-${(++idSeq % 1296).toString(36).padStart(2, '0')}${Math.floor(Math.random() * 1296).toString(36).padStart(2, '0')}`;
 
+const historyRef = (broker: UsBrokerId, symbol: string, strategyId: string): SetupRef => ({
+  engine: 'us', ledger: broker === 'PAPER' ? 'PAPER' : 'LIVE', symbol, side: 'BUY', strategyId, style: 'INTRADAY',
+});
+
 /**
  * The US stocks engine: PAPER and LIVE auto-trading through Upstox `/v2/us`,
  * isolated from the Equity / F&O engines (own positions, tables, timers).
@@ -327,6 +334,9 @@ export class UsEngine {
   private readonly vclock: VirtualClock;
   private readonly data: UsMarketData;
   private readonly store: UsStore;
+  private readonly history: HistoryLog | null;
+  /** The state each position was last written to the history in. */
+  private readonly toldState = new Map<string, string>();
   private readonly api: UsAccountApi | null;
   private readonly loadMasterFn: (() => Promise<Map<string, UsInstrument>>) | null;
   private readonly log: (msg: string) => void;
@@ -361,6 +371,7 @@ export class UsEngine {
     this.vclock = new VirtualClock(deps.clock);
     this.data = deps.data;
     this.store = deps.store;
+    this.history = deps.history ?? null;
     this.api = deps.api;
     this.loadMasterFn = deps.loadMaster ?? null;
     this.log = deps.log ?? ((m) => console.log(m));
@@ -639,6 +650,18 @@ export class UsEngine {
 
   private save(p: UsPosition): void {
     void this.store.savePosition(p).catch((e) => this.log(`[us] position ${p.id} not saved: ${e instanceof Error ? e.message : e}`));
+    if (this.toldState.get(p.id) === p.state) return;
+    this.toldState.set(p.id, p.state);
+    this.history?.trade({
+      ...historyRef(p.broker, p.symbol, p.strategyId), positionId: p.id, signalId: p.id, instrumentKey: p.instrumentKey, state: p.state,
+      entry: p.entryPrice ?? p.plannedEntry, stop: p.stop, target: p.target, quantity: p.plannedQuantity, filled: p.state === 'ENTRY_SENT' ? 0 : p.quantity,
+      data: {
+        currency: 'USD', tags: [...p.tags],
+        ...(p.lastError ? { error: p.lastError } : {}),
+        ...(p.exitReason ? { exitReason: p.exitReason, exit: p.exitPrice, pnl: p.netPnl, r: p.rMultiple, charges: p.charges } : {}),
+      },
+    });
+    if (TERMINAL.has(p.state)) this.toldState.delete(p.id);
   }
 
   // ───────────── data ─────────────
@@ -820,6 +843,7 @@ export class UsEngine {
         ? (this.cfg.paperShadowWhenLive ? ['UPSTOX', 'PAPER'] : ['UPSTOX'])
         : ['PAPER'];
       const candidates = this.analyze(brokers);
+      this.tellHistory(candidates, s);
       this.setups = candidates
         .filter((c) => c.broker === this.activeBroker())
         .sort((a, b) => b.c.setup.quality - a.c.setup.quality)
@@ -835,6 +859,20 @@ export class UsEngine {
       this.lastCycleMs = Date.now() - started;
       this.cycleRunning = false;
     }
+  }
+
+  /** Write the stocks, the setups and, after the square-off, what the untraded ones would have made. */
+  private tellHistory(candidates: ReadonlyArray<{ broker: UsBrokerId; c: UsCandidate }>, s: ReturnType<UsSessionCalendar['today']>): void {
+    if (!this.history) return;
+    this.history.stocks('us', this.cfg.universe.map((symbol) => ({ symbol, data: () => ({ price: this.priceOf(symbol)?.price ?? null }) })));
+    this.history.setups(candidates.map(({ broker, c }) => ({
+      ...historyRef(broker, c.instrument.symbol, c.setup.primaryStrategyId), instrumentKey: c.instrument.instrumentKey, side: c.setup.side,
+      entry: c.setup.entry, stop: c.setup.stopLoss, target: c.setup.target, rewardRisk: c.setup.rewardRisk, quality: c.setup.quality, blockers: c.blockers,
+      context: () => ({ currency: 'USD', atr5m: c.setup.atr ?? null, agreeing: [...c.setup.agreeing], conflicting: [...c.setup.conflicting], reasons: c.setup.reasons.slice(0, 6), tags: [...c.tags] }),
+    })));
+    const symbolOf = new Map(this.cfg.universe.map((symbol) => [usInstrument(this.master, symbol).instrumentKey, symbol]));
+    const end = squareOffMs(s, this.cfg);
+    if (end !== null) this.history.grade('us', (key) => this.closedBars(symbolOf.get(key) ?? ''), end);
   }
 
   /** Strategy votes once per symbol, then each broker's best long setup and its filters. */
@@ -902,7 +940,10 @@ export class UsEngine {
   private async actOn(broker: UsBrokerId, candidates: readonly UsCandidate[]): Promise<void> {
     if (this.acting[broker]) return;
     const gate = this.entryGate(broker);
-    if (gate) return;
+    if (gate) {
+      for (const c of candidates) if (c.blockers.length === 0) this.history?.held(historyRef(broker, c.instrument.symbol, c.setup.primaryStrategyId), `Entries stopped: ${gate}`);
+      return;
+    }
     const now = this.clock.ms();
     const rankR = new Map(this.ranking.stats.map((r) => [r.strategyId, r.expectancyR]));
     const ranked = candidates
@@ -927,6 +968,7 @@ export class UsEngine {
     const { setup, instrument } = c;
     const sym = instrument.symbol;
     const ltp = this.priceOf(sym)?.price ?? setup.entry;
+    const ref = historyRef(broker, sym, setup.primaryStrategyId);
     let room: number;
     let capital: number;
     if (paper) {
@@ -938,6 +980,7 @@ export class UsEngine {
       const f = await this.refreshFunds();
       if (!f) {
         this.record({ broker, symbol: sym, strategyId: setup.primaryStrategyId, outcome: 'SKIPPED', detail: `funds unavailable: ${this.fundsError ?? 'no API'}` });
+        this.history?.step(ref, 'REFUSED', `Funds unavailable: ${this.fundsError ?? 'no API'}`);
         return null;
       }
       capital = this.liveCapital();
@@ -946,6 +989,7 @@ export class UsEngine {
     const size = sizeUsTrade({ entry: ltp, stop: setup.stopLoss, fractionable: instrument.fractionable, cfg: this.cfg, broker, capitalUsd: capital, roomUsd: room });
     if ('reason' in size) {
       this.record({ broker, symbol: sym, strategyId: setup.primaryStrategyId, outcome: 'SKIPPED', detail: size.reason });
+      this.history?.step(ref, 'REFUSED', size.reason);
       return null;
     }
 
@@ -991,6 +1035,7 @@ export class UsEngine {
       lastError: null,
     };
     this.positions.set(p.id, p);
+    this.history?.expect(p.id, ref);
     this.day.entries[broker]++;
     this.save(p);
     const mode = paper ? 'PAPER' : 'LIVE';

@@ -20,6 +20,7 @@ import type { HomeView, Story } from '@/lib/home/view';
 import { isStocks, navOf, parseRoute, type EqTab, type FnoTab, type NavId } from '@/lib/home/route';
 
 // Panels that are not on Home load only when they are opened.
+const HistoryScreen = dynamic(() => orReload(import('./components/history/HistoryScreen.tsx')), { ssr: false, loading: Opening });
 const UsDesk = dynamic(() => orReload(import('./components/UsDesk.tsx')), { ssr: false, loading: Opening });
 const FnoSettingsPanel = dynamic(() => orReload(import('./components/FnoSettingsPanel.tsx')), { ssr: false, loading: Opening });
 const FnoChainDesk = dynamic(() => orReload(import('./components/FnoChainDesk.tsx')), { ssr: false, loading: Opening });
@@ -776,6 +777,8 @@ export default function Dashboard() {
       )}
 
       {view === 'more' && <main className="app-main"><MoreScreen onOpen={go} /></main>}
+
+      {view === 'history' && <main className="app-main"><HistoryScreen onBack={() => go('more')} /></main>}
 
       {needsState && <main className="tf-main" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         {(view === 'system' || (view === 'work' && !stocksGroup)) && (
