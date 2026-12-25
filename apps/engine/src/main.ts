@@ -3311,7 +3311,8 @@ function startLoops(): void {
   setInterval(() => {
     const mins = istMinutes(clock.now());
     if (mins < SESSION.OPEN - 15 || mins > SESSION.CLOSE + 15) return;
-    if (indianEnginesIdle()) return;
+    // A closed day's quotes would pass for fresh ticks and build flat bars.
+    if (indianEnginesIdle() || nse.closedReason()) return;
     const now = clock.ms();
     const staleness = shared.lastTickMs === null ? Infinity : now - shared.lastTickMs;
 
@@ -3419,7 +3420,7 @@ function startLoops(): void {
   void refreshAccount();
   setInterval(() => {
     const mins = istMinutes(clock.now());
-    if (mins >= SESSION.OPEN - 15 && mins <= SESSION.CLOSE && !indianEnginesIdle()) void refreshAccount();
+    if (mins >= SESSION.OPEN - 15 && mins <= SESSION.CLOSE && !indianEnginesIdle() && !nse.closedReason()) void refreshAccount();
   }, 60_000);
 
   // Live fills are pulled independently per engine; the portfolio stream makes them arrive sooner.
@@ -3446,7 +3447,7 @@ function startLoops(): void {
   setInterval(() => void persistTodayBars(), 60_000);
   setInterval(() => {
     const mins = istMinutes(clock.now());
-    if (mins >= SESSION.OPEN && mins <= SESSION.CLOSE + 10) gradeRefusals();
+    if (mins >= SESSION.OPEN && mins <= SESSION.CLOSE + 10 && !nse.closedReason()) gradeRefusals();
   }, 60_000);
 
   // Market-hours WebSocket lifecycle: close cleanly (code 1000) after 15:40 IST so Upstox's
@@ -3476,7 +3477,7 @@ function startLoops(): void {
     const today = istDateKey(clock.now());
     const needsNifty = (historyCache.get(MARKET_KEY)?.length ?? 0) === 0 || pricesIncomplete(MARKET_KEY);
     if (mins < SESSION.OPEN - 10 || mins > SESSION.CLOSE) return;
-    if (indianEnginesIdle()) return;
+    if (indianEnginesIdle() || nse.closedReason()) return;
     if (warmupDay !== today && !seedingWarmup) {
       void seedWarmupCandles().catch((e) => console.error('[warmup] daily reseed', e));
     } else if (needsNifty && !seedingWarmup) {
@@ -3488,7 +3489,7 @@ function startLoops(): void {
   const runFnoAutoSweep = () => {
     if (fno.power === 'OFF') return;
     const mins = istMinutes(clock.now());
-    const inWin = mins >= SESSION.OPEN + 2 && mins < SESSION.SQUARE_OFF;
+    const inWin = mins >= SESSION.OPEN + 2 && mins < SESSION.SQUARE_OFF && !nse.closedReason();
     const due = clock.ms() - fnoAutoUniverse.attemptedAt >= FNO_AUTO_REFRESH_MS;
     if (!fno.fnoConfig.autoUniverse) {
       if (fnoAutoUniverse.picks.length > 0) void refreshFnoAutoUniverse();
@@ -3504,7 +3505,7 @@ function startLoops(): void {
   setInterval(() => {
     const mins = istMinutes(clock.now());
     if (mins < SESSION.OPEN - 5 || mins > SESSION.CLOSE) return;
-    if (fno.power === 'OFF') return;
+    if (fno.power === 'OFF' || nse.closedReason()) return;
     if (!fno.fnoConfig.deskEnabled && fno.isLive()) return;
     const intervalMs = Math.max(15, fno.fnoConfig.chainRefreshSec) * 1000;
     if (clock.ms() - lastFnoChainRefreshMs < intervalMs) return;
