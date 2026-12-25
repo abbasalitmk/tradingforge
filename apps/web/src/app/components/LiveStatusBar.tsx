@@ -10,6 +10,8 @@ interface LiveStatusBarProps {
   isEngineConnected: boolean;
   onRefresh: () => void;
   refreshing?: boolean;
+  /** What the engine says (it knows the holidays); without it the clock decides. */
+  marketOpen?: boolean | null;
 }
 
 export default function LiveStatusBar({
@@ -20,10 +22,13 @@ export default function LiveStatusBar({
   isEngineConnected,
   onRefresh,
   refreshing = false,
+  marketOpen = null,
 }: LiveStatusBarProps) {
   const [secondsAgo, setSecondsAgo] = useState(0);
   const [currentTimeIst, setCurrentTimeIst] = useState('');
-  const [isMarketOpen, setIsMarketOpen] = useState(false);
+  const [openByClock, setIsMarketOpen] = useState(false);
+
+  const isMarketOpen = marketOpen ?? openByClock;
 
   useEffect(() => {
     const updateTime = () => {
@@ -131,9 +136,9 @@ export default function LiveStatusBar({
 
         {/* Latency & Subscriptions Count */}
         <div style={{ fontSize: 11.5, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 8 }} className="mono">
-          <span>Latency: <strong style={{ color: 'var(--fg)' }}>{feedStaleness !== null ? `${feedStaleness}ms` : '38ms'}</strong></span>
+          <span>Latency: <strong style={{ color: 'var(--fg)' }}>{feedStaleness !== null ? `${feedStaleness}ms` : '—'}</strong></span>
           <span>•</span>
-          <span>Subs: <strong style={{ color: 'var(--fg)' }}>{subscribedCount || 50}</strong></span>
+          <span>Subs: <strong style={{ color: 'var(--fg)' }}>{subscribedCount || '—'}</strong></span>
         </div>
 
         {/* Manual Refresh Button */}

@@ -1,23 +1,34 @@
 'use client';
 
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import TopBar, { type EngineTabId, type EnginePowerView, type TransportDiagnostics } from './components/TopBar.tsx';
-import UsDesk from './components/UsDesk.tsx';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import dynamic from 'next/dynamic';
+import TopBar, { type EngineTabId, type TopTabId, type EnginePowerView, type TransportDiagnostics } from './components/TopBar.tsx';
 import EnginePower from './components/EnginePower.tsx';
 import EngineHero, { type EngineUnitSnapshot } from './components/EngineHero.tsx';
 import EquityFilterStrip, { type TradeSide } from './components/EquityFilterStrip.tsx';
-import FnoSettingsPanel, { type FnoAutoUniverseView, type FnoEngineConfig } from './components/FnoSettingsPanel.tsx';
-import FnoChainDesk, { type FnoAnalyzeResult, type FnoPlanView, type FnoUnderlying } from './components/FnoChainDesk.tsx';
-import StockAnalysis from './components/StockAnalysis.tsx';
-import StockPlan from './components/StockPlan.tsx';
-import MarketScanner from './components/MarketScanner.tsx';
-import AutoPilot from './components/AutoPilot.tsx';
+import type { FnoAutoUniverseView, FnoEngineConfig } from './components/FnoSettingsPanel.tsx';
+import type { FnoAnalyzeResult, FnoPlanView, FnoUnderlying } from './components/FnoChainDesk.tsx';
 import OrphanResolver from './components/OrphanResolver.tsx';
-import TradeBlotter, { type BlotterPosition } from './components/TradeBlotter.tsx';
-import StrategyLab from './components/StrategyLab.tsx';
+import type { BlotterPosition } from './components/TradeBlotter.tsx';
 import BeginnerCard from './components/BeginnerCard.tsx';
 import LiveStatusBar from './components/LiveStatusBar.tsx';
 import { Panel, Pill, Note, type Catalog } from './components/ui.tsx';
+import HomeScreen from './components/home/HomeScreen.tsx';
+import { AppNav, MoreScreen } from './components/home/Shell.tsx';
+import { Opening, orReload } from './components/home/lazy.tsx';
+import type { HomeView, Story } from '@/lib/home/view';
+import { isStocks, navOf, parseRoute, type EqTab, type FnoTab, type NavId } from '@/lib/home/route';
+
+// Panels that are not on Home load only when they are opened.
+const UsDesk = dynamic(() => orReload(import('./components/UsDesk.tsx')), { ssr: false, loading: Opening });
+const FnoSettingsPanel = dynamic(() => orReload(import('./components/FnoSettingsPanel.tsx')), { ssr: false, loading: Opening });
+const FnoChainDesk = dynamic(() => orReload(import('./components/FnoChainDesk.tsx')), { ssr: false, loading: Opening });
+const StockAnalysis = dynamic(() => orReload(import('./components/StockAnalysis.tsx')), { ssr: false, loading: Opening });
+const StockPlan = dynamic(() => orReload(import('./components/StockPlan.tsx')), { ssr: false, loading: Opening });
+const MarketScanner = dynamic(() => orReload(import('./components/MarketScanner.tsx')), { ssr: false, loading: Opening });
+const AutoPilot = dynamic(() => orReload(import('./components/AutoPilot.tsx')), { ssr: false, loading: Opening });
+const TradeBlotter = dynamic(() => orReload(import('./components/TradeBlotter.tsx')), { ssr: false, loading: Opening });
+const StrategyLab = dynamic(() => orReload(import('./components/StrategyLab.tsx')), { ssr: false, loading: Opening });
 
 interface WatchlistItem {
   instrumentKey: string;
@@ -204,9 +215,6 @@ async function postMarket<T = Record<string, unknown>>(path: string, body: unkno
   }
 }
 
-/** Positions live on the desk with the autopilot; the old `positions` hash still lands there. */
-type EquitySubTab = 'desk' | 'breakouts' | 'scanner' | 'analysis' | 'lab';
-type FnoSubTab = 'settings' | 'chain' | 'positions' | 'lab';
 type KillTarget = 'global' | 'equity' | 'fno';
 
 const OPEN_STATES = new Set(['ENTRY_SENT', 'ENTRY_ACKED', 'ENTRY_FILLED', 'BRACKET_ARMED', 'MANAGING', 'EXIT_TRIGGERED', 'ORPHANED']);
@@ -235,12 +243,48 @@ const DEFAULT_FNO_CONFIG: FnoEngineConfig = {
   trail: false,
 };
 
+const onHash = (changed: () => void) => {
+  window.addEventListener('hashchange', changed);
+  return () => window.removeEventListener('hashchange', changed);
+};
+
+/** Runs `load` now and then every `ms`, but only while the page is on screen. */
+function pollWhileVisible(load: () => void, ms: number): () => void {
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const sync = () => {
+    if (timer) clearInterval(timer);
+    timer = null;
+    if (document.hidden) return;
+    load();
+    timer = setInterval(load, ms);
+  };
+  sync();
+  document.addEventListener('visibilitychange', sync);
+  return () => {
+    if (timer) clearInterval(timer);
+    document.removeEventListener('visibilitychange', sync);
+  };
+}
+
 export default function Dashboard() {
-  const [activeEngine, setActiveEngine] = useState<EngineTabId>('equity');
-  const [eqSubTab, setEqSubTab] = useState<EquitySubTab>('desk');
-  const [fnoSubTab, setFnoSubTab] = useState<FnoSubTab>('settings');
-  /** The separate US stocks engine's tab; it has its own panel instead of the Equity/F&O workspace. */
-  const [showUs, setShowUs] = useState(false);
+  // The address says which screen is open, so links and the phone's back button work.
+  const hash = useSyncExternalStore(onHash, () => window.location.hash, () => '');
+  const route = useMemo(() => parseRoute(hash), [hash]);
+  const { view, engine: activeEngine, eq: eqSubTab, fno: fnoSubTab } = route;
+  /** The separate US stocks engine has its own panel instead of the Equity/F&O workspace. */
+  const showUs = route.us;
+  const stocksGroup = isStocks(route);
+  const go = useCallback((to: string) => { window.location.hash = to; }, []);
+  const setEqSubTab = (t: EqTab) => go(`equity/${t}`);
+  const setFnoSubTab = (t: FnoTab) => go(`fno/${t}`);
+  useEffect(() => { window.scrollTo(0, 0); }, [hash]);
+
+  const [home, setHome] = useState<(HomeView & { partial?: boolean }) | null>(null);
+  const [passed, setPassed] = useState<Story[]>([]);
+  const passedDay = useRef({ day: '', after: 0 });
+  const [homeError, setHomeError] = useState<string | null>(null);
+  const [news, setNews] = useState(false);
+  const seenEvents = useRef<string | null>(null);
 
   const [state, setState] = useState<EngineState | null>(null);
   const [offlineReason, setOfflineReason] = useState<string | null>(null);
@@ -287,43 +331,41 @@ export default function Dashboard() {
     setTimeout(() => setToast((cur) => (cur && cur.text === text ? null : cur)), kind === 'error' ? 7500 : 3200);
   }, []);
 
-  // URL hash deep-linking (supports both new #equity/desk & #fno/chain and legacy #fno, #scanner, etc.)
-  useEffect(() => {
-    const syncFromHash = () => {
-      const h = window.location.hash.slice(1).toLowerCase();
-      if (!h) return;
-      const us = h === 'us' || h.startsWith('us/');
-      setShowUs(us);
-      if (us) return;
-      if (h === 'fno' || h.startsWith('fno/')) {
-        setActiveEngine('fno');
-        const sub = h.split('/')[1] as FnoSubTab | undefined;
-        if (sub && ['settings', 'chain', 'positions', 'lab'].includes(sub)) setFnoSubTab(sub);
-      } else if (h.startsWith('equity/')) {
-        setActiveEngine('equity');
-        const sub = h.split('/')[1];
-        if (sub === 'positions') setEqSubTab('desk');
-        else if (sub && ['desk', 'breakouts', 'scanner', 'analysis', 'lab'].includes(sub)) setEqSubTab(sub as EquitySubTab);
-      } else if (['scanner', 'breakouts', 'analysis', 'positions'].includes(h)) {
-        setActiveEngine('equity');
-        setEqSubTab(h === 'positions' ? 'desk' : (h as EquitySubTab));
-      } else if (h === 'autopilot' || h === 'overview') {
-        setActiveEngine('equity');
-        setEqSubTab('desk');
+  // The small Home summary: every 2 s on Home, now and then elsewhere for the top line.
+  const fetchHome = useCallback(async (fresh = false) => {
+    try {
+      const res = await fetch(`/api/home?after=${passedDay.current.after}${fresh ? '&fresh=1' : ''}`, { cache: 'no-store' });
+      const body = (await res.json().catch(() => null)) as (HomeView & { partial?: boolean }) | null;
+      if (!res.ok || !body?.engines) return setHomeError('The engine did not answer');
+      setHome(body);
+      // Each refused setup is sent once; a new day starts a new collection.
+      const newDay = passedDay.current.day !== body.day;
+      if (newDay && passedDay.current.after > 0) passedDay.current = { day: body.day, after: 0 };
+      else passedDay.current = { day: body.day, after: Math.max(passedDay.current.after, ...body.passed.map((x) => x.at)) };
+      if (newDay || body.passed.length > 0) {
+        setPassed((had) => {
+          const ids = new Set(newDay ? [] : had.map((x) => x.id));
+          return [...(newDay ? [] : had), ...body.passed.filter((x) => !ids.has(x.id))];
+        });
       }
-    };
-    syncFromHash();
-    window.addEventListener('hashchange', syncFromHash);
-    return () => window.removeEventListener('hashchange', syncFromHash);
+      setHomeError(null);
+    } catch {
+      setHomeError('No connection to the dashboard');
+    }
   }, []);
 
-  useEffect(() => {
-    const sub = activeEngine === 'fno' ? fnoSubTab : eqSubTab;
-    const want = showUs ? '#us' : `#${activeEngine}/${sub}`;
-    if (window.location.hash !== want) window.history.replaceState(null, '', want);
-  }, [activeEngine, eqSubTab, fnoSubTab, showUs]);
+  useEffect(() => pollWhileVisible(() => void fetchHome(), view === 'home' ? 2_000 : 8_000), [fetchHome, view]);
 
-  // Poll engine state every 1.5s
+  // A dot on the Home button when something happened while another screen was open.
+  useEffect(() => {
+    if (!home) return;
+    const events = home.stories.map((x) => `${x.id}${x.order.step}${x.trade?.open ?? ''}`).join();
+    if (view === 'home') setNews(false);
+    else if (seenEvents.current !== null && seenEvents.current !== events) setNews(true);
+    seenEvents.current = events;
+  }, [home, view]);
+
+  // The full engine state (large): only on the screens that show it.
   const fetchEngineState = useCallback(async () => {
     let reason: string | null = null;
     let data: EngineState | null = null;
@@ -350,19 +392,32 @@ export default function Dashboard() {
     }
   }, []);
 
+  const needsState = view === 'trades' || view === 'work' || view === 'system';
   useEffect(() => {
-    void fetchEngineState();
-    const id = setInterval(() => void fetchEngineState(), 1_500);
-    const onMode = () => void fetchEngineState();
-    window.addEventListener('tf:mode-change', onMode);
-    return () => {
-      clearInterval(id);
-      window.removeEventListener('tf:mode-change', onMode);
-    };
-  }, [fetchEngineState]);
+    if (!needsState) return;
+    // Start afresh: what happened while this was off is on Home, not in a row of old pop-ups.
+    announced.current = null;
+    return pollWhileVisible(() => void fetchEngineState(), 1_500);
+  }, [fetchEngineState, needsState]);
+
+  /** After an action: show its effect at once on whatever screen is open. */
+  const refresh = useCallback(() => {
+    void fetchHome(true);
+    if (needsState) void fetchEngineState();
+  }, [fetchHome, fetchEngineState, needsState]);
+
+  useEffect(() => {
+    window.addEventListener('tf:mode-change', refresh);
+    return () => window.removeEventListener('tf:mode-change', refresh);
+  }, [refresh]);
 
   // Independent dashboard market routes (work even if trading daemon is offline)
+  /** Power, mode and autopilot belong to the two rules screens, not to every tab. */
+  const onDesk = view === 'work' && !showUs && (activeEngine === 'fno' ? fnoSubTab === 'settings' : eqSubTab === 'desk');
+  const needsMarket = stocksGroup;
+  const needsFno = view === 'work' && !showUs && activeEngine === 'fno';
   useEffect(() => {
+    if (!needsMarket && !needsFno) return;
     let mounted = true;
     const load = async <T,>(path: string, set: (v: T) => void, setErr?: (e: string | null) => void) => {
       try {
@@ -381,21 +436,21 @@ export default function Dashboard() {
     };
     const loadOverview = () => void load<MarketOverview>('/api/market/overview', setMarket);
     const loadFno = () => void load<MarketFno>('/api/market/fno', setMarketFno, setMarketFnoError);
-    loadOverview();
-    loadFno();
-    void load<Catalog>('/api/market/catalog', setCatalog);
-    const a = setInterval(loadOverview, 10_000);
-    const b = setInterval(loadFno, 60_000);
+    const stop: Array<() => void> = [];
+    if (needsMarket) {
+      stop.push(pollWhileVisible(loadOverview, 10_000));
+      void load<Catalog>('/api/market/catalog', setCatalog);
+    }
+    if (needsFno) stop.push(pollWhileVisible(loadFno, 60_000));
     return () => {
       mounted = false;
-      clearInterval(a);
-      clearInterval(b);
+      for (const f of stop) f();
     };
-  }, []);
+  }, [needsMarket, needsFno]);
 
   // Load strategy records when opening Strategy Lab sub-tab
   useEffect(() => {
-    const inLab = !showUs && ((activeEngine === 'equity' && eqSubTab === 'lab') || (activeEngine === 'fno' && fnoSubTab === 'lab'));
+    const inLab = view === 'work' && !showUs && ((activeEngine === 'equity' && eqSubTab === 'lab') || (activeEngine === 'fno' && fnoSubTab === 'lab'));
     if (!inLab) return;
     let active = true;
     const loadRecs = async () => {
@@ -417,7 +472,7 @@ export default function Dashboard() {
       active = false;
       clearInterval(t);
     };
-  }, [activeEngine, eqSubTab, fnoSubTab, showUs]);
+  }, [view, activeEngine, eqSubTab, fnoSubTab, showUs]);
 
   // Announce fills and closes across BOTH engines
   useEffect(() => {
@@ -489,28 +544,25 @@ export default function Dashboard() {
     }
   };
 
-  const handleToggleAuto = async (engine: EngineTabId) => {
-    const unit = engine === 'fno' ? fnoEngine : equityEngine;
-    if (!unit) return;
-    const nextEnabled = !unit.autoTrading;
+  const handleToggleAuto = async (engine: EngineTabId, nextEnabled: boolean) => {
     const r = await postEngine<{ autoTrading?: boolean }>(`/engines/${engine}/strategy/autotrade`, { enabled: nextEnabled });
     if (!r.ok) return showToast(`${engine.toUpperCase()} AutoPilot toggle failed: ${r.error}`, 'error');
     showToast(`${engine === 'fno' ? 'F&O' : 'Equity'} AutoPilot ${r.data.autoTrading ? 'STARTED' : 'PAUSED'}`);
-    void fetchEngineState();
+    refresh();
   };
 
   const handleResetHalt = async (engine: EngineTabId) => {
     const r = await postEngine(`/engines/${engine}/halt/reset`, {});
     if (!r.ok) return showToast(`Could not clear ${engine.toUpperCase()} halt: ${r.error}`, 'error');
     showToast(`${engine === 'fno' ? 'F&O' : 'Equity'} manual halt cleared`);
-    void fetchEngineState();
+    refresh();
   };
 
   const handleExitPosition = async (engine: EngineTabId, positionId: string) => {
     const r = await postEngine(`/engines/${engine}/positions/exit`, { positionId });
     if (!r.ok) return showToast(`Exit failed: ${r.error}`, 'error');
     showToast(`Exit submitted on ${engine === 'fno' ? 'F&O' : 'Equity'} engine`);
-    void fetchEngineState();
+    refresh();
   };
 
   const handleWatchLive = async (symbol: string) => {
@@ -534,14 +586,14 @@ export default function Dashboard() {
     const r = await postEngine<{ fired?: string }>(path, body);
     setKillPending(null);
     if (!r.ok) {
-      setKillError(`KILL SWITCH ${level} FAILED — ${r.error}. Verify positions directly on Upstox.`);
-      showToast(`KILL ${level} FAILED: ${r.error}`, 'error');
+      setKillError(`It did NOT work: ${r.error}. Check your positions in the Upstox app.`);
+      showToast(`Stop trading FAILED: ${r.error}`, 'error');
       return;
     }
     killDialogRef.current?.close();
-    const label = killTarget === 'global' ? (globalKillScope === 'LIVE_ONLY' ? 'LIVE engines' : 'ALL engines') : `${killTarget.toUpperCase()} engine`;
-    showToast(`Kill switch ${level} executed for ${label}`);
-    void fetchEngineState();
+    const label = killTarget === 'global' ? (globalKillScope === 'LIVE_ONLY' ? 'real money' : 'everything') : killTarget === 'fno' ? 'F&O' : 'stocks';
+    showToast(`${level === 'SOFT' ? 'No new trades' : 'Closed and stopped'}: ${label}`);
+    refresh();
   };
 
   const handleDeepAnalyze = async (stock: ScoredStockItem) => {
@@ -586,7 +638,6 @@ export default function Dashboard() {
 
   const handleSelectStockForAnalysis = (symbol: string) => {
     setFocusSymbol(symbol);
-    setActiveEngine('equity');
     setEqSubTab('analysis');
   };
 
@@ -686,87 +737,53 @@ export default function Dashboard() {
 
   return (
     <>
-      <TopBar
-        activeEngine={showUs ? 'us' : activeEngine}
-        onSelectEngine={(t) => {
-          setShowUs(t === 'us');
-          if (t !== 'us') setActiveEngine(t);
-        }}
-        usSummary={
-          state?.engines?.us
-            ? {
-                mode: state.engines.us.mode,
-                autoTrading: state.engines.us.autoTrading,
-                openCount: state.engines.us.openPositions,
-                pnlTotal: state.engines.us.pnlTodayUsd,
-                currency: 'USD',
-                hasTrip: state.engines.us.halt !== null,
-              }
-            : null
-        }
-        power={state?.power}
-        onPowerChanged={() => void fetchEngineState()}
-        equitySummary={
-          equityEngine
-            ? {
-                mode: equityEngine.mode,
-                autoTrading: equityEngine.autoTrading,
-                openCount: equityOpenCount,
-                liveOpenCount: equityLiveOpen,
-                paperOpenCount: equityPaperOpen,
-                pnlTotal: equityEngine.mode === 'LIVE'
-                  ? (equityEngine.liveLedger?.pnl.total ?? equityEngine.pnl.total)
-                  : (equityEngine.paperLedger?.pnl.total ?? equityEngine.pnl.total),
-                hasTrip: equityEngine.breakers.trips.length > 0,
-              }
-            : null
-        }
-        fnoSummary={
-          fnoEngine
-            ? {
-                mode: fnoEngine.mode,
-                autoTrading: fnoEngine.autoTrading,
-                openCount: fnoOpenCount,
-                liveOpenCount: fnoLiveOpen,
-                paperOpenCount: fnoPaperOpen,
-                pnlTotal: fnoEngine.mode === 'LIVE'
-                  ? (fnoEngine.liveLedger?.pnl.total ?? fnoEngine.pnl.total)
-                  : (fnoEngine.paperLedger?.pnl.total ?? fnoEngine.pnl.total),
-                hasTrip: fnoEngine.breakers.trips.length > 0,
-              }
-            : null
-        }
-        transport={state?.transport ?? null}
-        auth={state?.auth}
-        isOffline={offlineReason !== null}
-        onOpenGlobalKill={() => openKillModal('global')}
+      <AppNav
+        active={navOf(route)}
+        news={news}
+        home={home}
+        offline={homeError !== null}
+        onToggleAuto={(engine, enabled) => void handleToggleAuto(engine, enabled)}
+        onModeChanged={refresh}
+        onOpen={go}
         onToast={showToast}
+        onStop={() => openKillModal('global')}
+        onGo={(id: NavId) => go(id === 'stocks' ? 'equity/breakouts' : id)}
+        status={{ open: home?.market.open ?? false, bad: homeError !== null, label: homeError ? 'Not connected' : home?.market.label ?? '' }}
       />
 
       {/* Non-blocking status toast */}
       {toast && (
         <div
           role={toast.kind === 'error' ? 'alert' : 'status'}
-          style={{
-            position: 'fixed',
-            bottom: 18,
-            right: 18,
-            maxWidth: 460,
-            background: toast.kind === 'error' ? 'var(--danger)' : 'var(--accent)',
-            color: '#ffffff',
-            padding: '10px 15px',
-            borderRadius: 9,
-            fontWeight: 650,
-            fontSize: 12.5,
-            zIndex: 9999,
-            boxShadow: 'var(--card-shadow-lg)',
-          }}
+          className={`app-toast ${toast.kind === 'error' ? 'is-bad' : ''}`}
         >
           {toast.text}
         </div>
       )}
 
-      <main className="tf-main" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {view === 'home' && (
+        <main className="app-main">
+          <HomeScreen
+            home={home}
+            passed={passed}
+            error={homeError}
+            onExit={(engine, id) => void handleExitPosition(engine, id)}
+            onStop={() => openKillModal('global')}
+            onResetHalt={(engine) => void handleResetHalt(engine)}
+            onOpen={go}
+          />
+        </main>
+      )}
+
+      {view === 'more' && <main className="app-main"><MoreScreen onOpen={go} /></main>}
+
+      {needsState && <main className="tf-main" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {(view === 'system' || (view === 'work' && !stocksGroup)) && (
+          <button type="button" className="back" onClick={() => go('more')}>
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M12 4l-6 6 6 6" /></svg>
+            More
+          </button>
+        )}
         {/* Offline Banner (Market Scanner & Stock Analysis stay live!) */}
         {offlineReason && (
           <div
@@ -799,42 +816,126 @@ export default function Dashboard() {
           </div>
         )}
 
-        {/* Compact Telemetry Strip */}
+        {view === 'system' && (
+          <>
+            <div className="system-bar">
+          <TopBar
+            activeEngine={'equity'}
+            onSelectEngine={(t: TopTabId) => go(t === 'us' ? 'us' : t === 'fno' ? 'fno/settings' : 'equity/desk')}
+            usSummary={
+              state?.engines?.us
+                ? {
+                    mode: state.engines.us.mode,
+                    autoTrading: state.engines.us.autoTrading,
+                    openCount: state.engines.us.openPositions,
+                    pnlTotal: state.engines.us.pnlTodayUsd,
+                    currency: 'USD',
+                    hasTrip: state.engines.us.halt !== null,
+                  }
+                : null
+            }
+            power={state?.power}
+            onPowerChanged={() => refresh()}
+            equitySummary={
+              equityEngine
+                ? {
+                    mode: equityEngine.mode,
+                    autoTrading: equityEngine.autoTrading,
+                    openCount: equityOpenCount,
+                    liveOpenCount: equityLiveOpen,
+                    paperOpenCount: equityPaperOpen,
+                    pnlTotal: equityEngine.mode === 'LIVE'
+                      ? (equityEngine.liveLedger?.pnl.total ?? equityEngine.pnl.total)
+                      : (equityEngine.paperLedger?.pnl.total ?? equityEngine.pnl.total),
+                    hasTrip: equityEngine.breakers.trips.length > 0,
+                  }
+                : null
+            }
+            fnoSummary={
+              fnoEngine
+                ? {
+                    mode: fnoEngine.mode,
+                    autoTrading: fnoEngine.autoTrading,
+                    openCount: fnoOpenCount,
+                    liveOpenCount: fnoLiveOpen,
+                    paperOpenCount: fnoPaperOpen,
+                    pnlTotal: fnoEngine.mode === 'LIVE'
+                      ? (fnoEngine.liveLedger?.pnl.total ?? fnoEngine.pnl.total)
+                      : (fnoEngine.paperLedger?.pnl.total ?? fnoEngine.pnl.total),
+                    hasTrip: fnoEngine.breakers.trips.length > 0,
+                  }
+                : null
+            }
+            transport={state?.transport ?? null}
+            auth={state?.auth}
+            isOffline={offlineReason !== null}
+            onOpenGlobalKill={() => openKillModal('global')}
+            onToast={showToast}
+          />
+            </div>
         <LiveStatusBar
           lastUpdated={lastLiveAt ?? market?.asOf ?? 0}
           feedStaleness={state?.telemetry.feedStaleness ?? null}
           subscribedCount={state?.telemetry.subscribedCount ?? 0}
           ordersCount={state?.telemetry.ordersCount ?? 0}
+          marketOpen={home?.market.open ?? null}
           isEngineConnected={offlineReason === null && state !== null}
           onRefresh={() => void handleManualRefresh()}
           refreshing={manualRefreshing}
         />
+            {(['equity', 'fno'] as const).map((engine) => (
+              <EnginePower key={engine} engine={engine} status={state?.power?.[engine]} onDone={refresh} onToast={showToast} />
+            ))}
+            <Note>US stocks have their own power switch on the US stocks screen.</Note>
+          </>
+        )}
 
-        {showUs && <UsDesk onToast={showToast} />}
+        {view === 'trades' && <h1 className="page-title">Trades</h1>}
+        {view === 'trades' && (['equity', 'fno'] as const).map((engine) => {
+          const unit = engine === 'fno' ? fnoEngine : equityEngine;
+          return (
+            <TradeBlotter
+              key={engine}
+              simple
+              engine={engine}
+              engineMode={unit?.mode}
+              positions={unit?.positions ?? []}
+              realisedToday={unit?.pnl.realised ?? 0}
+              unrealised={unit?.pnl.unrealised ?? 0}
+              liveLedger={unit?.liveLedger}
+              paperLedger={unit?.paperLedger}
+              now={now}
+              onExit={(id) => void handleExitPosition(engine, id)}
+              onResolve={(p) => setResolving(p)}
+            />
+          );
+        })}
+
+        {view === 'work' && showUs && <UsDesk onToast={showToast} />}
 
         {/* Active Engine Power + Hero Control Strip */}
-        {!showUs && (
+        {onDesk && (
           <EnginePower
             engine={activeEngine}
             status={state?.power?.[activeEngine]}
-            onDone={() => void fetchEngineState()}
+            onDone={() => refresh()}
             onToast={showToast}
           />
         )}
-        {!showUs && <EngineHero
+        {onDesk && <EngineHero
           engine={activeEngine}
           snapshot={currentUnit}
           auth={state?.auth}
           aiRemoteModels={remoteModels}
-          onToggleAuto={() => void handleToggleAuto(activeEngine)}
+          onToggleAuto={() => { if (currentUnit) void handleToggleAuto(activeEngine, !currentUnit.autoTrading); }}
           onEngineKill={() => openKillModal(activeEngine)}
           onResetHalt={() => void handleResetHalt(activeEngine)}
-          onModeChanged={() => void fetchEngineState()}
+          onModeChanged={() => refresh()}
           onToast={showToast}
         />}
 
         {/* ════════════════════ TAB 1: EQUITY (INTRADAY & SWING) ════════════════════ */}
-        {!showUs && activeEngine === 'equity' && (
+        {view === 'work' && !showUs && activeEngine === 'equity' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <nav
               role="tablist"
@@ -847,7 +948,7 @@ export default function Dashboard() {
                 ['scanner', 'Market Scanner', '500+ NSE'],
                 ['analysis', 'Stock Analysis', focusSymbol],
                 ['lab', 'Strategy Lab', null],
-              ] as const).map(([id, label, badge]) => (
+              ] as const).filter(([id]) => (id === 'desk' || id === 'lab') !== stocksGroup).map(([id, label, badge]) => (
                 <button
                   key={id}
                   type="button"
@@ -880,7 +981,7 @@ export default function Dashboard() {
                       sizing: equityEngine.sizing,
                       limits: equityEngine.limits,
                     }}
-                    onSaved={() => void fetchEngineState()}
+                    onSaved={() => refresh()}
                     onToast={showToast}
                   />
                 )}
@@ -910,7 +1011,6 @@ export default function Dashboard() {
 
             {eqSubTab === 'breakouts' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                <BeginnerCard />
                 <Panel
                   title="Top Breakout Setups (Momentum & ORB Radar)"
                   subtitle="Click Analyze AI for multi-model breakdown or Deep Chart to open Stock Analysis."
@@ -971,7 +1071,7 @@ export default function Dashboard() {
                   )}
                 </Panel>
 
-                <Panel title="Equity Live Watchlist" subtitle={`${watchlist.length} NSE symbols streamed & analysed every cycle.`}>
+                <Panel collapsible collapseKey="equity:watchlist" title="Equity Live Watchlist" subtitle={`${watchlist.length} NSE symbols streamed & analysed every cycle.`}>
                   <div style={{ overflowX: 'auto' }}>
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, minWidth: 680 }}>
                       <thead>
@@ -1016,6 +1116,7 @@ export default function Dashboard() {
                     </table>
                   </div>
                 </Panel>
+                <BeginnerCard />
               </div>
             )}
 
@@ -1040,7 +1141,7 @@ export default function Dashboard() {
         )}
 
         {/* ════════════════════ TAB 2: F&O (FUTURES & OPTIONS) ════════════════════ */}
-        {!showUs && activeEngine === 'fno' && (
+        {view === 'work' && !showUs && activeEngine === 'fno' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <nav
               role="tablist"
@@ -1079,7 +1180,7 @@ export default function Dashboard() {
                   limits={fnoEngine?.limits ?? { maxSpendPerTrade: 10000, maxDeployed: 50000, dailyLossLimitPct: 2 }}
                   tradeSide={fnoEngine?.auto.tradeSide ?? 'BOTH'}
                   autoUniverseState={state?.fno?.autoUniverse ?? null}
-                  onSaved={() => void fetchEngineState()}
+                  onSaved={() => refresh()}
                   onToast={showToast}
                 />
                 <AutoPilot engine="fno" hideStrategyLab remoteModels={remoteModels} onToast={showToast} />
@@ -1123,32 +1224,32 @@ export default function Dashboard() {
             )}
           </div>
         )}
-      </main>
+      </main>}
 
       {/* Native <dialog> — Kill Switch (supports Global LIVE_ONLY / ALL or Single Engine) */}
       <dialog ref={killDialogRef} className="tf-dialog tf-dialog--danger" aria-labelledby={killTitleId}>
         <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
           <h1 id={killTitleId} style={{ margin: 0, fontSize: 16.5, fontWeight: 800, color: 'var(--danger)' }}>
             {killTarget === 'global'
-              ? 'Global Emergency Kill Switch'
-              : `Emergency Kill Switch — ${killTarget === 'fno' ? 'F&O Engine Only (NSE_FO)' : 'Equity Engine Only (NSE_EQ)'}`}
+              ? 'Stop trading'
+              : `Stop trading: ${killTarget === 'fno' ? 'F&O only' : 'stocks only'}`}
           </h1>
 
           <p style={{ margin: 0, fontSize: 12.5, color: 'var(--fg-secondary)' }}>
             {killTarget === 'global'
-              ? 'Actions are recorded in the SHA-256 hash-chained audit log. Choose whether to stop only LIVE real-money engines or both engines.'
-              : `Halts and flattens ONLY the ${killTarget === 'fno' ? 'F&O' : 'Equity'} engine. The other engine stays running uninterrupted.`}
+              ? 'Choose what to stop, then how.'
+              : `Only ${killTarget === 'fno' ? 'F&O' : 'stock'} trading stops. The other engine keeps running.`}
           </p>
 
           {killTarget === 'global' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 8, border: `1px solid ${globalKillScope === 'LIVE_ONLY' ? 'var(--danger)' : 'var(--line)'}`, background: 'var(--panel-subtle)', cursor: 'pointer', fontSize: 12 }}>
                 <input type="radio" name="kill-scope" checked={globalKillScope === 'LIVE_ONLY'} onChange={() => setGlobalKillScope('LIVE_ONLY')} />
-                <span><strong>LIVE engines only (Recommended)</strong> — disarms &amp; flattens Upstox LIVE positions while leaving PAPER engines running</span>
+                <span><strong>Real money only (recommended).</strong> Paper trading keeps running.</span>
               </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 8, border: `1px solid ${globalKillScope === 'ALL' ? 'var(--danger)' : 'var(--line)'}`, background: 'var(--panel-subtle)', cursor: 'pointer', fontSize: 12 }}>
                 <input type="radio" name="kill-scope" checked={globalKillScope === 'ALL'} onChange={() => setGlobalKillScope('ALL')} />
-                <span><strong>ALL engines (Equity + F&amp;O)</strong> — halts &amp; flattens both LIVE and PAPER across the daemon</span>
+                <span><strong>Everything.</strong> Stocks and F&amp;O, real money and paper.</span>
               </label>
             </div>
           )}
@@ -1166,7 +1267,7 @@ export default function Dashboard() {
               onClick={() => void executeKill('SOFT')}
               style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--warn)', background: 'var(--warn-subtle)', color: 'var(--warn-fg)', textAlign: 'left', fontWeight: 700, cursor: 'pointer' }}
             >
-              {killPending === 'SOFT' ? 'Executing SOFT halt…' : 'SOFT — Stop new entries & disarm (keep open brackets intact)'}
+              {killPending === 'SOFT' ? 'Stopping…' : 'Stop new trades. Open trades keep their stop and target.'}
             </button>
             <button
               type="button"
@@ -1174,7 +1275,7 @@ export default function Dashboard() {
               onClick={() => void executeKill('HARD')}
               style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid var(--danger)', background: 'var(--danger-subtle)', color: 'var(--danger-fg)', textAlign: 'left', fontWeight: 700, cursor: 'pointer' }}
             >
-              {killPending === 'HARD' ? 'Executing HARD flatten…' : 'HARD — Cancel pending orders, cancel GTTs & flatten open positions'}
+              {killPending === 'HARD' ? 'Closing…' : 'Stop and close every open trade now, and cancel waiting orders.'}
             </button>
             <button
               type="button"
@@ -1182,7 +1283,7 @@ export default function Dashboard() {
               onClick={() => void executeKill('NUCLEAR')}
               style={{ padding: '10px 12px', borderRadius: 8, border: 'none', background: 'var(--danger)', color: '#ffffff', textAlign: 'left', fontWeight: 800, cursor: 'pointer' }}
             >
-              {killPending === 'NUCLEAR' ? 'Executing NUCLEAR kill…' : 'NUCLEAR — HARD flatten + disable Upstox trading segment(s)'}
+              {killPending === 'NUCLEAR' ? 'Closing and locking…' : 'Close everything and also switch off trading at Upstox.'}
             </button>
           </div>
 

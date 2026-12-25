@@ -15,8 +15,8 @@
     color-scheme: light dark;
 
     /* Surface Canvas & Panels (Light) */
-    --bg: #f4f6fa;
-    --bg-subtle: #ebeef5;
+    --bg: #eef1f4;
+    --bg-subtle: #e4e9ee;
     --panel: #ffffff;
     --panel-hover: #f8fafd;
     --panel-active: #eef2f8;
@@ -87,15 +87,15 @@
     :root:not([data-theme="light"]) {
       color-scheme: dark;
 
-      --bg: #080c14;
-      --bg-subtle: #0c121e;
-      --panel: #0f1623;
+      --bg: #0a121b;
+      --bg-subtle: #0e1823;
+      --panel: #111d29;
       --panel-hover: #141d2e;
       --panel-active: #192438;
       --panel-subtle: rgba(255, 255, 255, 0.035);
       --panel-overlay: rgba(2, 6, 14, 0.78);
 
-      --line: #1c2638;
+      --line: #213040;
       --line-subtle: rgba(255, 255, 255, 0.055);
       --line-strong: #2d3c54;
       --border: #1c2638;
@@ -150,15 +150,15 @@
   :root:has(> head > meta[name="color-scheme"][content="dark"]) {
     color-scheme: dark;
 
-    --bg: #080c14;
-    --bg-subtle: #0c121e;
-    --panel: #0f1623;
+    --bg: #0a121b;
+    --bg-subtle: #0e1823;
+    --panel: #111d29;
     --panel-hover: #141d2e;
     --panel-active: #192438;
     --panel-subtle: rgba(255, 255, 255, 0.035);
     --panel-overlay: rgba(2, 6, 14, 0.78);
 
-    --line: #1c2638;
+    --line: #213040;
     --line-subtle: rgba(255, 255, 255, 0.055);
     --line-strong: #2d3c54;
     --border: #1c2638;
@@ -224,7 +224,7 @@
     padding: 0;
     background-color: var(--bg);
     color: var(--fg);
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-family: "Archivo", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     font-size: 13px;
     line-height: 1.48;
     -webkit-font-smoothing: antialiased;
@@ -467,7 +467,7 @@
   @media (max-width: 760px) {
     .tf-topbar-inner { padding: 8px 10px; gap: 8px; }
     .tf-hide-sm { display: none !important; }
-    .tf-main { padding: 10px 10px 24px !important; }
+    .tf-main { padding: 10px 10px calc(92px + env(safe-area-inset-bottom)) !important; }
     .tf-panel-body { padding: 10px !important; gap: 10px !important; }
     .tf-dropdown { left: 0 !important; width: min(320px, calc(100vw - 24px)) !important; }
     .tf-popover { inset: 60px 10px auto 10px; width: auto; }

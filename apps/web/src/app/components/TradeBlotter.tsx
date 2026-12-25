@@ -161,6 +161,7 @@ export default function TradeBlotter({
   now,
   onExit,
   onResolve,
+  simple = false,
 }: {
   engine?: 'equity' | 'fno';
   engineMode?: 'PAPER' | 'SANDBOX' | 'LIVE_ARMED' | 'LIVE';
@@ -172,6 +173,8 @@ export default function TradeBlotter({
   now: number;
   onExit: (positionId: string) => void;
   onResolve: (p: BlotterPosition) => void;
+  /** The Trades screen: the trades first, the day's figures folded away. */
+  simple?: boolean;
 }) {
   const narrow = useNarrow();
   const [trades, setTrades] = useState<TradeLogEntry[] | null>(null);
@@ -482,8 +485,8 @@ export default function TradeBlotter({
 
   return (
     <Panel
-      title={engine === 'fno' ? 'F&O Trade Blotter' : engine === 'equity' ? 'Equity Trade Blotter' : 'Trade blotter'}
-      subtitle="LIVE (real money, Upstox) and PAPER (simulated) are kept separate."
+      title={simple ? (engine === 'fno' ? 'F&O' : 'Stocks') : engine === 'fno' ? 'F&O Trade Blotter' : engine === 'equity' ? 'Equity Trade Blotter' : 'Trade blotter'}
+      subtitle={simple ? undefined : 'LIVE (real money, Upstox) and PAPER (simulated) are kept separate.'}
       right={
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           <Pill color={ledgerTab === 'LIVE' ? 'var(--danger)' : ledgerTab === 'PAPER' ? 'var(--accent)' : 'var(--muted)'}>
@@ -568,7 +571,7 @@ export default function TradeBlotter({
       )}
 
       {/* Strictly Ledger-Scoped KPI Strip */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))', gap: 6 }}>
+      {(() => { const figures = <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))', gap: 6 }}>
         <Stat
           label={ledgerTab === 'LIVE' ? 'LIVE Open' : ledgerTab === 'PAPER' ? 'PAPER Open' : 'Total Open'}
           value={open.length}
@@ -582,7 +585,8 @@ export default function TradeBlotter({
         <Stat label="Realised today (gross)" value={signed(tabRealised)} color={pnlColor(tabRealised)} />
         <Stat label="Net today (after charges)" value={trades ? signed(netToday) : '—'} color={pnlColor(netToday)} />
         <Stat label="Win rate today" value={closedToday.length ? `${Math.round((wins / closedToday.length) * 100)}% (${wins}/${closedToday.length})` : '—'} />
-      </div>
+      </div>;
+      return simple ? <details className="fold"><summary>Today&apos;s figures</summary>{figures}</details> : figures; })()}
 
       {/* Open Positions */}
       <div style={{ fontSize: 12.5, fontWeight: 700 }}>

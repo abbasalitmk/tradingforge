@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 
 export default function BeginnerCard() {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const [activeTopic, setActiveTopic] = useState<'flow' | 'terms' | 'safety'>('flow');
 
   useEffect(() => {
