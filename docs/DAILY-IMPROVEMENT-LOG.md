@@ -501,3 +501,19 @@ Base = EQ intraday PAPER trades Dec 1–21 that pass every current LIVE filter a
   1. The `audit_log` rules never allowed `us` / `us_paper` / `us_live`, so every US engine audit row was refused (seen when the restart closed an old US PAPER trade, GOOGL, `-$25.92`). Migration `0020` allows them and changes no row; the refused events are lost, the trades themselves are in `us_positions` / `us_trades`.
   2. The holiday block stopped entries but not the timers: quote poller, F&O universe and option chains, account balance and refusal grading still ran, spending Upstox calls and building flat bars. They now rest on closed days, and so does the morning price reload, which asked for NIFTY every minute (not in Gemini's list). No trade, no Claude call came of it on 25 Dec.
 
+- **25 Dec 2026, Gemini's third review: 14 claims checked, 4 fixed (equity PAPER and LIVE alike).** Data: 627 closed trades, the 55-session replay, the server's logs.
+  - **Change 1: Gemini and Groq no longer stop an equity trade; Claude decides.** This rule was agreed on 23 Dec but the vote still broke it: with one local CAUTION, their REJECT blocked IDFCFIRSTB (`+0.65R`) and TATASTEEL (`+0.59R`) before Claude was asked. If only they object, the trade goes to Claude at half size (`remoteVeto: false`, `AiReviewer`). The local models still block; F&O has no Claude check, so nothing changes there. *Hypothesis:* trades where only Gemini/Groq objected and Claude agreed average above `0R` over 10; below `-0.2R`, undo it.
+  - **Change 2: `SUPERTREND_MOMENTUM` and `EMA_CROSS_9_21` no longer name their moving line as the breakout level.** The chase check took the Supertrend line (which is the stop) for the level that was broken, so a setup accepted at the bar close was refused one tick later (ENCUBE, `+1.80R`). The limit of 0.5 ATR past the bar close stays. Small effect: it was the only blocker for 12 setups in 55 sessions, `+0.06R` (se 0.29). The strategy itself loses (`-0.23R`, 71 trades), is outside the top 10 and still needs Claude's CONFIRM. *Hypothesis:* at most one more entry a week.
+  - **Fix 3:** LIVE and PAPER each asked Gemini and Groq about the same setup, because the shared answer was stored under an id each of them makes anew. It is now stored under stock, side, stop and target.
+  - **Fix 4:** the saved earlier sessions no longer shrink to the 12 default stocks after a restart.
+  - **Right, but no change:**
+    - *Stock options on OI-wall strategies lose* (`-0.34R`, 32, se 0.13; stock options on chart strategies `+0.09R`, 40). The ranking already keeps them out: the last one was on 18 Dec, before PAPER took LIVE's rules.
+    - *F&O LIVE at ₹10,000 a trade:* true, 35 of the 51 options bought since 10 Dec cost more for one lot (median ₹13,552). Owner's money decision before F&O goes LIVE.
+    - *One-trade strategies in the top list, the Upstox stop not following the trail, loose US PAPER rules:* the first is the owner's choice, the second needs the 1-share test, the US engine is off.
+    - *Prices polled once when the engine starts on a holiday:* harmless (no entries, bars dropped the same day) and it fills the screens.
+  - **Not supported by the data:**
+    - *The local model's CAUTION is a false alarm:* trades it marked CAUTION made `-0.35R` (49), CONFIRM `-0.16R` (124). Kept.
+    - *BLUESTARCO, LGEINDIA and TFCILTD were never on the list because of the 0.10% spread limit:* all three were on it at 12:58 and 15:36; whether they were at 10:30 was not recorded. The 60-stock priority limit delays a stock by about 10 seconds, it does not skip it.
+    - *Lower the 1.7 R:R floor after Claude:* two cases, `+0.40R` and `-1.00R`. Setups blocked by R:R alone: `-0.02R` (466).
+    - *Raise `minDte` for stock options:* 3 trades at 3–6 days (`-0.10R`), none closer.
+    - *Claude's re-plan skips its own check:* by design (owner, 23 Dec); its plan is its CONFIRM, and its refusal of a plan stands for the day since 24 Dec.
