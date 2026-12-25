@@ -2,6 +2,10 @@
   .hist { display: grid; gap: 14px; max-width: 980px; }
   .hist h1 { margin: 0; font-size: 30px; font-stretch: 112%; }
   .hist-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+  @media (max-width: 359px) {
+    .hist-top .seg { width: 100%; }
+    .hist-top .seg button { flex: 1; min-width: 0; padding-inline: 4px; }
+  }
   .hist-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .hist-filters select, .hist-filters input { min-height: 44px; min-width: 0; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--panel); color: var(--fg); font-size: 16px; }
   .hist-groups { display: flex; gap: 6px; overflow-x: auto; margin: 0 -16px; padding: 2px 16px; scrollbar-width: none; }
