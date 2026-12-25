@@ -39,6 +39,7 @@ const GET_PATHS = new Set([
   '/history/days',
   '/history/setups',
   '/history/stocks',
+  '/history/missed',
   '/history/rules',
   '/history/timeline',
 ]);

@@ -16,7 +16,7 @@ export type HistoryEngine = 'equity' | 'fno' | 'us';
 export type HistoryLedger = 'PAPER' | 'LIVE';
 export type HistoryStatus = 'BRIEF' | 'BLOCKED' | 'PASSED' | 'REFUSED' | 'ORDERED' | 'UNFILLED' | 'FAILED' | 'OPEN' | 'CLOSED';
 export type HistoryKind =
-  | 'STOCK_ADDED' | 'STOCK_REMOVED'
+  | 'STOCK_ADDED' | 'STOCK_REMOVED' | 'STOCK_LEFT_OUT' | 'SCAN_FAILED'
   | 'FOUND' | 'BLOCKED' | 'PASSED' | 'HELD'
   | 'AI' | 'CLAUDE' | 'CLAUDE_PLAN' | 'REFUSED' | 'PLACED'
   | 'ORDER' | 'FILLED' | 'EXIT' | 'RESULT' | 'GRADED';
@@ -173,6 +173,7 @@ export class HistoryLog {
   private readonly bySignal = new Map<string, string>();
   private readonly byPosition = new Map<string, string>();
   private readonly lists = new Map<HistoryEngine, { day: string; symbols: Set<string> }>();
+  private leftOutSeen = { day: '', keys: new Set<string>() };
   private events: HistoryEvent[] = [];
   private saving: Promise<void> | null = null;
   private resultsDue = true;
@@ -283,6 +284,25 @@ export class HistoryLog {
       for (const symbol of known) if (!next.has(symbol)) this.push(engine, null, symbol, null, null, 'STOCK_REMOVED', 'Left the scan list', null);
       this.lists.set(engine, { day, symbols: next });
     });
+  }
+
+  /** Big movers of the day the scan did not take, and why: each reason once per stock a day. */
+  leftOut(engine: HistoryEngine, now: ReadonlyArray<{ symbol: string; reason: string; data?: JsonObject }>): void {
+    this.guard(() => {
+      const day = this.dayOf(engine);
+      if (this.leftOutSeen.day !== day) this.leftOutSeen = { day, keys: new Set() };
+      for (const s of now) {
+        const key = `${engine}|${s.symbol}|${ruleName(s.reason, { symbol: s.symbol, strategyId: '-' })}`;
+        if (this.leftOutSeen.keys.has(key)) continue;
+        this.leftOutSeen.keys.add(key);
+        this.push(engine, null, s.symbol, null, null, 'STOCK_LEFT_OUT', s.reason, s.data ?? null);
+      }
+    });
+  }
+
+  /** The search for stocks itself failed; the engine goes on with its last list. */
+  scanFailed(engine: HistoryEngine, why: string): void {
+    this.guard(() => this.push(engine, null, '*', null, null, 'SCAN_FAILED', why, null));
   }
 
   /** Every setup of one analysis pass, blocked or not. */

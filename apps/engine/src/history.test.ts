@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Candle, Clock } from '@tradeforger/core';
 import { HistoryLog, historyKey, ruleName, type HistoryEvent, type HistoryRow, type HistoryStore, type SetupSeen, type TradeSeen } from './history.ts';
 import { historyFilter } from './history-store.ts';
+import { FINDER_LATE_MS, finderTrouble } from './scan.ts';
 
 const DAY = '2026-12-28';
 const at = (hhmm: string): number => new Date(`${DAY}T${hhmm}:00+05:30`).getTime();
@@ -178,6 +179,18 @@ describe('stocks', () => {
     await log.flush();
     expect(store.events.map((e) => `${e.kind} ${e.symbol}`)).toEqual(['STOCK_ADDED A', 'STOCK_ADDED B', 'STOCK_ADDED C', 'STOCK_REMOVED A']);
   });
+
+  it('writes why a big mover was left out, once per reason, and never as a stock on the list', async () => {
+    const { log, store } = make();
+    log.leftOut('equity', [{ symbol: 'LINCOLN', reason: 'spread 0.21% > 0.1%', data: { changePct: 6.2 } }]);
+    log.leftOut('equity', [{ symbol: 'LINCOLN', reason: 'spread 0.34% > 0.1%' }]);
+    log.leftOut('equity', [{ symbol: 'LINCOLN', reason: 'only ₹4.0 Cr traded so far (needs ₹9.0 Cr by now)' }]);
+    log.scanFailed('equity', 'quotes: timeout');
+    await log.flush();
+    expect(store.events.map((e) => `${e.kind} ${e.symbol} ${e.text}`)).toEqual([
+      'STOCK_LEFT_OUT LINCOLN spread 0.21% > 0.1%', 'STOCK_LEFT_OUT LINCOLN only ₹4.0 Cr traded so far (needs ₹9.0 Cr by now)', 'SCAN_FAILED * quotes: timeout']);
+    expect(await store.lists()).toEqual([]);
+  });
 });
 
 describe('grading', () => {
@@ -235,6 +248,21 @@ describe('when the database fails', () => {
     time.ms += 15_000;
     await log.flush();
     expect(store.rows.get(KEY)?.seen_count).toBe(11);
+  });
+});
+
+describe('finderTrouble', () => {
+  const open = at('09:15');
+  const f = (over: Partial<Parameters<typeof finderTrouble>[0]>) => finderTrouble({ on: true, now: at('10:00'), refreshedAt: at('09:58'), windowOpenedAt: open, startedAt: at('08:00'), error: null, ...over });
+  it('is quiet while lists arrive, before the first is due, and outside its hours', () => {
+    expect(f({})).toBeNull();
+    expect(f({ now: at('09:20'), refreshedAt: at('14:58') - 86_400_000 })).toBeNull();
+    expect(f({ refreshedAt: null, startedAt: at('10:00') - FINDER_LATE_MS + 1 })).toBeNull();
+    expect(f({ on: false, refreshedAt: null })).toBeNull();
+  });
+  it('says how long it has been, and why', () => {
+    expect(f({ refreshedAt: null })).toBe('The stock finder has not updated for 45 minutes');
+    expect(f({ refreshedAt: at('09:48'), error: 'quotes: timeout' })).toBe('The stock finder has not updated for 12 minutes (quotes: timeout)');
   });
 });
 

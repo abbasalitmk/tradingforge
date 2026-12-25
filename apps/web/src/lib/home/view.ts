@@ -85,6 +85,8 @@ export interface HomeView {
   market: { open: boolean; label: string };
   /** Something stops new trades although the market is open; plain words. */
   blocked: string | null;
+  /** The search for new stocks has fallen behind; plain words. */
+  finder: string | null;
   login: { ok: boolean; url: string | null };
   watching: number;
   claudeChecks: number;
@@ -115,6 +117,7 @@ interface RawEngine {
 }
 export interface RawState {
   watchlist?: unknown[];
+  stockFinderTrouble?: string | null;
   auth?: { hasTradingToken: boolean; loginUrl: string };
   engines?: {
     equity?: RawEngine; fno?: RawEngine;
@@ -362,6 +365,7 @@ export function buildHome(state: RawState, analysis: RawAnalysis, trades: readon
     asOf: now,
     market,
     blocked: trip && (market.open || trip.id !== 'FEED_STALE') ? TRIP_WORDS[trip.id] ?? trip.detail : null,
+    finder: state.stockFinderTrouble ?? null,
     login: { ok: state.auth?.hasTradingToken ?? false, url: state.auth?.loginUrl ?? null },
     watching: state.watchlist?.length ?? 0,
     claudeChecks: (analysis.claudeLog ?? []).filter((e) => istDay(e.at) === today).length,

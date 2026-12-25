@@ -217,6 +217,23 @@ const isPullbackLeader = (q: QuoteLite, side: 'BUY' | 'SELL' | 'BOTH'): boolean 
   return Math.abs(ch) <= 2.5;
 };
 
+/** Why a stock cannot be picked at all, in plain words, or null when it can. */
+export function pickBlocker(q: QuoteLite, o: UniversePickOptions): string | null {
+  const maxCh = o.maxChangePct ?? PICK_CHANGE_PCT.max;
+  const minTurnCr = effectiveMinTurnoverCr(o.minTurnoverCr, o.sessionMinutes);
+  const liveMarketHours = o.sessionMinutes !== undefined && o.sessionMinutes >= SESSION_OPEN_MIN && o.sessionMinutes < 15 * 60 + 30;
+  if (!(q.ltp > 0)) return 'no price';
+  if (o.minPrice !== undefined && o.minPrice > 0 && q.ltp < o.minPrice) return `price ₹${q.ltp} below ₹${o.minPrice}`;
+  if (o.maxPrice !== undefined && o.maxPrice > 0 && q.ltp > o.maxPrice) return `price ₹${q.ltp} above ₹${o.maxPrice}`;
+  if (turnoverCr(q) < minTurnCr) return `only ₹${turnoverCr(q).toFixed(1)} Cr traded so far (needs ₹${minTurnCr.toFixed(1)} Cr by now)`;
+  if (Math.abs(changePct(q)) > maxCh) return `moved ${changePct(q).toFixed(1)}% today (max ${maxCh}%)`;
+  // Skip hyper-volatile news/circuit-whipsaw stocks whose intraday range already exceeded 7.5% (or 1.5x maxCh).
+  const maxRangePct = o.maxRangePct ?? Math.max(7.5, maxCh * 1.5);
+  const range = ((q.high - q.low) / q.ltp) * 100;
+  if (q.high > q.low && range > maxRangePct) return `day range ${range.toFixed(1)}% (max ${maxRangePct}%)`;
+  return executionBlocker(q, o.side, o.maxSpreadPct ?? 0, { rejectEmptyBook: liveMarketHours && Boolean(o.multiBucket) });
+}
+
 /**
  * The intraday universe for autonomous mode: the day's liquid movers, from
  * one batch-quote pass over the market — no candles.
@@ -227,21 +244,8 @@ const isPullbackLeader = (q: QuoteLite, side: 'BUY' | 'SELL' | 'BOTH'): boolean 
  */
 export function pickUniverse(quotes: readonly QuoteLite[], o: UniversePickOptions): QuoteLite[] {
   const minCh = o.minChangePct ?? PICK_CHANGE_PCT.min;
-  const maxCh = o.maxChangePct ?? PICK_CHANGE_PCT.max;
   const minTurnCr = effectiveMinTurnoverCr(o.minTurnoverCr, o.sessionMinutes);
-  const liveMarketHours = o.sessionMinutes !== undefined && o.sessionMinutes >= SESSION_OPEN_MIN && o.sessionMinutes < 15 * 60 + 30;
-  const baseEligible = quotes.filter((q) => {
-    if (!(q.ltp > 0)) return false;
-    if (o.minPrice !== undefined && o.minPrice > 0 && q.ltp < o.minPrice) return false;
-    if (o.maxPrice !== undefined && o.maxPrice > 0 && q.ltp > o.maxPrice) return false;
-    if (turnoverCr(q) < minTurnCr) return false;
-    if (Math.abs(changePct(q)) > maxCh) return false;
-    // Skip hyper-volatile news/circuit-whipsaw stocks whose intraday range already exceeded 7.5% (or 1.5x maxCh).
-    const maxRangePct = o.maxRangePct ?? Math.max(7.5, maxCh * 1.5);
-    if (q.high > q.low && ((q.high - q.low) / q.ltp) * 100 > maxRangePct) return false;
-    if (executionBlocker(q, o.side, o.maxSpreadPct ?? 0, { rejectEmptyBook: liveMarketHours && Boolean(o.multiBucket) })) return false;
-    return true;
-  });
+  const baseEligible = quotes.filter((q) => pickBlocker(q, o) === null);
 
   const momentumScore = (q: QuoteLite): number => {
     const absCh = Math.abs(changePct(q));

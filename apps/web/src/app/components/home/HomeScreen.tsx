@@ -114,6 +114,7 @@ export default function HomeScreen({ home, passed, error, onExit, onStop, onRese
           <button type="button" onClick={() => onResetHalt(id)}>Start again</button>
         </div>
       ))}
+      {home.finder && <div className="notice is-ask">{home.finder}. New stocks may be missed; the last list still trades.</div>}
       {home.blocked && halted.length === 0 && <div className="notice is-ask">No new trades now: {home.blocked}.</div>}
 
       <div className="home-main">

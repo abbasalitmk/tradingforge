@@ -107,7 +107,7 @@ TradeForger runs a **single-process, dual-engine trading daemon** (`apps/engine`
 `GET /engines/us/state` · `GET|POST /engines/us/config` · `GET /engines/us/trades` · `POST /engines/us/{power,autotrade,mode/arm,mode/disarm,positions/exit,positions/resolve,kill,halt/reset}` · `GET|POST /engines/power` · `POST /engines/{equity,fno}/power`.
 
 ### History Routes (read only, all engines)
-`GET /history/{days,setups,stocks,rules,timeline}`. Filters: `from`, `to` (YYYY-MM-DD, default today), `engine`, `ledger`, `status`, `symbol` (start of the name), `strategy`, `limit` (max 1000), `offset`; `timeline` takes `key`. Dashboard: More → History (`#history`), with a spreadsheet download.
+`GET /history/{days,setups,stocks,missed,rules,timeline}`. Filters: `from`, `to` (YYYY-MM-DD, default today), `engine`, `ledger`, `status`, `symbol` (start of the name), `strategy`, `limit` (max 1000), `offset`; `timeline` takes `key`. Dashboard: More → History (`#history`), with a spreadsheet download.
 
 ### Global & Legacy Routes (All Preserved)
 - `GET /state` (returns `engines: { equity, fno }`, `transport`, `ai`, plus backward-compatible top-level fields)

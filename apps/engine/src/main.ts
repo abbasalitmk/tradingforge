@@ -25,7 +25,7 @@ import {
   pickFnoAutoUnderlyings, daysToExpiry, optionTimeStopMinutes,
   type FnoPlan, type FnoPlanView, type DerivativeContract, type EquityInstrument, type FnoAutoPick, type FnoQuoteSample,
 } from '@tradeforger/fno';
-import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, type ScanFilters, type QuoteLite, type OptionWalls } from '@tradeforger/strategy';
+import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, pickBlocker, changePct, turnoverCr, type UniversePickOptions, type ScanFilters, type QuoteLite, type OptionWalls } from '@tradeforger/strategy';
 import { loadConfig, LIVE_CONFIRMATION, MAX_RISK_PCT, type EngineConfig } from './config.ts';
 import { preflight } from './preflight.ts';
 import { NseCalendar } from './nse-calendar.ts';
@@ -42,7 +42,7 @@ import {
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
 import { checkClaudePlan, planLimits, replannedSetup, liveReplansUsed, planAskDue, planAsked, planRefusals, setupKey, PLAN_RETRY_MS, type CheckedPlan, type PlanAsk, type PlanRefusal } from './claude-plan.ts';
-import { MarketScanner } from './scan.ts';
+import { MarketScanner, finderTrouble } from './scan.ts';
 import { ResearchLab } from './research.ts';
 import {
   EngineUnit, EngineLimitsSchema, FnoEngineConfigSchema, entryOrderStatus,
@@ -275,6 +275,10 @@ const MAX_WATCHLIST_EXTRA = 40;
 const autoPicks = new Map<string, { instrumentKey: string; symbol: string; name: string }>();
 const autoUniverse = { refreshedAt: null as number | null, attemptedAt: 0, scanned: 0, error: null as string | null, busy: false };
 const AUTO_UNIVERSE_REFRESH_MS = 5 * 60_000;
+/** A failed search is tried again this soon. */
+const AUTO_UNIVERSE_RETRY_MS = 60_000;
+/** A stock past this day move that is not on the list has its reason written to the history. */
+const BIG_MOVE_PCT = 5;
 /** Day move / range a pick may have; NSE circuits (and `executionBlocker`'s circuit room) cap the rest. */
 const UNIVERSE_MAX_MOVE_PCT = 20;
 
@@ -1877,7 +1881,30 @@ const autoUniverseView = () => ({
   refreshedAt: autoUniverse.refreshedAt,
   scanned: autoUniverse.scanned,
   error: autoUniverse.error,
+  trouble: finderTroubleNow(),
 });
+
+/** When the finder runs: 09:20–14:45 in LIVE, all intraday market hours (09:15–15:05) in PAPER. */
+const finderWindow = (): readonly [number, number] => (equity.isLive() ? [SESSION.ENTRY_START, SESSION.ENTRY_END] : [SESSION.OPEN, SESSION.SQUARE_OFF]);
+
+function finderTroubleNow(): string | null {
+  if (!equity) return null;
+  const mins = istMinutes(clock.now());
+  const [from, to] = finderWindow();
+  return finderTrouble({
+    on: equity.auto.autoUniverse && equity.power !== 'OFF' && !nse.closedReason() && mins >= from && mins < to,
+    now: clock.ms(), refreshedAt: autoUniverse.refreshedAt, windowOpenedAt: clock.ms() - (mins - from) * 60_000,
+    startedAt: shared.startedAt, error: autoUniverse.error,
+  });
+}
+
+/** Keep the last list, try again in a minute, and write each new cause to the history once. */
+function finderFailed(why: string): void {
+  if (autoUniverse.error !== why) history.scanFailed('equity', why);
+  autoUniverse.error = why;
+  autoUniverse.attemptedAt = clock.ms() - AUTO_UNIVERSE_REFRESH_MS + AUTO_UNIVERSE_RETRY_MS;
+  console.error('[universe]', why);
+}
 
 /** Stop analysing an auto pick, unless the default universe or the user also lists it. */
 function dropAutoPick(key: string): void {
@@ -1895,11 +1922,11 @@ function dropAutoPick(key: string): void {
 }
 
 let masterAttemptAt = 0;
-const MASTER_RETRY_MS = 5 * 60_000;
+const MASTER_RETRY_MS = AUTO_UNIVERSE_RETRY_MS;
 
 /**
  * One download serves the scan universe, the focus lookup and the F&O desk.
- * Retried by the universe refresh (at most every 5 min) until it succeeds.
+ * Retried by the universe refresh (at most every minute) until it succeeds.
  */
 async function loadMaster(): Promise<boolean> {
   if (clock.ms() - masterAttemptAt < MASTER_RETRY_MS) return false;
@@ -1941,7 +1968,7 @@ async function refreshAutoUniverse(): Promise<void> {
   if (autoUniverse.busy) return;
   // A failed boot download must not leave the whole day on the 11 default large caps.
   if (masterDay !== istDateKey(clock.now()) && !(await loadMaster()) && equities.length === 0) {
-    autoUniverse.error = 'instrument master not loaded';
+    finderFailed('the list of NSE stocks could not be downloaded');
     return;
   }
   autoUniverse.busy = true;
@@ -1982,7 +2009,7 @@ async function refreshAutoUniverse(): Promise<void> {
       ? Math.min(equity.limits.maxSpendPerTrade, equity.sizing.mode === 'FIXED_BUDGET' ? equity.sizing.budget : Infinity)
       : Infinity;
     const size = equity.auto.autoUniverseSize;
-    const ranked = pickUniverse(quotes, {
+    const rules: UniversePickOptions = {
       size: size * 2,
       minTurnoverCr: equity.auto.autoUniverseMinTurnoverCr,
       minPrice: equity.auto.minPrice,
@@ -1996,7 +2023,8 @@ async function refreshAutoUniverse(): Promise<void> {
       maxChangePct: UNIVERSE_MAX_MOVE_PCT,
       maxRangePct: UNIVERSE_MAX_MOVE_PCT,
       fillLiquid: true,
-    });
+    };
+    const ranked = pickUniverse(quotes, rules);
     const stay = ranked.filter((q) => autoPicks.has(q.instrumentKey)).slice(0, size);
     const picks = [...stay, ...ranked.filter((q) => !autoPicks.has(q.instrumentKey)).slice(0, size - stay.length)];
 
@@ -2020,11 +2048,16 @@ async function refreshAutoUniverse(): Promise<void> {
     if (fresh.length > 0 && feed.isConnected) feed.subscribe(fresh, 'full');
     void warmMissingCandles();
 
+    history.leftOut('equity', quotes.filter((q) => Math.abs(changePct(q)) >= BIG_MOVE_PCT && !next.has(q.instrumentKey) && !watchlist.has(q.instrumentKey)).map((q) => ({
+      symbol: q.symbol,
+      reason: pickBlocker(q, rules) ?? `the list is full (${size} stocks)`,
+      data: { changePct: Math.round(changePct(q) * 100) / 100, price: q.ltp, turnoverCr: Math.round(turnoverCr(q) * 10) / 10, volume: q.volume, bid: q.bid ?? null, ask: q.ask ?? null, upperCircuit: q.upperCircuit ?? null, lowerCircuit: q.lowerCircuit ?? null },
+    })));
+
     Object.assign(autoUniverse, { refreshedAt: clock.ms(), scanned: quotes.length, error: null });
     console.log(`[universe] ${picks.length} picks from ${quotes.length} quotes (+${fresh.length} new): ${picks.map((q) => q.symbol).join(', ')}`);
   } catch (e) {
-    autoUniverse.error = e instanceof Error ? e.message : String(e);
-    console.error('[universe]', autoUniverse.error);
+    finderFailed(e instanceof Error ? e.message : String(e));
   } finally {
     autoUniverse.busy = false;
   }
@@ -3519,14 +3552,13 @@ function startLoops(): void {
     void liveCycle().catch((e) => console.error('[live]', e));
   }, cfg.TF_ANALYSIS_INTERVAL_MS);
 
-  // The day's movers for Equity, from 09:20–14:45 in LIVE, or all intraday market hours (09:15–15:05) in PAPER.
+  // The day's movers for Equity.
   const runUniverseSweep = () => {
     if (equity.power === 'OFF' || nse.closedReason()) return;
     const mins = istMinutes(clock.now());
     const due = clock.ms() - autoUniverse.attemptedAt >= AUTO_UNIVERSE_REFRESH_MS;
-    const inWin = !equity.isLive()
-      ? mins >= SESSION.OPEN && mins < SESSION.SQUARE_OFF
-      : mins >= SESSION.ENTRY_START && mins < SESSION.ENTRY_END;
+    const [from, to] = finderWindow();
+    const inWin = mins >= from && mins < to;
     if (!equity.auto.autoUniverse || (due && inWin)) {
       void refreshAutoUniverse();
     } else if (inWin) {
@@ -4315,6 +4347,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       allowEntries: eqV.allowEntries,
       allowExits: eqV.allowExits,
       trips: eqV.trips.map((t) => t.id),
+      stockFinder: finderTroubleNow() ?? 'ok',
       engines: {
         equity: { mode: equity.currentMode(), autoTrading: equity.auto.enabled, allowEntries: eqV.allowEntries, trips: eqV.trips.map((t) => t.id) },
         fno: { mode: fno.currentMode(), autoTrading: fno.auto.enabled, allowEntries: fnoV.allowEntries, trips: fnoV.trips.map((t) => t.id) },
@@ -4389,6 +4422,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       watchlist: [...watchlist.values()].map((w) => ({
         ...w, bars: intradayCandlesCache.get(w.instrumentKey)?.length ?? 0, autoPicked: autoPicks.has(w.instrumentKey),
       })),
+      stockFinderTrouble: finderTroubleNow(),
       positions: combinedPositions,
       recentSignals: combinedSignals,
       rankedStocks: ranked,
@@ -4748,7 +4782,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
 
       await audit(sql, {
         kind: 'MODE_CHANGE', actor: 'user', mode: eng.currentMode(),
-        payload: { engine: eng.id, auto: eng.auto as never, strategyMode: eng.strategyMode, sizingMode: eng.sizing.mode },
+        payload: { engine: eng.id, auto: eng.auto as never, strategyMode: eng.strategyMode, sizing: { ...eng.sizing } },
       });
       persistSettings(eng.id);
       return json(200, {
@@ -4799,6 +4833,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (budget !== undefined) eng.sizing.budget = budget;
       if (fixedQty !== undefined) eng.sizing.fixedQty = Math.floor(fixedQty);
       if (riskPct !== undefined) eng.sizing.riskPct = riskPct;
+      await audit(sql, { kind: 'MODE_CHANGE', actor: 'user', mode: eng.currentMode(), payload: { engine: eng.id, sizing: { ...eng.sizing } } });
       persistSettings(eng.id);
       return json(200, { engine: eng.id, sizingMode: eng.sizing.mode, ...eng.sizing });
     }

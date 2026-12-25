@@ -189,3 +189,15 @@ export class MarketScanner {
     job.finishedAt = this.clock.ms();
   }
 }
+
+/** After this long without a new list during the session, the owner is told. */
+export const FINDER_LATE_MS = 10 * 60_000;
+
+/** Plain words when the stock finder has fallen behind during its hours, or null. */
+export function finderTrouble(o: { on: boolean; now: number; refreshedAt: number | null; windowOpenedAt: number; startedAt: number; error: string | null }): string | null {
+  if (!o.on) return null;
+  const since = Math.max(o.refreshedAt ?? 0, o.windowOpenedAt, o.startedAt);
+  const late = o.now - since;
+  if (late < FINDER_LATE_MS) return null;
+  return `The stock finder has not updated for ${Math.floor(late / 60_000)} minutes${o.error ? ` (${o.error})` : ''}`;
+}

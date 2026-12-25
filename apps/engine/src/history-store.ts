@@ -146,6 +146,25 @@ export async function historyRoute(sql: Sql, path: string, q: URLSearchParams, t
         ORDER BY day DESC, trades DESC, setups DESC, symbol LIMIT ${f.limit} OFFSET ${f.offset}`;
       return [200, { filter: f, rows }];
     }
+    case '/history/missed': {
+      const [rows, failed] = await Promise.all([
+        sql`
+          WITH m AS (
+            SELECT DISTINCT ON (day, engine, symbol) day, engine, symbol, at, text, data FROM history_events
+            WHERE kind = 'STOCK_LEFT_OUT' AND day BETWEEN ${f.from}::date AND ${f.to}::date
+              AND (${f.engine}::text IS NULL OR engine = ${f.engine}) AND (${like}::text IS NULL OR symbol LIKE ${like})
+            ORDER BY day, engine, symbol, at DESC, uid DESC),
+          l AS (
+            SELECT day, engine, symbol, min(at) AS added_at FROM history_events
+            WHERE kind = 'STOCK_ADDED' AND day BETWEEN ${f.from}::date AND ${f.to}::date GROUP BY day, engine, symbol)
+          SELECT m.day::text, m.engine, m.symbol, m.at, m.text AS reason, (m.data->>'changePct')::float8 AS change_pct, l.added_at
+          FROM m LEFT JOIN l USING (day, engine, symbol)
+          ORDER BY m.day DESC, abs((m.data->>'changePct')::float8) DESC NULLS LAST, m.symbol LIMIT ${f.limit} OFFSET ${f.offset}`,
+        sql`SELECT at, engine, text FROM history_events WHERE kind = 'SCAN_FAILED' AND day BETWEEN ${f.from}::date AND ${f.to}::date
+          AND (${f.engine}::text IS NULL OR engine = ${f.engine}) ORDER BY at DESC LIMIT 20`,
+      ]);
+      return [200, { filter: f, rows, failed }];
+    }
     case '/history/rules': {
       // PAPER and LIVE judge the same setup by the same rules: count it once.
       const rows = await sql`

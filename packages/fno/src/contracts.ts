@@ -113,7 +113,8 @@ export async function fetchMasterRows(
   url: string = NSE_MASTER_URL,
   fetchFn: typeof fetch = fetch,
 ): Promise<unknown[]> {
-  const res = await fetchFn(url);
+  // Without a limit a stalled download holds up the stock finder for minutes.
+  const res = await fetchFn(url, { signal: AbortSignal.timeout(60_000) });
   if (!res.ok) throw new Error(`instrument master: HTTP ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
   const rows: unknown = JSON.parse(gunzipSync(buf).toString('utf8'));

@@ -14,6 +14,9 @@ export interface HistoryEvent { at: string; kind: string; text: string; data: Re
 export interface HistoryAudit { at: string; kind: string; payload: Record<string, unknown> }
 export interface HistoryStock { day: string; engine: HistorySetup['engine']; symbol: string; added_at: string | null; left_at: string | null; setups: number; trades: number; net: number | null }
 export interface HistoryRule { engine: HistorySetup['engine']; rule: string; blocked: number; graded: number; avg_r: number | null; alone: number; alone_graded: number; alone_avg_r: number | null }
+/** A stock that moved 5% or more and was not on the list; `added_at` when it came on it at another time that day. */
+export interface HistoryMissed { day: string; engine: HistorySetup['engine']; symbol: string; at: string; reason: string; change_pct: number | null; added_at: string | null }
+export interface HistoryScanFailure { at: string; engine: HistorySetup['engine']; text: string }
 export interface HistoryDay { day: string; setups: number; trades: number; stocks: number }
 
 export const ENGINE_WORDS: Record<HistorySetup['engine'], string> = { equity: 'Stocks', fno: 'F&O', us: 'US stocks' };

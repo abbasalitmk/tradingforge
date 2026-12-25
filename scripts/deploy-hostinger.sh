@@ -179,14 +179,13 @@ Direct VPS Management:
 Upstox Developer App Settings (https://account.upstox.com/developer/apps):
 
   1. Redirect URI:
-     http://${HOSTINGER_VPS_HOST}:3000/api/auth/callback
-     (or https://${HOSTINGER_DOMAIN}/api/auth/callback if using a domain)
+     https://${HOSTINGER_DOMAIN}/api/auth/callback
 
   2. Webhook URL (Order updates + GTT updates):
-     http://${HOSTINGER_VPS_HOST}:3000/api/webhooks/upstox/order/${WEBHOOK_SECRET}
+     https://${HOSTINGER_DOMAIN}/api/webhooks/upstox/order/${WEBHOOK_SECRET}
 
   3. Notifier URL (daily token flow):
-     http://${HOSTINGER_VPS_HOST}:3000/api/webhooks/upstox/token/${WEBHOOK_SECRET}
+     https://${HOSTINGER_DOMAIN}/api/webhooks/upstox/token/${WEBHOOK_SECRET}
 
   4. Allowlist IP in Upstox Developer App:
      Add your Hostinger VPS IP: ${HOSTINGER_VPS_HOST}

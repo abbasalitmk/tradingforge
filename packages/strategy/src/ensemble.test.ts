@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { FixedClock, newSignalId, rupeesToPaise, type Candle, type Signal } from '@tradeforger/core';
 import { analyzeHybrid, setupQuality, COIN_FLIP_CAP } from './ensemble.ts';
-import { prefilter, pickUniverse, screen, type QuoteLite, type ScanCandidate } from './screener.ts';
+import { prefilter, pickUniverse, pickBlocker, screen, type QuoteLite, type ScanCandidate } from './screener.ts';
 import { STRATEGY_CATALOG, getStrategy } from './catalog.ts';
 import { intraday, daily, closeOf } from './fixtures.ts';
 
@@ -202,6 +202,11 @@ describe('screener', () => {
       ];
       expect(pickUniverse(quotes, { size: 10, minTurnoverCr: 1, side: 'BUY', maxSpreadPct: 0.15, maxChangePct: 12 }).map((x) => x.symbol))
         .toEqual(['OK', 'ONESIDED']);
+      // The reason written to the history is the one that kept it out.
+      expect(quotes.map((x) => pickBlocker(x, { size: 10, minTurnoverCr: 1, side: 'BUY', maxSpreadPct: 0.15, maxChangePct: 12 }))).toEqual([
+        null, 'spread 0.59% > 0.15%', '5% price band (surveillance / illiquid)', '0.7% below upper circuit', null]);
+      expect(pickBlocker(base, { size: 1, minTurnoverCr: 1e6, side: 'BUY' })).toMatch(/^only ₹[\d.]+ Cr traded so far/);
+      expect(pickBlocker(base, { size: 1, minTurnoverCr: 1, side: 'BUY', maxPrice: 505 })).toBe('price ₹508 above ₹505');
     });
 
     it('scales the turnover floor down in early morning so mid/small-cap movers qualify by 09:25', () => {

@@ -35,7 +35,8 @@ services:
       - CLAUDE_PLAN_EFFORT=${CLAUDE_PLAN_EFFORT:-medium}
       - GROK_BASE_URL=${GROK_BASE_URL:-https://api.x.ai/v1}
     ports:
-      - "3000:3000"
+      # This machine only: visitors and Upstox come in through Caddy (https).
+      - "127.0.0.1:3000:3000"
     depends_on:
       - engine
     networks:

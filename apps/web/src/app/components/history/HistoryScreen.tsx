@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   cash, ENGINE_WORDS, eventWords, GROUPS, levelOf, lineOf, outcomeOf, plainRule, signed, strategyWords, toCsv,
-  type HistoryAudit, type HistoryDay, type HistoryEvent, type HistoryRule, type HistorySetup, type HistoryStatus, type HistoryStock,
+  type HistoryAudit, type HistoryDay, type HistoryEvent, type HistoryRule, type HistorySetup, type HistoryStatus, type HistoryMissed, type HistoryScanFailure, type HistoryStock,
 } from '@/lib/home/history';
 import './history.css';
 
@@ -142,7 +142,34 @@ function Stocks({ rows, manyDays, onOpen }: { rows: HistoryStock[]; manyDays: bo
   );
 }
 
-type Tab = 'setups' | 'stocks' | 'rules';
+function Missed({ rows, failed, manyDays }: { rows: HistoryMissed[]; failed: HistoryScanFailure[]; manyDays: boolean }) {
+  return (
+    <>
+      <p>Stocks that moved 5% or more while they were not on our list, and why.</p>
+      {failed.length > 0 && (
+        <div className="notice is-ask">The search for stocks failed: {failed.slice(0, 3).map((x) => `${timeOf(x.at, x.engine)} ${x.text}`).join('; ')}{failed.length > 3 ? `, and ${failed.length - 3} more` : ''}.</div>
+      )}
+      {rows.length === 0 ? <p>None saved in this period.</p> : (
+        <ul>
+          {rows.map((r) => (
+            <li key={`${r.day}${r.engine}${r.symbol}`} className="hist-row">
+              <div className="hist-stock">
+                <time>{timeOf(r.at, r.engine)}{manyDays && <small>{r.day.slice(8)}/{r.day.slice(5, 7)}</small>}</time>
+                <span>
+                  <strong>{r.symbol}</strong>
+                  <p>{r.reason[0]!.toUpperCase() + r.reason.slice(1)}{r.added_at ? `. On the list from ${timeOf(r.added_at, r.engine)}` : ''}</p>
+                </span>
+                <em className={(r.change_pct ?? 0) > 0 ? 'up' : (r.change_pct ?? 0) < 0 ? 'down' : 'flat'}>{r.change_pct === null ? '' : `${signed(r.change_pct, 1)}%`}</em>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+type Tab = 'setups' | 'stocks' | 'missed' | 'rules';
 type Group = (typeof GROUPS)[number]['id'];
 
 /** Every stock, setup and trade the engines ever had, and each step of it. Read only. */
@@ -158,6 +185,7 @@ export default function HistoryScreen({ onBack }: { onBack: () => void }) {
   const [rows, setRows] = useState<HistorySetup[] | null>(null);
   const [counts, setCounts] = useState<Partial<Record<HistoryStatus, number>>>({});
   const [stocks, setStocks] = useState<HistoryStock[]>([]);
+  const [missed, setMissed] = useState<{ rows: HistoryMissed[]; failed: HistoryScanFailure[] }>({ rows: [], failed: [] });
   const [rules, setRules] = useState<HistoryRule[]>([]);
   const [size, setSize] = useState(PAGE);
   const [open, setOpen] = useState<string | null>(null);
@@ -193,6 +221,9 @@ export default function HistoryScreen({ onBack }: { onBack: () => void }) {
       if (tab === 'stocks') {
         const r = await get<{ rows: HistoryStock[] }>('stocks', { ...params, limit: String(Math.max(size, 300)) }, signal);
         if (fresh()) setStocks(r.rows);
+      } else if (tab === 'missed') {
+        const r = await get<{ rows: HistoryMissed[]; failed: HistoryScanFailure[] }>('missed', { ...params, limit: '500' }, signal);
+        if (fresh()) setMissed(r);
       } else if (tab === 'rules') {
         const r = await get<{ rows: HistoryRule[] }>('rules', params, signal);
         if (fresh()) setRules(r.rows);
@@ -249,7 +280,7 @@ export default function HistoryScreen({ onBack }: { onBack: () => void }) {
       <div className="hist-top">
         <h1>History</h1>
         <div className="seg" role="group" aria-label="What to show">
-          {([['setups', 'Setups'], ['stocks', 'Stocks'], ['rules', 'Rules']] as const).map(([id, name]) => (
+          {([['setups', 'Setups'], ['stocks', 'Stocks'], ['missed', 'Missed'], ['rules', 'Rules']] as const).map(([id, name]) => (
             <button key={id} type="button" aria-pressed={tab === id} onClick={restart(() => setTab(id))}>{name}</button>
           ))}
         </div>
@@ -263,7 +294,7 @@ export default function HistoryScreen({ onBack }: { onBack: () => void }) {
         <select aria-label="Engine" value={engine} onChange={(e) => restart(() => setEngine(e.target.value))()}>
           <option value="">All engines</option><option value="equity">Stocks</option><option value="fno">F&amp;O</option><option value="us">US stocks</option>
         </select>
-        {tab !== 'rules' && (
+        {tab !== 'rules' && tab !== 'missed' && (
           <select aria-label="Paper or live" value={ledger} onChange={(e) => restart(() => setLedger(e.target.value))()}>
             <option value="">Paper and live</option><option value="PAPER">Paper</option><option value="LIVE">Live</option>
           </select>
@@ -273,6 +304,7 @@ export default function HistoryScreen({ onBack }: { onBack: () => void }) {
       {error && <div className="notice is-bad" role="alert">{error}</div>}
 
       {tab === 'rules' && <Rules rows={rules} />}
+      {tab === 'missed' && <Missed {...missed} manyDays={manyDays} />}
       {tab === 'stocks' && <Stocks rows={stocks} manyDays={manyDays} onOpen={(s) => { setTyped(s); setSymbol(s); restart(() => { setGroup(null); setTab('setups'); })(); }} />}
       {tab === 'setups' && (
         <>
