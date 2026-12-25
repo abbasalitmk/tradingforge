@@ -1,6 +1,6 @@
 import type { Signal, Clock } from '@tradeforger/core';
 import { SystemClock } from '@tradeforger/core';
-import { Confirmer, type AiDecision, type ConfirmerConfig } from './confirm.ts';
+import { Confirmer, applyVerdict, type AiDecision, type ConfirmerConfig } from './confirm.ts';
 import { FreeRealtimeAnalyzer } from './free-analyzer.ts';
 import { BreakoutPatternAnalyzer } from './breakout-pattern-analyzer.ts';
 import { MlExpectancyAnalyzer } from './ml-expectancy-analyzer.ts';
@@ -73,9 +73,14 @@ export class AiReviewer {
 
   /** `remote: false` runs only the 3 local models: no API calls, no latency. */
   /** `order`: the order path's short answer, shared for a minute so LIVE and PAPER do not ask twice for one trade. */
-  async review(signal: Signal, opts: { readonly remote?: boolean; readonly order?: boolean } = {}): Promise<ConsensusDecision> {
+  /**
+   * `remoteVeto: false`: Claude decides after this review, so Gemini and Groq may lower the size but not
+   * stop the trade (82 replayed setups: the 12 both rejected made +0.53R, the others -0.23R).
+   */
+  async review(signal: Signal, opts: { readonly remote?: boolean; readonly order?: boolean; readonly remoteVeto?: boolean } = {}): Promise<ConsensusDecision> {
     if (!opts.order) return this.ask(signal, opts);
-    const key = [signal.id, signal.side, signal.stopLoss, signal.target, opts.remote ?? true].join('|');
+    // Not `signal.id`: LIVE and PAPER each build their own signal, with its own id, for the same setup.
+    const key = [signal.instrumentKey, opts.remoteVeto ?? true, signal.side, signal.stopLoss, signal.target, opts.remote ?? true].join('|');
     const now = this.clock.ms();
     const hit = this.orderAnswers.get(key);
     // Reused only at the same price and when every model answered.
@@ -91,7 +96,7 @@ export class AiReviewer {
 
   private readonly orderAnswers = new Map<string, { at: number; entry: number; decision: Promise<ConsensusDecision> }>();
 
-  private async ask(signal: Signal, opts: { readonly remote?: boolean; readonly order?: boolean }): Promise<ConsensusDecision> {
+  private async ask(signal: Signal, opts: { readonly remote?: boolean; readonly order?: boolean; readonly remoteVeto?: boolean }): Promise<ConsensusDecision> {
     const remote = opts.remote ?? true;
     const asked = ([['gemini', this.geminiConfirmer], ['grok', this.grokConfirmer], ['groq', this.groqConfirmer]] as const)
       .filter((m): m is readonly [typeof m[0], Confirmer] => remote && m[1] !== null);
@@ -108,7 +113,16 @@ export class AiReviewer {
       else noAnswer.push(`${model}: ${reason}`);
     }
 
-    const decision = await this.consensusEngine.evaluate(signal, remoteDecisions);
+    let decision = this.consensusEngine.evaluate(signal, remoteDecisions);
+    if (decision.blocked && opts.remoteVeto === false && remoteDecisions.length > 0 && !this.consensusEngine.evaluate(signal).blocked) {
+      decision = {
+        ...decision,
+        verdict: 'CAUTION',
+        consensusGrade: 'B',
+        ...applyVerdict({ verdict: 'CAUTION', confidence: 0, risk_flags: [], rationale: '' }),
+        rationale: `Only the outside models object: half size, Claude decides. ${decision.rationale}`,
+      };
+    }
     return noAnswer.length > 0 ? { ...decision, noAnswer } : decision;
   }
 }

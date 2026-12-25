@@ -250,5 +250,48 @@ describe('AiConsensusEngine & Multi-Model Reviewer', () => {
     expect(consensus3of6.blocked).toBe(true);
     expect(consensus3of6.sizeMultiplier).toBe(0);
   });
-});
 
+  describe('order review where Claude decides next', () => {
+    /** Asks a reviewer whose Gemini and Groq both answer `verdict`; also counts the requests. */
+    const withRemote = async (verdict: string, run: (r: AiReviewer) => Promise<unknown>) => {
+      const real = globalThis.fetch;
+      let calls = 0;
+      globalThis.fetch = (async () => {
+        calls++;
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ verdict, confidence: 70, risk_flags: [], rationale: 'x' }) } }] }), { status: 200 });
+      }) as typeof fetch;
+      try {
+        const cfg = (model: string) => ({ apiKey: 'k', model, baseUrl: 'http://x', timeoutMs: 3000 });
+        return { d: await run(new AiReviewer({ clock, geminiConfig: cfg('g'), groqConfig: cfg('q') })), calls };
+      } finally {
+        globalThis.fetch = real;
+      }
+    };
+    // A stop of 5 ATR: the local quant model says CAUTION, the other two CONFIRM.
+    const wide = (over: Partial<Signal> = {}) => makeSignal({ stopLoss: rupeesToPaise(1290), target: rupeesToPaise(1440), ...over });
+
+    it('Gemini and Groq halve the size instead of stopping the trade; without Claude they still stop it', async () => {
+      const ask = (remoteVeto: boolean) => withRemote('REJECT', (r) => r.review(wide(), { order: true, remoteVeto }));
+      expect((await ask(true)).d).toMatchObject({ verdict: 'REJECT', blocked: true });
+      expect((await ask(false)).d).toMatchObject({ verdict: 'CAUTION', blocked: false, sizeMultiplier: 0.5, agreeCount: 2, totalModels: 5 });
+    });
+
+    it('a trade the local models refuse stays refused', async () => {
+      const bad = makeSignal({ stopLoss: rupeesToPaise(1360) });
+      expect((await withRemote('CONFIRM', (r) => r.review(bad, { order: true, remoteVeto: false }))).d).toMatchObject({ blocked: true });
+    });
+
+    it('LIVE and PAPER share one answer for the same setup, whatever ids their signals carry', async () => {
+      const both = await withRemote('CONFIRM', async (r) => {
+        await r.review(wide(), { order: true });
+        await r.review(wide(), { order: true });
+      });
+      expect(both.calls).toBe(2);
+      const other = await withRemote('CONFIRM', async (r) => {
+        await r.review(wide(), { order: true });
+        await r.review(wide({ stopLoss: rupeesToPaise(1291) }), { order: true });
+      });
+      expect(other.calls).toBe(4);
+    });
+  });
+});

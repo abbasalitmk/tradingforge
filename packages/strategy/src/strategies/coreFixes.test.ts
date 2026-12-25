@@ -106,6 +106,15 @@ describe('SUPERTREND_MOMENTUM — stop beyond the Supertrend line', () => {
   });
 });
 
+describe('SUPERTREND_MOMENTUM / EMA_CROSS — no moving line passes for a breakout level', () => {
+  it('names no trigger, so the chase check measures from the signal close', () => {
+    for (const def of [SUPERTREND_MOMENTUM, EMA_CROSS, EMA_CROSS_9_21_15M]) {
+      expect(hits(def).length).toBeGreaterThan(0);
+      for (const h of hits(def)) expect(h.s.indicators['triggerPrice']).toBeUndefined();
+    }
+  });
+});
+
 describe('TECHNICAL_COMPOSITE — vote-only with a swing stop', () => {
   it('is vote-only: it may agree or disagree in the ensemble but never lead', () => {
     expect(TECHNICAL_COMPOSITE.voteOnly).toBe(true);

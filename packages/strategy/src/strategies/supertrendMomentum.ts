@@ -131,7 +131,6 @@ export class SupertrendMomentumProfile implements StrategyProfile {
     if (adxNow === null || adxNow < p.minAdx) return null;
     if ((last.close - last.open) * dir <= 0 || closeLocation(last, side) < 0.5) return null;
 
-    const triggerPrice = stLine ?? price;
     const checks: Confluence[] = [
       {
         name: 'freshFlip', passed: n - 1 - flipIdx <= 1, weight: 2,
@@ -187,7 +186,8 @@ export class SupertrendMomentumProfile implements StrategyProfile {
         adx: adxNow ?? 0,
         rsi: rsiNow,
         vwap: vwNow,
-        triggerPrice,
+        // No `triggerPrice`: the Supertrend line is the stop, not the level that was broken. Named as the trigger,
+        // it made the chase check refuse most setups as soon as the price moved one tick our way.
       },
     });
   }

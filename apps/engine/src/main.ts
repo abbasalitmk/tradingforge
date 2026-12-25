@@ -2374,7 +2374,10 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     // LIVE uses full LLM + quantitative consensus; PAPER defaults to free local models unless aiLlmInPaper is on.
     // PAPER under LIVE's rules asks the same models LIVE does, so the same consensus decides.
     const useRemote = liveRules ? true : engine.auto.aiLlmInPaper;
-    const consensus = await aiReviewer.review(lead, { remote: useRemote, order: true });
+    // Where Claude decides next, Gemini and Groq do not stop a trade. F&O has no Claude check, so there they still can.
+    const claudeDecides = engine.id === 'equity' && (Boolean(plan) || s.needsClaudeConfirm === true
+      || (claudeRules(engine.auto, orderMode).ask && claudeRules(engine.auto, orderMode).enforced && engine.auto.claudeOnError === 'BLOCK'));
+    const consensus = await aiReviewer.review(lead, { remote: useRemote, order: true, remoteVeto: !claudeDecides });
     ai = consensus;
     consensusLabel = `${consensus.verdict} ${consensus.consensusGrade} ${consensus.agreeCount}/${consensus.totalModels}`;
     const enforced = liveRules || engine.auto.aiEnforcePaper;
@@ -3076,10 +3079,10 @@ async function persistPriorBars(): Promise<void> {
   if (savingPriorBars || seedingWarmup || warmingCandles) return;
   const today = istDateKey(clock.now());
   const bars = new Map<string, PriorBars>();
-  for (const key of watchlist.keys()) {
-    const history = historyCache.get(key);
+  // Every loaded stock, not only today's list: after a restart the list starts at the 12 defaults.
+  for (const [key, history] of historyCache) {
     const daily = dailyCandlesCache.get(key);
-    if (history?.length && daily?.length && hasPriorBars(key, today)) bars.set(key, { history, daily });
+    if (history.length && daily?.length && hasPriorBars(key, today)) bars.set(key, { history, daily });
   }
   const sig = `${today}|${[...bars.keys()].sort().join(',')}`;
   if (bars.size === 0 || sig === priorBarsSaved) return;

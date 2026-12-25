@@ -146,7 +146,7 @@ export class EmaCrossProfile implements StrategyProfile {
 
     return buildSignal({
       ctx, style: this.style, side, geometry, atr: atrNow, confidence, checks,
-      indicators: { atr: atrNow, emaFast: f1, emaSlow: s1, ema20_15m: e20, ema50_15m: e50, adx: adxNow, vwap: vwNow, swing, triggerPrice: f1, rvol: rvol ?? 0, rsi: rsiNow },
+      indicators: { atr: atrNow, emaFast: f1, emaSlow: s1, ema20_15m: e20, ema50_15m: e50, adx: adxNow, vwap: vwNow, swing, rvol: rvol ?? 0, rsi: rsiNow },
     });
   }
 }
