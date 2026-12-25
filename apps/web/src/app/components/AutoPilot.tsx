@@ -1200,7 +1200,7 @@ export default function AutoPilot({
               collapsible
               collapseKey={`${engine}:decision-log`}
               title={`${engineLabel} Decision Log`}
-              subtitle={`Filter ${engineLabel} autonomous decisions cleanly by LIVE (Real ₹) vs PAPER (Simulated) — latest first.`}
+              subtitle={`Filter ${engineLabel} autonomous decisions cleanly by LIVE (Real ₹) vs PAPER — latest first.`}
               right={
                 <div style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
                   <button type="button" onClick={() => setLogFilter('LIVE')} style={filterBtn(logFilter === 'LIVE', 'LIVE')}>

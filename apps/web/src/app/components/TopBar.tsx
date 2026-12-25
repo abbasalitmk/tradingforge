@@ -175,7 +175,7 @@ export default function TopBar({
                 fontFamily: 'ui-monospace, monospace',
                 color: sum.pnlTotal > 0 ? 'var(--ok)' : sum.pnlTotal < 0 ? 'var(--danger)' : 'var(--muted)',
               }}
-              title={`${isLive ? `LIVE (Real ${sum.currency === 'USD' ? '$' : '₹'})` : 'PAPER (Simulated)'} total P&L today`}
+              title={`${isLive ? `LIVE (Real ${sum.currency === 'USD' ? '$' : '₹'})` : 'PAPER'} total P&L today`}
             >
               {fmtPnl(sum.pnlTotal, sum.currency)}
             </span>
@@ -198,7 +198,7 @@ export default function TopBar({
             {(sum.paperOpenCount ?? 0) > 0 && (
               <span
                 className="tabular-nums"
-                title={`${sum.paperOpenCount} open PAPER (Simulated) position(s)`}
+                title={`${sum.paperOpenCount} open PAPER position(s)`}
                 style={{
                   fontSize: 10,
                   fontWeight: 700,

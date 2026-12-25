@@ -28,6 +28,7 @@ const StockAnalysis = dynamic(() => orReload(import('./components/StockAnalysis.
 const StockPlan = dynamic(() => orReload(import('./components/StockPlan.tsx')), { ssr: false, loading: Opening });
 const MarketScanner = dynamic(() => orReload(import('./components/MarketScanner.tsx')), { ssr: false, loading: Opening });
 const AutoPilot = dynamic(() => orReload(import('./components/AutoPilot.tsx')), { ssr: false, loading: Opening });
+const TradesScreen = dynamic(() => orReload(import('./components/trades/TradesScreen.tsx')), { ssr: false, loading: Opening });
 const TradeBlotter = dynamic(() => orReload(import('./components/TradeBlotter.tsx')), { ssr: false, loading: Opening });
 const StrategyLab = dynamic(() => orReload(import('./components/StrategyLab.tsx')), { ssr: false, loading: Opening });
 
@@ -893,26 +894,16 @@ export default function Dashboard() {
           </>
         )}
 
-        {view === 'trades' && <h1 className="page-title">Trades</h1>}
-        {view === 'trades' && (['equity', 'fno'] as const).map((engine) => {
-          const unit = engine === 'fno' ? fnoEngine : equityEngine;
-          return (
-            <TradeBlotter
-              key={engine}
-              simple
-              engine={engine}
-              engineMode={unit?.mode}
-              positions={unit?.positions ?? []}
-              realisedToday={unit?.pnl.realised ?? 0}
-              unrealised={unit?.pnl.unrealised ?? 0}
-              liveLedger={unit?.liveLedger}
-              paperLedger={unit?.paperLedger}
-              now={now}
-              onExit={(id) => void handleExitPosition(engine, id)}
-              onResolve={(p) => setResolving(p)}
-            />
-          );
-        })}
+        {view === 'trades' && (
+          <TradesScreen
+            positions={{ equity: equityEngine?.positions ?? [], fno: fnoEngine?.positions ?? [] }}
+            isLive={equityEngine?.mode === 'LIVE' || fnoEngine?.mode === 'LIVE'}
+            now={now}
+            onExit={(engine, id) => void handleExitPosition(engine, id)}
+            onResolve={(p) => setResolving(p)}
+            onOpen={go}
+          />
+        )}
 
         {view === 'work' && showUs && <UsDesk onToast={showToast} />}
 

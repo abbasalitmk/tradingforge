@@ -117,37 +117,11 @@ const LedgerBadge = ({ isLive }: { isLive: boolean }) => (
   </span>
 );
 
-const ledgerTabBtn = (active: boolean, kind: LedgerTab): React.CSSProperties => {
-  const accent = kind === 'LIVE' ? 'var(--danger)' : kind === 'PAPER' ? 'var(--accent)' : 'var(--fg)';
-  const bg = !active
-    ? 'var(--panel-subtle)'
-    : kind === 'LIVE'
-      ? 'var(--danger)'
-      : kind === 'PAPER'
-        ? 'var(--accent)'
-        : 'var(--fg)';
-  const fg = active ? (kind === 'ALL' ? 'var(--panel)' : '#ffffff') : 'var(--fg-secondary)';
-  return {
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 6,
-    padding: '6px 12px',
-    borderRadius: 8,
-    fontSize: 12,
-    fontWeight: 750,
-    cursor: 'pointer',
-    border: `1px solid ${active ? accent : 'var(--line)'}`,
-    background: bg,
-    color: fg,
-    transition: 'all 0.12s ease',
-  };
-};
-
 /**
  * Separated LIVE vs PAPER Trade Blotter.
  *
  * Keeps Real-Money (Upstox) positions, P&L, capital deployed, and closed trades
- * cleanly isolated from Simulated (PAPER / Shadow PAPER) activity via segmented
+ * cleanly isolated from PAPER / Shadow PAPER activity via segmented
  * ledger tabs, color-coded banners, and grouped All-mode views.
  */
 export default function TradeBlotter({
@@ -161,7 +135,6 @@ export default function TradeBlotter({
   now,
   onExit,
   onResolve,
-  simple = false,
 }: {
   engine?: 'equity' | 'fno';
   engineMode?: 'PAPER' | 'SANDBOX' | 'LIVE_ARMED' | 'LIVE';
@@ -173,8 +146,6 @@ export default function TradeBlotter({
   now: number;
   onExit: (positionId: string) => void;
   onResolve: (p: BlotterPosition) => void;
-  /** The Trades screen: the trades first, the day's figures folded away. */
-  simple?: boolean;
 }) {
   const narrow = useNarrow();
   const [trades, setTrades] = useState<TradeLogEntry[] | null>(null);
@@ -485,8 +456,8 @@ export default function TradeBlotter({
 
   return (
     <Panel
-      title={simple ? (engine === 'fno' ? 'F&O' : 'Stocks') : engine === 'fno' ? 'F&O Trade Blotter' : engine === 'equity' ? 'Equity Trade Blotter' : 'Trade blotter'}
-      subtitle={simple ? undefined : 'LIVE (real money, Upstox) and PAPER (simulated) are kept separate.'}
+      title={engine === 'fno' ? 'F&O Trade Blotter' : engine === 'equity' ? 'Equity Trade Blotter' : 'Trade blotter'}
+      subtitle="Live (real money, Upstox) and paper trades are kept separate."
       right={
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           <Pill color={ledgerTab === 'LIVE' ? 'var(--danger)' : ledgerTab === 'PAPER' ? 'var(--accent)' : 'var(--muted)'}>
@@ -495,46 +466,10 @@ export default function TradeBlotter({
         </div>
       }
     >
-      {/* Segmented LIVE vs PAPER Ledger Tabs */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
-        <div role="tablist" aria-label="Trade blotter ledger" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={ledgerTab === 'LIVE'}
-            onClick={() => setLedgerTab('LIVE')}
-            style={ledgerTabBtn(ledgerTab === 'LIVE', 'LIVE')}
-          >
-            <span>LIVE · Real ₹</span>
-            <span className="mono" style={{ fontSize: 11, opacity: 0.92 }}>
-              ({liveOpen.length} open · {liveClosedToday.length} closed)
-            </span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={ledgerTab === 'PAPER'}
-            onClick={() => setLedgerTab('PAPER')}
-            style={ledgerTabBtn(ledgerTab === 'PAPER', 'PAPER')}
-          >
-            <span>PAPER · Simulated</span>
-            <span className="mono" style={{ fontSize: 11, opacity: 0.92 }}>
-              ({paperOpen.length} open · {paperClosedToday.length} closed)
-            </span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={ledgerTab === 'ALL'}
-            onClick={() => setLedgerTab('ALL')}
-            style={ledgerTabBtn(ledgerTab === 'ALL', 'ALL')}
-          >
-            <span>All Combined</span>
-            <span className="mono" style={{ fontSize: 11, opacity: 0.85 }}>
-              ({allOpen.length} open)
-            </span>
-          </button>
-        </div>
+      <div className="seg" role="group" aria-label="Paper or live trades" style={{ alignSelf: 'flex-start' }}>
+        {([['PAPER', 'Paper'], ['LIVE', 'Live'], ['ALL', 'Both']] as const).map(([id, name]) => (
+          <button key={id} type="button" aria-pressed={ledgerTab === id} onClick={() => setLedgerTab(id)}>{name}</button>
+        ))}
       </div>
 
       {/* The combined tab splits the two ledgers; LIVE and PAPER are already marked by their tab. */}
@@ -571,7 +506,7 @@ export default function TradeBlotter({
       )}
 
       {/* Strictly Ledger-Scoped KPI Strip */}
-      {(() => { const figures = <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))', gap: 6 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))', gap: 6 }}>
         <Stat
           label={ledgerTab === 'LIVE' ? 'LIVE Open' : ledgerTab === 'PAPER' ? 'PAPER Open' : 'Total Open'}
           value={open.length}
@@ -585,25 +520,24 @@ export default function TradeBlotter({
         <Stat label="Realised today (gross)" value={signed(tabRealised)} color={pnlColor(tabRealised)} />
         <Stat label="Net today (after charges)" value={trades ? signed(netToday) : '—'} color={pnlColor(netToday)} />
         <Stat label="Win rate today" value={closedToday.length ? `${Math.round((wins / closedToday.length) * 100)}% (${wins}/${closedToday.length})` : '—'} />
-      </div>;
-      return simple ? <details className="fold"><summary>Today&apos;s figures</summary>{figures}</details> : figures; })()}
+      </div>
 
       {/* Open Positions */}
       <div style={{ fontSize: 12.5, fontWeight: 700 }}>
-        {ledgerTab === 'LIVE' ? 'LIVE Open Positions (Real Money)' : ledgerTab === 'PAPER' ? 'PAPER Open Positions (Simulated)' : 'Open Positions (LIVE & PAPER)'}
+        {ledgerTab === 'LIVE' ? 'LIVE Open Positions (Real Money)' : ledgerTab === 'PAPER' ? 'PAPER Open Positions' : 'Open Positions (LIVE & PAPER)'}
       </div>
       {open.length === 0 ? (
         <Note>
           {ledgerTab === 'LIVE'
             ? 'No open LIVE (Upstox) positions right now.'
             : ledgerTab === 'PAPER'
-              ? 'No open PAPER (simulated) positions right now.'
+              ? 'No open PAPER positions right now.'
               : 'No open positions. When autonomous mode enters a trade it appears here within two seconds.'}
         </Note>
       ) : ledgerTab === 'ALL' && liveOpen.length > 0 && paperOpen.length > 0 ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {renderOpenTable(liveOpen, `LIVE · Real Money (${liveOpen.length} open)`, 'var(--danger)')}
-          {renderOpenTable(paperOpen, `PAPER · Simulated (${paperOpen.length} open)`, 'var(--accent)')}
+          {renderOpenTable(paperOpen, `PAPER (${paperOpen.length} open)`, 'var(--accent)')}
         </div>
       ) : (
         renderOpenTable(open)
@@ -624,7 +558,7 @@ export default function TradeBlotter({
         ledgerTab === 'ALL' && liveClosedToday.length > 0 && paperClosedToday.length > 0 ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {renderClosedTable(liveClosedToday, `LIVE Closed Today · Real Money (${liveClosedToday.length})`, 'var(--danger)')}
-            {renderClosedTable(paperClosedToday, `PAPER Closed Today · Simulated (${paperClosedToday.length})`, 'var(--accent)')}
+            {renderClosedTable(paperClosedToday, `PAPER Closed Today (${paperClosedToday.length})`, 'var(--accent)')}
           </div>
         ) : (
           renderClosedTable(closedToday)

@@ -174,7 +174,7 @@ export default function EngineHero({
         </div>
       </div>
 
-      {/* KPI Strip — Clearly Separated LIVE (Real Money) vs PAPER (Simulated) */}
+      {/* KPI Strip — Clearly Separated LIVE (Real Money) vs PAPER */}
       {snapshot && (() => {
         const livePnl = snapshot.liveLedger?.pnl ?? (isLive ? snapshot.pnl : { realised: 0, unrealised: 0, total: 0 });
         const liveOpen = snapshot.liveLedger?.openCount ?? 0;
@@ -222,7 +222,7 @@ export default function EngineHero({
               </div>
             </div>
 
-            {/* Dedicated PAPER (Simulated) Ledger Card */}
+            {/* Dedicated PAPER Ledger Card */}
             <div
               style={{
                 background: !isLive ? 'var(--accent-subtle)' : 'var(--panel-subtle)',
