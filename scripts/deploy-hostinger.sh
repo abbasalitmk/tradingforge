@@ -132,8 +132,9 @@ cd ${TARGET_DIR}
 T=\$(grep '^TF_ENGINE_TOKEN=' .env | cut -d= -f2-)
 curl -sf -m 20 -H "Authorization: Bearer \$T" http://127.0.0.1:4000/state | python3 -c '
 import json, sys
-e = json.load(sys.stdin)["engines"]
-print(sum(1 for x in e.values() for p in x.get("positions", []) if p.get("broker") not in (None, "PAPER") and p.get("state") not in ("CLOSED", "CANCELLED", "REJECTED")))' || echo unknown
+s = json.load(sys.stdin)
+e = s["engines"]
+print(s["openReal"] if "openReal" in s else sum(1 for x in e.values() for p in x.get("positions", []) if p.get("broker") not in (None, "PAPER") and p.get("state") not in ("CLOSED", "CANCELLED", "REJECTED")))' || echo unknown
 REMOTE_LIVE
 )
 if [[ "$OPEN_LIVE" != "0" && "${ALLOW_LIVE_RESTART:-}" != "1" ]]; then

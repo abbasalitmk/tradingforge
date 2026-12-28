@@ -52,6 +52,11 @@ export const AutoConfigSchema = z.object({
   confirmSeconds: z.number().int().min(2).max(300),
   /** Strategy ids allowed to trigger entries. Empty = every catalog strategy. */
   strategies: z.array(z.string()).max(50),
+  /**
+   * Strategy ids that never lead an entry, PAPER and LIVE, not even on Claude's CONFIRM. They still vote.
+   * `VWAP_PULLBACK` (owner, 28 Dec 2026): 58 PAPER trades at -0.25R, and it lost in every replayed period.
+   */
+  offStrategies: z.array(z.string()).max(50).default(['VWAP_PULLBACK']),
   maxEntriesPerDay: z.number().int().min(0).max(50),
   /** Entries allowed in each entry session (09:30–11:30, 13:30–14:45), inside the daily cap. */
   maxEntriesMorning: z.number().int().min(0).max(50).default(5),
@@ -591,6 +596,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   minNetRewardRisk: 1.15,
   confirmSeconds: 6,
   strategies: [],
+  offStrategies: ['VWAP_PULLBACK'],
   maxEntriesPerDay: 5,
   maxEntriesMorning: 5,
   maxEntriesAfternoon: 3,
@@ -1771,6 +1777,7 @@ function strategyBlockers(
   if (cfg.strategies.length > 0 && !cfg.strategies.includes(strategyId)) {
     blockers.push(`${strategyId} not enabled`);
   }
+  if (cfg.offStrategies.includes(strategyId)) blockers.push(`${strategyId} is switched off`);
   const approved = ctx.approved(strategyId);
   const promotedByForward = cfg.liveFromPaper && Boolean(ctx.paperLive?.(strategyId, style));
   // Paper is where unproven strategies earn their record; real money only
@@ -2495,6 +2502,11 @@ export class LiveAnalyzer {
     this.clock = clock;
     this.src = src;
     this.closedCache = sharedClosedCache ?? new Map();
+  }
+
+  /** The NIFTY's direction now, for a setup analysed some seconds ago; undefined = no data. */
+  marketSideNow(cfg: Pick<AutoConfig, 'marketAboveOpen' | 'marketTrend'>): Side | null | undefined {
+    return this.marketContext(this.clock.ms(), cfg.marketAboveOpen, cfg.marketTrend).marketSide;
   }
 
   private marketContext(now: number, requireAboveOpen: boolean, trend: AutoConfig['marketTrend']): { marketSide: Side | null | undefined; marketChange: number | null } {

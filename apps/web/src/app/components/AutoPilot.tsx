@@ -18,6 +18,7 @@ interface AutoConfig {
   minNetRewardRisk: number;
   confirmSeconds: number;
   strategies: string[];
+  offStrategies: string[];
   maxEntriesPerDay: number;
   maxOpenPositions: number;
   maxPerStrategy: number;
@@ -298,7 +299,7 @@ interface WatchlistResponse {
 }
 
 type Draft = Pick<AutoConfig,
-  | 'minQuality' | 'minRewardRisk' | 'minNetRewardRisk' | 'confirmSeconds' | 'maxEntriesPerDay' | 'strategies'
+  | 'minQuality' | 'minRewardRisk' | 'minNetRewardRisk' | 'confirmSeconds' | 'maxEntriesPerDay' | 'strategies' | 'offStrategies'
   | 'maxOpenPositions' | 'maxPerStrategy' | 'maxSameSide' | 'trailStop' | 'pauseLosingStrategies' | 'skipFailedStrategies'
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'equalShares' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketTrend' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
@@ -308,7 +309,7 @@ type Draft = Pick<AutoConfig,
 
 const draftOf = (a: AutoConfig): Draft => ({
   minQuality: a.minQuality, minRewardRisk: a.minRewardRisk, minNetRewardRisk: a.minNetRewardRisk, confirmSeconds: a.confirmSeconds,
-  maxEntriesPerDay: a.maxEntriesPerDay, strategies: [...a.strategies],
+  maxEntriesPerDay: a.maxEntriesPerDay, strategies: [...a.strategies], offStrategies: [...(a.offStrategies ?? [])],
   maxOpenPositions: a.maxOpenPositions, maxPerStrategy: a.maxPerStrategy, maxSameSide: a.maxSameSide,
   trailStop: a.trailStop, pauseLosingStrategies: a.pauseLosingStrategies, skipFailedStrategies: a.skipFailedStrategies,
   autoUniverse: a.autoUniverse,
@@ -381,7 +382,7 @@ const BLOCKER_GROUPS: ReadonlyArray<readonly [string, RegExp]> = [
   ['Price / stop', /stop|R:R|chased|price|ATR|ADR|₹/i],
   ['Limits', /cap \d+ reached|positions open|open from|open in|\(max \d+/i],
   ['Quality', /quality/i],
-  ['Strategy', /not enabled|paused|validation|approved|paper|F&O-only/i],
+  ['Strategy', /not enabled|switched off|paused|validation|approved|paper|F&O-only/i],
 ];
 
 interface BlockerGroup { group: string; reason: string; count: number; symbols: string[] }
@@ -557,6 +558,7 @@ export default function AutoPilot({
       confirmSeconds: draft.confirmSeconds,
       maxEntriesPerDay: draft.maxEntriesPerDay,
       strategies: draft.strategies,
+      offStrategies: draft.offStrategies,
       maxOpenPositions: draft.maxOpenPositions,
       maxPerStrategy: draft.maxPerStrategy,
       maxSameSide: draft.maxSameSide,
@@ -1127,7 +1129,21 @@ export default function AutoPilot({
                     </Chip>
                   ))}
                 </div>
-                <Note>Every strategy still votes on every stock — this list only limits which one may <em>lead</em> an entry. ✓ = human-approved, required for LIVE. ✗ = failed validation, skipped while “Skip failed strategies” is on.</Note>
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>
+                  Switched off, never lead an entry in PAPER or LIVE {draft.offStrategies.length === 0 ? '— none' : `— ${draft.offStrategies.length}`}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {live.strategies.map((st) => {
+                    const off = draft.offStrategies;
+                    return (
+                      <Chip key={st.id} on={off.includes(st.id)} onClick={() => setDraft({ ...draft, offStrategies: off.includes(st.id) ? off.filter((x) => x !== st.id) : [...off, st.id] })}
+                        title="Selected = switched off: it starts no trade, not even when Claude confirms it">
+                        {st.name}
+                      </Chip>
+                    );
+                  })}
+                </div>
+                <Note>Every strategy still votes on every stock — these lists only limit which one may <em>lead</em> an entry. ✓ = human-approved, required for LIVE. ✗ = failed validation, skipped while “Skip failed strategies” is on.</Note>
               </div>
           </>
         )}

@@ -83,6 +83,23 @@ describe('autonomous entry decision', () => {
     expect(decide(setup(), equity, on, live).blockers.join()).toContain('APPROVED');
   });
 
+  it('a switched-off strategy never trades: PAPER, LIVE, F&O, top list or Claude (offStrategies)', () => {
+    expect(DEFAULT_AUTO.offStrategies).toEqual(['VWAP_PULLBACK']);
+    const { offStrategies: _off, ...saved } = DEFAULT_AUTO;
+    expect(AutoConfigSchema.parse(saved).offStrategies).toEqual(['VWAP_PULLBACK']);
+    const s = setup({ primaryStrategyId: 'VWAP_PULLBACK' });
+    for (const cfg of [{ ...on, claudeConfirmUnranked: true }, { ...on, paperAggressive: true, paperRespectFilters: [] }]) {
+      for (const ctx of [paper, liveOk, { ...liveOk, paperMirror: true }, { ...liveOk, approved: () => false, paperLive: () => false }, { ...liveOk, paperLive: () => true }]) {
+        const d = decide(s, equity, cfg, ctx);
+        expect(d.blockers).toContain('VWAP_PULLBACK is switched off');
+        expect(d.needsClaudeConfirm).toBeUndefined();
+        expect(d.levelsBlocked).toBeUndefined();
+      }
+    }
+    expect(decide(s, equity, { ...on, offStrategies: [] }, liveOk).blockers).toEqual([]);
+    expect(decide(setup(), equity, on, liveOk).blockers).toEqual([]);
+  });
+
   it('lets a strong setup against the NIFTY through only for Claude to CONFIRM (againstNiftyClaude)', () => {
     const cfg = { ...on, marketFilter: true, marketStrongExempt: false, tradeSide: 'BOTH' as const, againstNiftyClaude: true, againstNiftyMinQuality: 75, claudeMode: 'BOTH' as const };
     for (const ctx of [liveOk, { ...liveOk, paperMirror: true }]) {
@@ -280,18 +297,20 @@ describe('autonomous entry decision', () => {
   });
 
   it('lets only a tradeable vote lead', () => {
+    const cfg = { ...on, offStrategies: [] };
     const vote = (strategyId: string, side: 'BUY' | 'SELL') =>
       ({ strategyId, name: strategyId, style: 'INTRADAY' as const, side, confidence: 80, signal: null, reasons: [] });
-    expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, on, paper, upBias)).toBe(true);
-    expect(canLead(vote('VWAP_PULLBACK', 'SELL'), equity, on, paper, downBias)).toBe(false);
-    expect(canLead(vote('VWAP_PULLBACK', 'SELL'), equity, { ...on, tradeSide: 'SELL' }, paper, downBias)).toBe(true);
-    expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, { ...on, tradeSide: 'SELL' }, paper, upBias)).toBe(false);
+    expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, cfg, paper, upBias)).toBe(true);
+    expect(canLead(vote('VWAP_PULLBACK', 'SELL'), equity, cfg, paper, downBias)).toBe(false);
+    expect(canLead(vote('VWAP_PULLBACK', 'SELL'), equity, { ...cfg, tradeSide: 'SELL' }, paper, downBias)).toBe(true);
+    expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, { ...cfg, tradeSide: 'SELL' }, paper, upBias)).toBe(false);
     const live = { ...paper, mode: 'LIVE' as const, approved: (id: string) => id === 'ORB_SUPERTREND' };
-    expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, on, live, upBias)).toBe(false);
-    expect(canLead(vote('ORB_SUPERTREND', 'BUY'), equity, on, live, upBias)).toBe(true);
+    expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, cfg, live, upBias)).toBe(false);
+    expect(canLead(vote('ORB_SUPERTREND', 'BUY'), equity, cfg, live, upBias)).toBe(true);
     // A vote against the 15-minute trend cannot lead; neither can any without one.
-    expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, on, paper, downBias)).toBe(false);
-    expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, on, paper, null)).toBe(false);
+    expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, cfg, paper, downBias)).toBe(false);
+    expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, cfg, paper, null)).toBe(false);
+    expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, on, paper, upBias)).toBe(false); // switched off
   });
 
   it('does not let a vote the minimum stop will block hide a wider-stop one', () => {
@@ -1251,6 +1270,25 @@ describe('market-aware counter-trend fades', () => {
 });
 
 describe('LiveAnalyzer closed-bar caching equivalence', () => {
+  it('gives the NIFTY direction as it is now, not as it was when the setup was analysed (marketSideNow)', () => {
+    const base = intraday('2026-01-05', 3, { seed: 3, start: 1000, drift: 0, vol: 0.0001, volume: 25_000 });
+    // The last session rises for 30 bars, then falls hard.
+    const from = base.length - 75;
+    const bars = base.map((c, i) => {
+      const n = i - from;
+      if (n < 0) return c;
+      const px = n < 30 ? 1000 + n * 2 : 1060 - (n - 30) * 6;
+      return { ...c, open: px, high: px + 1, low: px - 1, close: px };
+    });
+    const clk = new FixedClock(new Date(closeOf(bars[from + 29]!, '5m') + 2_000));
+    const analyzer = new LiveAnalyzer(clk, { intraday: () => [], partial: () => null, daily: () => [], ltp: () => null, market: () => bars } as never);
+    expect(analyzer.marketSideNow(DEFAULT_AUTO)).toBe('BUY');
+    clk.advance(35 * 5 * 60_000);
+    expect(analyzer.marketSideNow(DEFAULT_AUTO)).toBe('SELL');
+    const blind = new LiveAnalyzer(clk, { intraday: () => [], partial: () => null, daily: () => [], ltp: () => null, market: () => [] } as never);
+    expect(blind.marketSideNow(DEFAULT_AUTO)).toBeUndefined();
+  });
+
   it('reuses closed-bar votes between 5-min bar closes while still repricing live LTP and matching uncached output', async () => {
     const bars = intraday('2026-01-05', 4, { seed: 3, start: 1000, drift: 0.001, vol: 0.003, volume: 25_000 });
     const closedSlice = bars.slice(0, 180);

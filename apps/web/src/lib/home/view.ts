@@ -297,6 +297,7 @@ function storiesOf(state: RawState, analysis: RawAnalysis, closed: readonly RawT
 
 /** The engine's rule text in plain words; with several, the one that says most. */
 const RULE_WORDS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/ is switched off/, 'This strategy is switched off'],
   [/BELOW_MIN_TICKET/, 'Too little free money for this order'],
   [/already traded today/, 'Already traded today'],
   [/range left/, 'The day\'s move is used up'],

@@ -16,7 +16,7 @@ fi
 ask() {
   docker compose exec -T engine node -e '
 fetch("http://127.0.0.1:4000/state", { headers: { Authorization: "Bearer " + process.env.TF_ENGINE_TOKEN } }).then((r) => r.json()).then((s) =>
-  console.log(s.positions.filter((p) => p.broker !== "PAPER" && !["CLOSED", "CANCELLED", "REJECTED"].includes(p.state)).length)).catch(() => process.exit(1))' </dev/null 2>/dev/null
+  console.log(s.openReal ?? s.positions.filter((p) => p.broker !== "PAPER" && !["CLOSED", "CANCELLED", "REJECTED"].includes(p.state)).length)).catch(() => process.exit(1))' </dev/null 2>/dev/null
 }
 open=$(ask || echo unknown)
 [ "$open" = 0 ] || { echo "open real trades: $open, not released"; exit 1; }

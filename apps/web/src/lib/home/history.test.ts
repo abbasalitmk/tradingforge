@@ -18,6 +18,7 @@ describe('history words', () => {
   it('names the rules, and keeps a rule it has no words for', () => {
     const line = lineOf(row({ blockers: ['R:R 1.20 < 1.5', 'R:R 1.21 < 1.5', 'some new rule 7'] }));
     expect(line.endsWith('some new rule 7')).toBe(true);
+    expect(lineOf(row({ blockers: ['VWAP_PULLBACK is switched off'] }))).toBe('This strategy is switched off');
     expect(line.split('. ')).toHaveLength(2);
   });
 

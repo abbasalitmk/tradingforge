@@ -1623,6 +1623,13 @@ async function setEnginePower(eng: EngineUnit, on: boolean, flatten: boolean): P
   return { engine: eng.id, power: eng.power, status: eng.powerStatus(), open: eng.openCount(), flattened };
 }
 
+/** Real-money positions open now on all three engines, uncut: the release script refuses while there is one. */
+function openRealPositions(): number {
+  const done = new Set<string>(['CLOSED', 'CANCELLED', 'REJECTED']);
+  return [equity, fno].flatMap((e) => [...e.trader.positions.values()])
+    .filter((p) => p.broker !== 'PAPER' && !done.has(p.state)).length + usEngine.openPositions('UPSTOX').length;
+}
+
 /** Compact US engine status for /state, /health and the telemetry stream; full view at /engines/us/state. */
 function usSummary(): Record<string, unknown> {
   return {
@@ -2273,7 +2280,7 @@ function rankingFor(engine: EngineUnit, style: RankCategory) {
  * intraday strategies for INTRADAY (cash — the option-chain strategies need
  * an F&O underlying) and for FNO (all of them, run on the underlying and
  * traded as options). Vote-only strategies never lead a trade, so they are
- * not ranked. An engine's strategy whitelist, when set, narrows the list.
+ * not ranked, nor are those switched off. An engine's strategy whitelist, when set, narrows the list.
  */
 function rankableStrategies(engine: EngineUnit, style: RankCategory): string[] {
   const ids = STRATEGY_CATALOG
@@ -2281,7 +2288,8 @@ function rankableStrategies(engine: EngineUnit, style: RankCategory): string[] {
     .filter((d) => style === 'FNO' || !d.fnoOnly)
     .filter((d) => !d.voteOnly)
     .map((d) => d.id);
-  return engine.auto.strategies.length > 0 ? ids.filter((id) => engine.auto.strategies.includes(id)) : ids;
+  const on = ids.filter((id) => !engine.auto.offStrategies.includes(id));
+  return engine.auto.strategies.length > 0 ? on.filter((id) => engine.auto.strategies.includes(id)) : on;
 }
 
 /** Everything `decide()` needs to know about one EngineUnit + Broker right now. */
@@ -2385,8 +2393,7 @@ function claudeInputFor(engine: EngineUnit, broker: BrokerId, s: LiveSetup, othe
     consensus: others ? consensusText(others) : null,
     strategyWhy: s.reasons[0] ?? null,
     votes: others ? others.votes.map((v) => ({ model: voterName(v.model), verdict: v.verdict, why: v.rationale })) : null,
-    strongWithoutNifty: s.marketSide !== s.side && s.conflicting.length === 0 && s.quality >= engine.auto.againstNiftyMinQuality
-      && (s.marketSide ? engine.auto.againstNiftyClaude : engine.auto.flatNiftyClaude),
+    strongWithoutNifty: s.confirmFor?.some((c) => c === 'FLAT_NIFTY' || c === 'AGAINST_NIFTY') === true,
     record: rank && rank.trades > 0 ? { trades: rank.trades, expectancyR: rank.expectancyR, profitFactor: Number.isFinite(rank.profitFactor) ? rank.profitFactor : null } : null,
     prior: first ? { side: first.side, entry: first.entry, exit: first.exit, resultR: first.resultR, minutesAgo: Math.round((clock.ms() - first.at) / 60_000) } : null,
     bars: closedBars,
@@ -2872,6 +2879,12 @@ async function maybeActOnRanked(
       heldBack(s, 'Already holding this stock');
       continue;
     }
+    // Its trade may have closed since this pass was analysed: the setup does not know of it yet, so the next pass decides.
+    const wait = engine.reentryWaitSec(a.symbol, broker);
+    if (wait > 0) {
+      heldBack(s, `re-entry cooldown: ${a.symbol} closed recently, ${wait}s left`);
+      continue;
+    }
     engine.cooldown.set(key, clock.ms() + 5 * 60_000);
     engine.setActing(broker, true);
     try {
@@ -3085,7 +3098,10 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
       if (!again.ok) return drop(`Plan dropped: ${again.reason}`, 'REVIEW_CONFIRM');
       if (!engine.auto.enabled || !engine.auto.claudeReplan || (broker === 'UPSTOX' && !engine.isLive())) return drop('Plan dropped: switched off meanwhile', 'REVIEW_CONFIRM');
       if (engine.trader.holds(a.instrumentKey, broker)) return drop('Plan dropped: already holding the stock', 'REVIEW_CONFIRM');
-      const replanned = replannedSetup(s, again.plan, lastLtp.get(a.instrumentKey) ?? again.plan.entry);
+      // The models and Claude took some seconds: judge the plan on the NIFTY as it is now.
+      const { marketSide: _then, ...planOnly } = replannedSetup(s, again.plan, lastLtp.get(a.instrumentKey) ?? again.plan.entry);
+      const marketSide = analyzerFor(engine.id).marketSideNow(engine.auto);
+      const replanned: LiveSetup = { ...planOnly, ...(marketSide !== undefined ? { marketSide } : {}) };
       const at = istMinutes(clock.now());
       const d = decide(replanned, target, engine.auto, { ...decisionContext(engine, broker), minutesIst: at });
       if (strongOnly(d)) return drop('Plan dropped by the rules: the NIFTY turned, or the stock was traded, meanwhile', 'REVIEW_CONFIRM');
@@ -4430,6 +4446,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       armedUntilMs: equity.arm.armedUntilMs,
       liveCapable: equity.trader.activeBroker === 'UPSTOX',
       journalBacklog: journalBacklog.size,
+      openReal: openRealPositions(),
       autoTrading: equity.auto.enabled,
       autoTargetMode: equity.auto.targetMode ?? 'ALL_SCANNED',
       autoTargetSymbol: equity.auto.targetSymbol ?? 'RELIANCE',
@@ -5136,7 +5153,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (!parsed.success) {
         return json(400, { error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') });
       }
-      const unknown = parsed.data.strategies.filter((id) => !STRATEGY_CATALOG.some((d) => d.id === id));
+      const unknown = [...parsed.data.strategies, ...parsed.data.offStrategies].filter((id) => !STRATEGY_CATALOG.some((d) => d.id === id));
       if (unknown.length > 0) return json(400, { error: `unknown strategies: ${unknown.join(', ')}` });
       if (eng.id === 'equity' && parsed.data.targetMode === 'SINGLE_STOCK' && shared.singleTarget?.symbol !== parsed.data.targetSymbol.toUpperCase()) {
         const bad = await setSingleTarget(parsed.data.targetSymbol.toUpperCase());
