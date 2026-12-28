@@ -933,9 +933,9 @@ describe('session discipline', () => {
     expect(snapped.rewardRisk).toBe(0.8);
     expect(decide({ ...setup(), target: snapped.target, rewardRisk: snapped.rewardRisk }, equity, on, paper).blockers).toContain('R:R 0.80 < 1.7');
 
-    // Late-afternoon entry cutoff (14:00 IST = 840 min) blocks cash equity intraday but leaves F&O and swing open.
-    expect(decide(setup(), equity, on, { ...paper, minutesIst: 840 }).blockers.join()).toContain('past 14:00 IST intraday entry cutoff');
-    expect(decide(setup(), equity, on, { ...paper, minutesIst: 839 }).blockers).toEqual([]);
+    // Late-afternoon entry cutoff (14:30 IST = 870 min) blocks cash equity intraday but leaves F&O and swing open.
+    expect(decide(setup(), equity, on, { ...paper, minutesIst: 870 }).blockers.join()).toContain('past 14:30 IST intraday entry cutoff');
+    expect(decide(setup(), equity, on, { ...paper, minutesIst: 869 }).blockers).toEqual([]);
     expect(decide(setup(), index, { ...on, segments: { ...on.segments, fno: true } }, { ...paper, minutesIst: 880 }).blockers).toEqual([]);
   });
 });
