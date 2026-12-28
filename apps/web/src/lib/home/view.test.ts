@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { trailWords } from '../../app/components/home/format.ts';
 import { buildHome, type RawClaudeEntry, type RawState, type RawTrade } from './view.ts';
 
 const at = (hhmm: string, day = '2026-12-24') => Date.parse(`${day}T${hhmm}:00+05:30`);
@@ -36,6 +37,25 @@ describe('home view', () => {
       order: { step: 'FILLED', quantity: 847, price: 480.36 }, trade: { open: true, price: 478 },
     });
     expect(v.positions).toMatchObject([{ id: 'p1', ledger: 'PAPER', waiting: false, pnl: 1998.92 }]);
+  });
+
+  it('gives an open trade its price now, its first stop, and the moving stop only once it moves', () => {
+    const of = (over: Record<string, unknown>) => buildHome(state(engine({ positions: [position(over)] })), { claudeLog: [entry()] }, [], NOW);
+    const still = of({ trailStartsAt: 476.2 });
+    expect(still.positions).toMatchObject([{ ltp: 478, stop: 485, movingStop: null, trailStartsAt: 476.2 }]);
+    expect(still.stories[0]!.trade).not.toHaveProperty('movingStop');
+    const moved = of({ trailStartsAt: 476.2, trailingStop: 479 });
+    expect(moved.positions).toMatchObject([{ stop: 485, movingStop: 479 }]);
+    expect(moved.stories[0]!.trade).toMatchObject({ open: true, price: 478, movingStop: 479 });
+  });
+
+  it('says what the moving stop keeps, on either side, and only when it is past the entry', () => {
+    const p = { side: 'SELL' as const, quantity: 42, entry: 1350.4, movingStop: 1342.2, trailStartsAt: 1337.9 };
+    expect(trailWords(p)!.keeps).toBeCloseTo(344.4);
+    expect(trailWords({ ...p, side: 'BUY', movingStop: 1360.4 })!.keeps).toBeCloseTo(420);
+    expect(trailWords({ ...p, movingStop: 1355 })).toEqual({ text: 'Moving stop is on.', keeps: null });
+    expect(trailWords({ ...p, movingStop: null })).toEqual({ text: 'Moving stop starts at ₹1,337.90.', keeps: null });
+    expect(trailWords({ ...p, movingStop: null, trailStartsAt: null })).toBeNull();
   });
 
   it('tells a setup a rule refused in plain words, once, and never as a trade', () => {

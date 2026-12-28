@@ -25,8 +25,14 @@ export interface HomePosition {
   side: 'BUY' | 'SELL';
   quantity: number;
   entry: number;
+  /** The stop the trade began with. */
   stop: number;
+  /** Where the stop has moved to, once the trail has started. */
+  movingStop: number | null;
+  /** The price at which the stop starts to follow. */
+  trailStartsAt: number | null;
   target: number;
+  /** 0 while there is no price yet. */
   ltp: number;
   pnl: number;
   /** The entry order is at the exchange but has not filled. */
@@ -64,7 +70,7 @@ export interface Story {
     seconds: number;
   };
   order: { step: OrderStep; note: string | null; quantity: number | null; price: number | null };
-  trade: null | { open: boolean; price: number; pnl: number; reason: string | null };
+  trade: null | { open: boolean; price: number; pnl: number; reason: string | null; movingStop?: number };
   /** The rule that refused it, in plain words. `retry`: Claude was asked for a better price; otherwise only for its opinion. */
   rule: null | { why: string; retry: boolean };
   /** Where it left the line without a trade. */
@@ -105,7 +111,7 @@ export interface HomeView {
 interface RawLedger { openCount: number; pnl: { total: number } }
 interface RawPosition {
   id: string; symbol: string; side: 'BUY' | 'SELL'; state: string; quantity: number; filledQuantity: number;
-  entry: number; avgEntry: number | null; stopLoss: number; target: number; plannedTarget?: number; trailingStop?: number;
+  entry: number; avgEntry: number | null; stopLoss: number; target: number; plannedTarget?: number; trailingStop?: number; trailStartsAt?: number;
   ltp: number; pnlRupees: number; openedAt: number; filledAt?: number | null; closedAt?: number | null; exitPrice?: number | null; exitReason?: string | null;
   broker?: 'PAPER' | 'UPSTOX'; strategyId?: string | null; contract?: { tradingSymbol: string };
 }
@@ -216,7 +222,7 @@ function tradeOf(id: string | undefined, positions: ReadonlyMap<string, RawPosit
   const p = id ? positions.get(id) : undefined;
   if (!p || p.filledQuantity <= 0) return null;
   const open = OPEN.has(p.state);
-  return { open, price: open ? p.ltp : p.exitPrice ?? p.ltp, pnl: p.pnlRupees, reason: open ? null : exitWords(p.exitReason) };
+  return { open, price: open ? p.ltp : p.exitPrice ?? p.ltp, pnl: p.pnlRupees, reason: open ? null : exitWords(p.exitReason), ...(open && p.trailingStop !== undefined ? { movingStop: p.trailingStop } : {}) };
 }
 
 function storiesOf(state: RawState, analysis: RawAnalysis, closed: readonly RawTrade[], today: string): Story[] {
@@ -378,7 +384,8 @@ export function buildHome(state: RawState, analysis: RawAnalysis, trades: readon
       .filter((p) => OPEN.has(p.state))
       .map((p): HomePosition => ({
         id: p.id, engine, ledger: ledgerOf(p.broker), symbol: p.contract?.tradingSymbol ?? p.symbol, side: p.side,
-        quantity: p.filledQuantity || p.quantity, entry: p.avgEntry ?? p.entry, stop: p.trailingStop ?? p.stopLoss,
+        quantity: p.filledQuantity || p.quantity, entry: p.avgEntry ?? p.entry, stop: p.stopLoss,
+        movingStop: p.trailingStop ?? null, trailStartsAt: p.trailStartsAt ?? null,
         target: p.plannedTarget ?? p.target, ltp: p.ltp, pnl: p.pnlRupees, waiting: p.filledQuantity <= 0,
         orphaned: p.state === 'ORPHANED', canExit: p.state === 'MANAGING' || p.state === 'ENTRY_ACKED', since: p.filledAt ?? p.openedAt,
       }))),

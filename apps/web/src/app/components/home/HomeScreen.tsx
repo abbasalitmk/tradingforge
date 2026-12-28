@@ -3,16 +3,14 @@
 import React, { useMemo, useState } from 'react';
 import type { EngineId, HomePosition, HomeView, Ledger, Story } from '@/lib/home/view';
 import Line from './Line.tsx';
-import { clock, money, onTrack, price, resultOf, stopWords, tone } from './format.ts';
+import TradeLevels from './TradeLevels.tsx';
+import { clock, money, price, resultOf, stopWords, tone } from './format.ts';
 
 const ENGINE_NAME: Record<EngineId, string> = { equity: 'Stocks', fno: 'F&O' };
 const LIST_SHORT = 5;
 
 function OpenTrade({ p, onExit, onResolve }: { p: HomePosition; onExit: () => void; onResolve: () => void }) {
   const [sure, setSure] = useState(false);
-  const at = onTrack(p, p.ltp) * 100;
-  const from = onTrack(p, p.entry) * 100;
-  const t = tone(p.pnl);
   return (
     <li className="trade">
       <div className="trade-head">
@@ -20,16 +18,12 @@ function OpenTrade({ p, onExit, onResolve }: { p: HomePosition; onExit: () => vo
           <strong>{p.symbol}</strong>
           <span>{p.waiting ? (p.side === 'BUY' ? 'Buy' : 'Sell') : p.side === 'BUY' ? 'Bought' : 'Sold'} {p.quantity.toLocaleString('en-IN')} at {price(p.entry)}</span>
         </div>
-        {p.waiting ? <em className="wait">Waiting for the price</em> : <em className={t}>{money(p.pnl)}</em>}
+        {p.waiting ? <em className="wait">Waiting for the price</em> : <em className={tone(p.pnl)}>{money(p.pnl)}</em>}
       </div>
-      {!p.waiting && (
-        <div className="trade-track" role="img" aria-label={`Price ${price(p.ltp)}, stop ${price(p.stop)}, target ${price(p.target)}`}>
-          <i className={t} style={{ left: `${Math.min(at, from)}%`, width: `${Math.abs(at - from)}%` }} />
-          <b className={t} style={{ left: `${at}%` }} />
-        </div>
-      )}
+      <TradeLevels side={p.side} quantity={p.quantity} entry={p.entry} now={p.ltp} pnl={p.waiting ? 0 : p.pnl} stop={p.stop} movingStop={p.movingStop}
+        trailStartsAt={p.waiting ? null : p.trailStartsAt} target={p.target} real={p.ledger === 'LIVE'} />
       <div className="trade-foot">
-        <span>Stop {price(p.stop)}</span>
+        <span>{p.waiting ? 'Since' : 'Open since'} {clock(p.since)}</span>
         {p.orphaned
           ? <button type="button" className="is-sure" onClick={onResolve}>Needs you: check it</button>
           : !p.canExit ? <em>{p.waiting ? 'Placing…' : 'Working…'}</em> : (
@@ -37,7 +31,6 @@ function OpenTrade({ p, onExit, onResolve }: { p: HomePosition; onExit: () => vo
               {sure ? (p.waiting ? 'Tap again to cancel' : 'Tap again to exit') : p.waiting ? 'Cancel order' : 'Exit'}
             </button>
           )}
-        <span>Target {price(p.target)}</span>
       </div>
     </li>
   );
@@ -133,7 +126,7 @@ export default function HomeScreen({ home, passed, error, onExit, onStop, onRese
                     document.querySelector('.stage')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
                   }}>
                     <time>{clock(s.at)}</time>
-                    <span><strong>{s.symbol}</strong><small>{s.trade ? s.trade.reason ?? 'Open now' : s.stoppedAt ? stopWords(s) : s.strategy}</small></span>
+                    <span><strong>{s.symbol}</strong><small>{s.trade ? s.trade.reason ?? (s.trade.price > 0 ? `Open, now ${price(s.trade.price)}` : 'Open now') : s.stoppedAt ? stopWords(s) : s.strategy}</small></span>
                     <em className={r.tone}>{r.text}</em>
                   </button>
                 </li>

@@ -57,7 +57,7 @@ export function captionOf(s: Story, phase: Phase, told: boolean): { title: strin
     }
   }
   const t = s.trade!;
-  if (t.open) return { title: `${money(t.pnl)} so far`, line: `Price ${price(t.price)}. Stop ${price(s.stop)}. Target ${price(s.target)}.` };
+  if (t.open) return { title: `${money(t.pnl)} so far`, line: `Price ${price(t.price)}. ${t.movingStop !== undefined ? `Moving stop ${price(t.movingStop)}` : `Stop ${price(s.stop)}`}. Target ${price(s.target)}.` };
   return { title: `${t.pnl >= 0 ? 'Made' : 'Lost'} ${rupees(t.pnl)}`, line: t.reason ? `${t.reason}, at ${price(t.price)}.` : `Closed at ${price(t.price)}.` };
 }
 
@@ -85,6 +85,15 @@ export function resultOf(s: Story): { text: string; tone: 'up' | 'down' | 'flat'
     case 'SENT': return { text: 'Sent', tone: 'flat' };
     default: return { text: 'No trade', tone: 'flat' };
   }
+}
+
+/** What the moving stop does, or null when the trade has none. `keeps`: the profit it protects, once it is past the entry. */
+export function trailWords(p: { side: 'BUY' | 'SELL'; quantity: number; entry: number; movingStop: number | null; trailStartsAt: number | null }): { text: string; keeps: number | null } | null {
+  if (p.movingStop !== null) {
+    const keeps = (p.movingStop - p.entry) * (p.side === 'BUY' ? 1 : -1) * p.quantity;
+    return { text: 'Moving stop is on.', keeps: keeps >= 1 ? keeps : null };
+  }
+  return p.trailStartsAt !== null ? { text: `Moving stop starts at ${price(p.trailStartsAt)}.`, keeps: null } : null;
 }
 
 /** Where a price sits between the stop (0) and the target (1), whichever side the trade is on. */

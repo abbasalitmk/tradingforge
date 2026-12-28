@@ -4,7 +4,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { exitWords, prettyStrategy } from '@/lib/home/view';
 import { dayName, heldFor, istDay, tradeDays, type ClosedTrade, type EnginePick, type LedgerPick } from '@/lib/home/trades';
 import type { BlotterPosition } from '../TradeBlotter.tsx';
-import { clock, money, onTrack, price, rupees, tone } from '../home/format.ts';
+import TradeLevels from '../home/TradeLevels.tsx';
+import { clock, money, price, rupees, tone } from '../home/format.ts';
 import { api } from '../ui.tsx';
 import './trades.css';
 
@@ -33,10 +34,6 @@ function OpenRow({ p, now, showLedger, onExit, onResolve }: { p: Held; now: numb
   const waiting = p.filledQuantity === 0;
   const lost = p.state === 'ORPHANED';
   const entry = p.avgEntry ?? p.entry;
-  const stop = p.trailingStop ?? p.stopLoss;
-  const target = p.plannedTarget ?? p.target;
-  const at = onTrack({ stop, target }, p.ltp) * 100;
-  const from = onTrack({ stop, target }, entry) * 100;
   const t = tone(p.pnlRupees);
   const pct = !waiting && entry > 0 ? (p.pnlRupees / (entry * p.filledQuantity)) * 100 : null;
   return (
@@ -48,13 +45,8 @@ function OpenRow({ p, now, showLedger, onExit, onResolve }: { p: Held; now: numb
         </div>
         {waiting ? <em className="wait">Waiting</em> : <em className={t}>{money(p.pnlRupees)}{pct !== null && <small style={{ display: 'block', fontSize: 13, fontWeight: 600, textAlign: 'right' }}>{pct > 0 ? '+' : pct < 0 ? '−' : ''}{Math.abs(pct).toFixed(2)}%</small>}</em>}
       </div>
-      {!waiting && (
-        <div className="trade-track" role="img" aria-label={`Price ${price(p.ltp)}, stop ${price(stop)}, target ${price(target)}`}>
-          <i className={t} style={{ left: `${Math.min(at, from)}%`, width: `${Math.abs(at - from)}%` }} />
-          <b className={t} style={{ left: `${at}%` }} />
-        </div>
-      )}
-      <div className="trade-foot"><span>{p.trailingStop ? 'Moving stop' : 'Stop'} {price(stop)}</span><span>Now {price(p.ltp)}</span><span>Target {price(target)}</span></div>
+      <TradeLevels side={p.side} quantity={waiting ? p.quantity : p.filledQuantity} entry={entry} now={p.ltp} pnl={waiting ? 0 : p.pnlRupees} stop={p.stopLoss}
+        movingStop={p.trailingStop ?? null} trailStartsAt={waiting ? null : p.trailStartsAt ?? null} target={p.plannedTarget ?? p.target} real={p.broker === 'UPSTOX' && !lost} />
       <div className="trade-foot" style={{ marginTop: 8 }}>
         <span>{lost ? 'Its stop is not confirmed. Check it at Upstox.' : `${prettyStrategy(p.strategyId)} · ${clock(p.openedAt)}${waiting ? '' : ` · ${heldFor(p.filledAt ?? p.openedAt, now)}`}`}</span>
         {lost ? <button type="button" className="is-sure" onClick={onResolve}>Resolve</button>

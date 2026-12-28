@@ -125,7 +125,18 @@
   @keyframes trade-ping { 0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, .45); } 70% { box-shadow: 0 0 0 9px rgba(16, 185, 129, 0); } 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); } }
   @keyframes trade-ping-down { 0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, .45); } 70% { box-shadow: 0 0 0 9px rgba(239, 68, 68, 0); } 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); } }
   .trade-track .up { background: var(--ok); } .trade-track .down { background: var(--danger); }
-  .trade-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .trade-track s { position: absolute; top: -5px; bottom: -5px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--warn-fg); transition: left .45s cubic-bezier(.22, 1, .36, 1); }
+  .trade-levels { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; margin: 12px 0 0; font-variant-numeric: tabular-nums; }
+  .trade-levels div { min-width: 0; }
+  .trade-levels .is-now { text-align: center; }
+  .trade-levels div:last-child { text-align: right; }
+  .trade-levels dt { color: var(--muted); font-size: 13px; }
+  .trade-levels dd { margin: 0; color: var(--fg-secondary); font-size: 15px; font-weight: 600; }
+  .trade-levels .is-now dd { color: var(--fg); font-weight: 700; }
+  .trade-levels .is-moving dd { color: var(--warn-fg); }
+  .trade-trail { margin: 8px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+  .trade-trail b { color: var(--fg); font-weight: 650; }
+  .trade-foot { margin-top: 8px; display: flex; justify-content: space-between; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
   .trade-foot em { font-style: normal; }
   .trade-foot button { min-height: 40px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--fg); font-size: 14px; font-weight: 600; cursor: pointer; }
   .trade-foot button.is-sure { background: var(--danger-hover); border-color: transparent; color: #fff; }
