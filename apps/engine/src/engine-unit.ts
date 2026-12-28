@@ -553,6 +553,14 @@ export class EngineUnit {
     return Math.max(0, Math.min(ceiling, this.capitalPaise(accountCapitalPaise, 'UPSTOX') * mult - deployed)) as Paise;
   }
 
+  /** The most one cash trade may use: an equal share of the intraday buying power (`equalShares`), PAPER and LIVE alike; null = no split. */
+  equalSharePaise(product: Product, accountCapitalPaise: Paise | null, broker: BrokerId = this.trader.activeBroker): Paise | null {
+    if (product !== 'I' || !(this.auto.equalShares > 0)) return null;
+    const power = this.capitalPaise(accountCapitalPaise, broker) * this.auto.maxLeverage;
+    const room = broker === 'PAPER' ? power : Math.min(power, rupeesToPaise(this.limits.maxDeployed));
+    return Math.floor(room / this.auto.equalShares) as Paise;
+  }
+
   /** LIVE spend / deployed limits in rupees: fixed, or derived from `capitalPaise` (see `autoFromCapital`). */
   effectiveLimits(capitalPaise: Paise | null): { maxSpendPerTrade: number; maxDeployed: number; auto: boolean } {
     if (!this.limits.autoFromCapital || capitalPaise === null || !(capitalPaise > 0)) {

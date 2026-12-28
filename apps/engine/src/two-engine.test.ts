@@ -574,6 +574,15 @@ describe('Two-Engine Concurrency & Isolation (Equity + F&O)', () => {
     expect(equity.exposureRoomPaise('I', rupeesToPaise(10_000), 'UPSTOX')).toBe(rupeesToPaise(30_000));
     // Delivery (product 'D') never applies intraday leverage
     expect(equity.exposureRoomPaise('D', rupeesToPaise(10_000), 'UPSTOX')).toBe(rupeesToPaise(10_000));
+
+    // One intraday trade: a third of the same buying power, PAPER from its own capital; delivery is not split.
+    expect(equity.auto.equalShares).toBe(3);
+    expect(equity.equalSharePaise('I', rupeesToPaise(10_000), 'UPSTOX')).toBe(rupeesToPaise(10_000));
+    expect(equity.equalSharePaise('I', rupeesToPaise(40_000), 'UPSTOX')).toBe(Math.floor(rupeesToPaise(50_000) / 3));
+    expect(equity.equalSharePaise('I', rupeesToPaise(10_000), 'PAPER')).toBe(rupeesToPaise(equity.auto.paperCapital));
+    expect(equity.equalSharePaise('D', rupeesToPaise(10_000), 'UPSTOX')).toBeNull();
+    equity.auto = { ...equity.auto, equalShares: 0 };
+    expect(equity.equalSharePaise('I', rupeesToPaise(10_000), 'UPSTOX')).toBeNull();
   });
 
   it('returns nullable contract and premium on pre-contract rejected FnoDesk plans', () => {

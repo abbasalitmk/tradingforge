@@ -244,6 +244,12 @@ export const AutoConfigSchema = z.object({
    * how much a stop-out loses. Delivery is always 1×.
    */
   maxLeverage: z.number().min(1).max(5).default(3),
+  /**
+   * Split the intraday buying power (capital × `maxLeverage`) into this many equal shares; one cash intraday trade
+   * never uses more than one (owner, 28 Dec 2026: AUBANK and CDSL used it all, and the next confirmed setup had no
+   * money left). The risk per trade still applies: the smaller of the two decides. 0 = no split.
+   */
+  equalShares: z.number().int().min(0).max(10).default(3),
   /** Day turnover floor for an auto-picked stock, ₹ crore. */
   autoUniverseMinTurnoverCr: z.number().min(1).max(5000).default(30),
   /**
@@ -621,6 +627,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   autoUniverseSize: 350,
   autoUniverseMinTurnoverCr: 30,
   maxLeverage: 3,
+  equalShares: 3,
   maxSpreadPct: 0.1,
   stallExit: false,
   stallBars: 6,

@@ -37,6 +37,7 @@ interface AutoConfig {
   htfBias: boolean;
   htfBiasStrict: boolean;
   maxLeverage: number;
+  equalShares: number;
   maxVwapStretchAtr: number;
   maxSetupAgeMin: number;
   minStopPct: number;
@@ -300,7 +301,7 @@ type Draft = Pick<AutoConfig,
   | 'minQuality' | 'minRewardRisk' | 'minNetRewardRisk' | 'confirmSeconds' | 'maxEntriesPerDay' | 'strategies'
   | 'maxOpenPositions' | 'maxPerStrategy' | 'maxSameSide' | 'trailStop' | 'pauseLosingStrategies' | 'skipFailedStrategies'
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
-  | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketTrend' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
+  | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'equalShares' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketTrend' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
   | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'claudeReviewBlocked' | 'flatNiftyClaude' | 'secondEntryClaude' | 'claudeReplan' | 'againstNiftyClaude' | 'againstNiftyMinQuality' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
@@ -315,7 +316,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   maxEntriesMorning: a.maxEntriesMorning, maxEntriesAfternoon: a.maxEntriesAfternoon,
   maxPerSector: a.maxPerSector, reentryCooldownMin: a.reentryCooldownMin,
   closedBarEntries: a.closedBarEntries, htfBias: a.htfBias, htfBiasStrict: a.htfBiasStrict,
-  maxLeverage: a.maxLeverage, maxVwapStretchAtr: a.maxVwapStretchAtr, maxSetupAgeMin: a.maxSetupAgeMin,
+  maxLeverage: a.maxLeverage, equalShares: a.equalShares ?? 3, maxVwapStretchAtr: a.maxVwapStretchAtr, maxSetupAgeMin: a.maxSetupAgeMin,
   minStopPct: a.minStopPct, stopClusterGuard: a.stopClusterGuard,
   marketFilter: a.marketFilter, marketStrongExempt: a.marketStrongExempt ?? true, marketExemptSize: a.marketExemptSize ?? 0.5, marketExemptMinQuality: a.marketExemptMinQuality ?? 90, marketExemptMinAgreeing: a.marketExemptMinAgreeing ?? 0, marketAboveOpen: a.marketAboveOpen ?? true, marketTrend: a.marketTrend ?? '5M', marketFlatRsPct: a.marketFlatRsPct ?? 0, marketAgainstRsPct: a.marketAgainstRsPct ?? 0, relativeStrength: a.relativeStrength, minRelStrengthPct: a.minRelStrengthPct ?? 0.25, dailyTrendFilter: a.dailyTrendFilter ?? true, narrowMorningFilter: a.narrowMorningFilter ?? false, chopFilter: a.chopFilter ?? false, sectorBreadthFilter: a.sectorBreadthFilter ?? false, targetR: a.targetR,
   maxTargetDailyAtr: a.maxTargetDailyAtr ?? 1.25,
@@ -576,6 +577,7 @@ export default function AutoPilot({
       sectorBreadthFilter: draft.sectorBreadthFilter ?? false,
       htfBiasStrict: draft.htfBiasStrict,
       maxLeverage: draft.maxLeverage,
+      equalShares: draft.equalShares,
       maxVwapStretchAtr: draft.maxVwapStretchAtr,
       maxSetupAgeMin: draft.maxSetupAgeMin,
       minStopPct: draft.minStopPct,
@@ -1042,6 +1044,7 @@ export default function AutoPilot({
                 ['reentryCooldownMin', 'Re-entry cooldown (min)', 0, 120, 1, 'after a position in the symbol closes'],
                 ['maxLeverage', 'Max intraday leverage (×)', 1, 5, 0.5, 'open MIS exposure ÷ capital; risk stays a % of capital'],
                 ...(!isFno ? ([
+                  ['equalShares', 'Split money into equal shares', 0, 10, 1, 'one intraday stock uses at most one share of capital × leverage, or less if the risk per trade allows less; 0 = no split'],
                   ['autoUniverseSize', 'Auto-picked stocks', 1, 500, 1, "today's movers added to the watchlist (a wide list is analysed in turns, each stock every few seconds)"],
                   ['autoUniverseMinTurnoverCr', 'Pick min turnover (₹ Cr)', 1, 5000, 1, 'day turnover of an auto-picked stock'],
                   ['maxSpreadPct', 'Pick max spread (%)', 0, 2, 0.05, 'bid-ask spread of an auto-picked stock; 0 = off'],

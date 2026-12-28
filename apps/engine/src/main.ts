@@ -928,6 +928,10 @@ async function enterEquity(
   // plus ₹25 fixed round-trip charges so actual stop-outs stay within configured riskPct (2.44% -> 1.91% on ₹6k).
   const estSlipPaise = Math.round(signal.entry * 0.0006) as Paise;
   const estFixedCostPaise = (signal.style === 'INTRADAY' ? 2_500 : 1_500) as Paise;
+  const limits = engine.limitsNow(broker);
+  // One stock never takes the money of the next: at most one equal share of the buying power.
+  const share = engine.equalSharePaise(product, account.capitalPaise, broker);
+  const shareBinds = share !== null && share < limits.maxSpendPerTradePaise;
   const sized = sizePosition({
     mode: engine.sizing.mode,
     entry: signal.entry,
@@ -942,8 +946,11 @@ async function enterEquity(
     deployedCapital: deployed,
     extraRiskPerUnit: estSlipPaise,
     fixedCostPaise: estFixedCostPaise,
-  }, engine.limitsNow(broker));
+  }, shareBinds ? { ...limits, maxSpendPerTradePaise: share } : limits);
   if (!sized.ok) return { ok: false, reason: `sizing: ${sized.reason} — ${sized.detail}` };
+  const shareNote = shareBinds && sized.result.boundBy === 'maxSpendPerTrade'
+    ? ` · held to one of ${auto.equalShares} equal shares (₹${Math.round(paiseToRupees(share))})`
+    : '';
 
   // CAUTION shrinks the size; it must never round a rejection up to one share.
   let qty = Math.floor(sized.result.quantity * sizeMultiplier);
@@ -1053,7 +1060,7 @@ async function enterEquity(
     ...(meta.aiMeta ? { aiMeta: meta.aiMeta } : {}),
   }, { broker });
   return r.ok
-    ? { ok: true, positionId: r.position.id, detail: `${qty} × ₹${entryRs.toFixed(2)}${meta.plan?.kind === 'PULLBACK' ? ` (Claude's pullback order, ${Math.round((meta.plan.expiresAt - clock.ms()) / 60_000)} min)` : retest ? ` (retest order, ${auto.retestBars} bars)` : ''} · net R:R ${netRR.toFixed(2)} after ~₹${costAtTarget.toFixed(2)} charges${trailR ? ` · trail ${auto.trailGapR}R from +${auto.trailStartR}R` : stagedTrail ? ' · staged trail' : auto.trailStop ? ' · trailing stop' : ''}` }
+    ? { ok: true, positionId: r.position.id, detail: `${qty} × ₹${entryRs.toFixed(2)}${meta.plan?.kind === 'PULLBACK' ? ` (Claude's pullback order, ${Math.round((meta.plan.expiresAt - clock.ms()) / 60_000)} min)` : retest ? ` (retest order, ${auto.retestBars} bars)` : ''}${shareNote} · net R:R ${netRR.toFixed(2)} after ~₹${costAtTarget.toFixed(2)} charges${trailR ? ` · trail ${auto.trailGapR}R from +${auto.trailStartR}R` : stagedTrail ? ' · staged trail' : auto.trailStop ? ' · trailing stop' : ''}` }
     : { ok: false, reason: r.reason };
 }
 
