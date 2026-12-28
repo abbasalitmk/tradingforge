@@ -101,11 +101,20 @@ describe('autonomous entry decision', () => {
     }
   });
 
-  it('lets a flat NIFTY through only for Claude to CONFIRM (flatNiftyClaude)', () => {
+  it('has both NIFTY exceptions on by default, for strong setups only (owner, 28 Dec 2026)', () => {
+    expect(DEFAULT_AUTO).toMatchObject({ marketFilter: true, marketStrongExempt: false, flatNiftyClaude: true, againstNiftyClaude: true, againstNiftyMinQuality: 75 });
+    const { flatNiftyClaude: _f, againstNiftyClaude: _a, ...saved } = DEFAULT_AUTO;
+    expect(AutoConfigSchema.parse(saved)).toMatchObject({ flatNiftyClaude: true, againstNiftyClaude: true });
+  });
+
+  it('lets a strong setup in a flat NIFTY through only for Claude to CONFIRM (flatNiftyClaude)', () => {
     const cfg = { ...on, marketFilter: true, marketStrongExempt: false, flatNiftyClaude: true };
     for (const ctx of [liveOk, { ...liveOk, paperMirror: true }]) {
       const flat = decide(setup({ marketSide: null }), equity, cfg, ctx);
       expect(flat).toMatchObject({ blockers: [], needsClaudeConfirm: true, confirmFor: ['FLAT_NIFTY'] });
+      // Not strong: too low a quality, or a strategy against it.
+      expect(decide(setup({ marketSide: null, quality: 74 }), equity, cfg, ctx).blockers.join()).toContain('no clear direction');
+      expect(decide(setup({ marketSide: null, conflicting: ['VWAP_PULLBACK'] }), equity, cfg, ctx).blockers.join()).toContain('no clear direction');
       // Every other rule still blocks.
       expect(decide(setup({ marketSide: null, rewardRisk: 1.4 }), equity, cfg, ctx).blockers).toEqual(['R:R 1.40 < 1.7']);
       // Against, or with no NIFTY data at all: blocked, no Claude.

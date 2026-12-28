@@ -2926,6 +2926,10 @@ function claudeNoToday(engine: EngineUnit): Map<string, PlanRefusal> {
 const claudeSaidNo = (engine: EngineUnit, s: LiveSetup): PlanRefusal | undefined =>
   claudeNoToday(engine).get(setupKey({ symbol: s.symbol, side: s.side, strategyId: s.primaryStrategyId }));
 
+/** Trades without the NIFTY's direction only as a strong entry that passes every rule by itself: its levels are not re-planned. */
+const niftyException = (s: Pick<LiveSetup, 'confirmFor'>): boolean =>
+  s.confirmFor?.some((c) => c === 'FLAT_NIFTY' || c === 'AGAINST_NIFTY') === true;
+
 function noteClaudeRefused(broker: BrokerId, s: LiveSetup, why: string): void {
   if (s.route === 'EQ_INTRADAY') claudePlans.refused.set(planKey(broker, s), { at: clock.ms(), why });
 }
@@ -2962,6 +2966,7 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
   const next = results
     .flatMap((a) => a.setups.filter((s) => s.style === 'INTRADAY' && (s.levelsBlocked || refusedByClaude(s) !== null)).map((s) => ({ a, s })))
     .filter(({ a, s }) => {
+      if (niftyException(s)) return false;
       if (engine.trader.holds(a.instrumentKey, broker) || pricesIncomplete(a.instrumentKey)) return false;
       const ltp = lastLtp.get(a.instrumentKey);
       if (ltp === undefined || repriceToMarket(s, ltp).invalid) return false;
@@ -2998,6 +3003,8 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
       const no = claudeNoToday(engine);
       const id = setupKey({ symbol: s.symbol, side: s.side, strategyId: s.primaryStrategyId });
       if (!no.has(id)) no.set(id, { at: clock.ms(), why: cd.why });
+      // An older CONFIRM no longer stands: the next entry of this setup asks Claude again.
+      if (!cd.reused) claudeVerifier.forget({ symbol: s.symbol, side: s.side, strategyId: s.primaryStrategyId });
     }
     // The other ledger already logged this refusal.
     if (cd.reused && cd.verdict === 'REJECT') return;
@@ -3037,9 +3044,10 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
       if (!again.ok) return drop(`Plan dropped: ${again.reason}`, 'REVIEW_CONFIRM');
       if (!engine.auto.enabled || !engine.auto.claudeReplan || (broker === 'UPSTOX' && !engine.isLive())) return drop('Plan dropped: switched off meanwhile', 'REVIEW_CONFIRM');
       if (engine.trader.holds(a.instrumentKey, broker)) return drop('Plan dropped: already holding the stock', 'REVIEW_CONFIRM');
-      const replanned = replannedSetup(s, again.plan);
+      const replanned = replannedSetup(s, again.plan, lastLtp.get(a.instrumentKey) ?? again.plan.entry);
       const at = istMinutes(clock.now());
       const d = decide(replanned, target, engine.auto, { ...decisionContext(engine, broker), minutesIst: at });
+      if (niftyException(d)) return drop('Plan dropped by the rules: the NIFTY turned meanwhile', 'REVIEW_CONFIRM');
       if (d.route !== 'EQ_INTRADAY' || d.blockers.length > 0) return drop(`Plan dropped by the rules: ${d.blockers.join('; ') || 'not an intraday equity trade'}`, 'REVIEW_CONFIRM');
       const cutoff = clock.ms() + (engine.auto.lastIntradayEntryMin > 0 ? (engine.auto.lastIntradayEntryMin - at) * 60_000 : Number.MAX_SAFE_INTEGER);
       engine.cooldown.set(`${broker}|${a.instrumentKey}|${s.style}`, clock.ms() + 5 * 60_000);

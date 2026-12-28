@@ -162,6 +162,35 @@ describe('ClaudeVerifier', () => {
     expect(claudeSetupKey(input)).toBe(claudeSetupKey({ ...input, entry: 1000.5 }));
   });
 
+  it('28 Dec 2026, AUBANK: a CONFIRM is not reused after Claude refused to re-plan the setup', async () => {
+    const clock = clockAt();
+    let answer = reply(OK);
+    const { client, sent } = fakeClient(() => answer);
+    const v = new ClaudeVerifier(cfg, { client, clock });
+    await v.verify(input);
+    await v.verify({ ...input, symbol: 'OTHER' });
+    clock.advance(60_000);
+    v.forget(input);
+    answer = reply({ ...OK, v: 'REJECT' });
+    expect(await v.verify(input)).toMatchObject({ verdict: 'REJECT', reused: false });
+    // Another stock keeps its answer.
+    expect((await v.verify({ ...input, symbol: 'OTHER' })).reused).toBe(true);
+    expect(sent).toHaveLength(3);
+  });
+
+  it('does not save an answer that was asked for before the setup was forgotten', async () => {
+    const clock = clockAt();
+    const { client, sent } = fakeClient(() => reply(OK));
+    const v = new ClaudeVerifier(cfg, { client, clock });
+    const asked = v.verify(input);
+    v.forget(input);
+    await asked;
+    clock.advance(1_000);
+    expect((await v.verify(input)).reused).toBe(false);
+    expect((await v.verify(input)).reused).toBe(true);
+    expect(sent).toHaveLength(2);
+  });
+
   it('stops calling at the daily cap', async () => {
     const { client, sent } = fakeClient(() => reply(OK));
     const v = new ClaudeVerifier({ ...cfg, maxCallsPerDay: 1 }, { client, clock: clockAt() });

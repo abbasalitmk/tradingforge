@@ -13,7 +13,7 @@
    - Never rewrite multiple subsystems at once; if 5 things change simultaneously, you cannot tell which one helped or hurt.
    - Give strategy/filter tweaks **3–5 trading sessions** of forward data before tuning the same knob again (unless fixing a clear bug).
 2. **Hard User & Data Policy Rules:**
-   - **Equity LIVE `marketFilter: true`, `marketStrongExempt: false` (owner-approved 2026-12-15):** LIVE skips trend entries against or without the NIFTY direction; aggressive PAPER still takes them tagged `MARKET`. Evidence: `MARKET`-tagged EQ trades `-0.37R` (152) vs `-0.08R` (243), worse on every leave-one-day-out split; stocks leading NIFTY inside that bucket did *worse* (`-0.37R`, 127), and quality ≥ 90 exemptions `-0.26R` (29). F&O keeps `marketFilter: false` (`MARKET`-tagged F&O `+0.02R`, 16). Do not switch off without multi-week data and the owner's OK.
+   - **Equity LIVE `marketFilter: true`, `marketStrongExempt: false` (owner-approved 2026-12-15):** LIVE skips trend entries against or without the NIFTY direction; aggressive PAPER still takes them tagged `MARKET`. Evidence: `MARKET`-tagged EQ trades `-0.37R` (152) vs `-0.08R` (243), worse on every leave-one-day-out split; stocks leading NIFTY inside that bucket did *worse* (`-0.37R`, 127), and quality ≥ 90 exemptions `-0.26R` (29). F&O keeps `marketFilter: false` (`MARKET`-tagged F&O `+0.02R`, 16). Do not switch off without multi-week data and the owner's OK. **Exception since 2026-12-28 (owner's decision; evidence mixed, see the entry of 28 Dec):** a strong entry (quality ≥ 75, no strategy against it, every other rule passed) in a flat NIFTY or against it trades when Claude answers CONFIRM.
    - **`relativeStrength: false`:** Empirically rated **`HURTS`** across 360 EQ trades (`blocked: -0.110R` vs `passed: -0.202R`) and starves LIVE strategy rankings. Do not re-enable without multi-week positive proof.
    - **Keep PAPER Aggressive, Make Both Profitable:** PAPER (`paperAggressive: true`, `paperShadowWhenLive: true`) must scan every liquid stock (`autoUniverseSize: 350`, ₹30 Cr turnover floor, owner request 2026-12-15; analysed 120 per 2 s cycle) and run **all strategies** so LIVE's automatic Top-10 ranking (`liveTopStrategies: 10`) always has fresh forward evidence. Only enforce proven structural loss-trap guards in PAPER (`MIN_VIABLE_STOP_PCT = 0.75%`, equity `paperRespectFilters: ['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY', 'STOP_FLOOR']` — PAPER uses LIVE's 0.85% stop floor since 2026-12-16).
    - **Respect Small-Account LIVE Economics (~₹6,000–₹20,000):** Keep LIVE `minStopPct >= 0.85%`, `maxCostPctOfRisk: 30–35%`, `minNetRewardRisk: 1.15`, and `liveEvidenceSizing: false` (while capital is small) so Upstox round-trip charges (~₹20–₹35) never crush net R:R or drop order tickets below ₹2,000.
@@ -553,3 +553,37 @@ Base = EQ intraday PAPER trades Dec 1–21 that pass every current LIVE filter a
   1. A failed search waited 5 minutes for the next try; now 1 minute, and the download of the stock list stops after 60 seconds.
   2. Nobody was told. Home now says so after 10 minutes without a new list during its hours, and `/health` has `stockFinder`.
   3. Nothing recorded why a big mover was not on the list. The history now keeps `STOCK_LEFT_OUT` (stocks past 5%, each reason once a day, with price, spread and circuit data) and `SCAN_FAILED`; screen: More → History → Missed (`/history/missed`). *Use it:* after two weeks, check how many movers only the 0.1% spread limit keeps out, and what they did next.
+
+### 2026-12-28 (13:30 IST, market open) — Audit of the day so far; nothing changed (Model: Claude)
+- **Full report:** `TRADE-AUDIT-2026-12-28-CLAUDE.md`. Gemini's: `TRADE-AUDIT-2026-12-28.md`. The scoreboard row waits for the close.
+- **Trades:** four shorts opened 09:32–09:56, before NIFTY's 10:05 low. LIVE: AUBANK `-1.15R`, CDSL open. PAPER: AUBANK `-1.22R`, NATIONALUM `-1.19R`, CDSL and APLAPOLLO open. None since: of 185 setups blocked from 10:00, 176 had a stop too close or R:R under 1.7; 3 were blocked by NIFTY alone.
+- **Blocked setups:** 212 graded on 1-minute prices, `-0.12R` before charges, about `-0.33R` after. No rule to loosen.
+- **Earlier hypotheses:**
+  - 25 Dec Change 1 (`remoteVeto: false`): 1 of 10 trades, NATIONALUM `-1.19R`. `[OPEN]`
+  - 25 Dec Change 2 (moving line no longer the breakout level): no new entry from it. `[OPEN]`
+  - 25 Dec history: rows for both engines, no `[history]` warning, `would_r` filled (113 of 114 end the same as an independent grading). `[CONFIRMED]`
+- **Found, not yet fixed:**
+  1. LIVE AUBANK traded on a CONFIRM given two minutes earlier (`reused: true`), although Claude had rejected a plan for the same setup in between. Fix: delete the saved CONFIRM when Claude rejects a plan, then ask again.
+  2. `COUNTER_VWAP_BIAS` judges a waiting pullback order by its limit price, not the live price (SWIGGY; never filled, cost ₹0).
+- **To test:** `chaseBlocker` skips the trigger limit when the price is at all better than the bar close; AUBANK was 1.36 ATR past its trigger and 20 paise better. Replay with a minimum pullback, for example 0.25 ATR.
+
+### 2026-12-28 (changes after the audit; the engine part starts after the close) (Model: Claude)
+Both audits were compared first. Gemini's record and ours agree on the AUBANK and SWIGGY faults; where they differ, the engine's own records decided.
+- **Change 1 (owner's decision, equity PAPER and LIVE): `flatNiftyClaude` and `againstNiftyClaude` `false → true`, for strong entries only.** The NIFTY direction alone no longer blocks a setup with quality ≥ 75, no strategy against it and every other rule passed, if Claude answers CONFIRM. New against the version of 23–24 Dec: a flat NIFTY needs "strong" too, and Claude does not re-plan the levels of such a setup.
+  - *Evidence: neither side is proven.* Strong setups that passed every other rule, 55 sessions, before Claude's answer:
+
+    | Set | With NIFTY | Flat | Against |
+    |---|---|---|---|
+    | 143 liquid stocks, run of 24 Dec | `-0.03R` (113) | `-0.36R` (53) | `-0.31R` (53) |
+    | The same stocks, run again today | `-0.12R` (109) | `-0.30R` (54) | `-0.25R` (58) |
+    | 86 further stocks, today | `-0.19R` (72) | `-0.06R` (53) | `+0.08R` (55) |
+    | All 229, today | `-0.15R` (181) | `-0.18R` (107) | `-0.09R` (113) |
+
+    95% range over all 229, resampled by day: flat minus with `-0.31R` to `+0.23R`, against minus with `-0.20R` to `+0.33R`. Past Claude CONFIRMs, strong or not: flat `-0.02R` (60), against `-0.15R` (62). Higher quality did not pick winners in either direction.
+  - *Today it would have added one trade:* SHILPAMED BUY 10:01, `+0.57R`.
+  - *Hypothesis:* `ai.claude.flatNifty` and `againstNifty` trades average above 0R over 10 each. Below `-0.2R` over 10: show the owner and propose switching that one off.
+- **Change 2 (fault): a CONFIRM is no longer reused after Claude refused to re-plan the same setup** (`ClaudeVerifier.forget`). The entry is not blocked; Claude is asked again. *Check:* no `reused: true` CONFIRM after a `CLAUDE_PLAN` REJECT of the same setup in `history_events`.
+- **Change 3 (fault): a waiting pullback order is judged where the stock trades, not at its lower limit price** (VWAP, SuperTrend, opening range in `breakout-pattern-analyzer.ts`). SWIGGY would have gone on at half size. *Check:* no `COUNTER_VWAP_BIAS` on a re-planned entry whose live price is on the right side of VWAP.
+- **Tested, not changed: the gap in `chaseBlocker`** (the trigger limit is skipped when the price is at all better than the bar close; AUBANK). 429 setups that passed every rule: the 44 let through by the gap made `-0.16R`, the other 385 `-0.13R`. A minimum pullback of 0.1, 0.25 or 0.5 ATR leaves the rest at `-0.13R` every time. One bad trade, not a pattern; do not test it again without new data.
+- **Not taken from Gemini's audit:** a ₹45,000 cap on one LIVE trade (the owner decided against a cap on 24 Dec); a ban on morning shorts (shorts opened 09:30–09:45 made `+0.29R` over 26); EMA9/21 for the NIFTY and a narrower `remoteVeto` (no multi-day data yet).
+- **Dashboard (no trading rule changed):** the river on Home is live by default and replays only on a button. "Setups" replaces "Stocks" in the menu: setups on the board now, what stops each one, and every Claude answer today with its reasons, prices and result (`/api/setups`). The stock tools open from More.

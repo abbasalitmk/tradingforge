@@ -149,8 +149,8 @@ export function checkClaudePlan(
   return { ok: true, plan: { kind, entry, stop, target, rewardRisk } };
 }
 
-/** The setup with Claude's levels, ready for `decide` and the normal entry path. */
-export function replannedSetup(s: LiveSetup, p: CheckedPlan): LiveSetup {
+/** The setup with Claude's levels, ready for `decide` and the normal entry path. `price`: where the stock trades now. */
+export function replannedSetup(s: LiveSetup, p: CheckedPlan, price: number): LiveSetup {
   const { needsClaudeConfirm: _n, confirmFor: _c, contextBlocked: _x, levelsBlocked: _l, ...rest } = s;
   return {
     ...rest,
@@ -162,7 +162,7 @@ export function replannedSetup(s: LiveSetup, p: CheckedPlan): LiveSetup {
     target: p.target,
     rewardRisk: p.rewardRisk,
     votes: s.votes.map((v) => (v.strategyId === s.primaryStrategyId && v.signal
-      ? { ...v, signal: { ...v.signal, entry: rupeesToPaise(p.entry), stopLoss: rupeesToPaise(p.stop), target: rupeesToPaise(p.target) } }
+      ? { ...v, signal: { ...v.signal, entry: rupeesToPaise(p.entry), stopLoss: rupeesToPaise(p.stop), target: rupeesToPaise(p.target), indicators: { ...v.signal.indicators, livePrice: price } } }
       : v)),
   };
 }

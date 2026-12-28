@@ -71,9 +71,9 @@ describe('replannedSetup', () => {
       levelsBlocked: true, confirmFor: ['FLAT_NIFTY'], needsClaudeConfirm: true, quality: 80,
       votes: [{ strategyId: 'A', signal: { entry: 100300, stopLoss: 100000, target: 100600, atr: 4 } }, { strategyId: 'B', signal: { entry: 1 } }],
     } as unknown as LiveSetup;
-    const r = replannedSetup(s, { kind: 'NOW', entry: 1000, stop: 991, target: 1016, rewardRisk: 1.78 });
+    const r = replannedSetup(s, { kind: 'NOW', entry: 1000, stop: 991, target: 1016, rewardRisk: 1.78 }, 1003);
     expect(r).toMatchObject({ entry: 1000, barCloseEntry: 1000, signalEntry: 1000, stopLoss: 991, target: 1016, rewardRisk: 1.78, quality: 80 });
-    expect(r.votes[0]!.signal).toMatchObject({ entry: 100000, stopLoss: 99100, target: 101600, atr: 4 });
+    expect(r.votes[0]!.signal).toMatchObject({ entry: 100000, stopLoss: 99100, target: 101600, atr: 4, indicators: { livePrice: 1003 } });
     expect(r.votes[1]!.signal).toMatchObject({ entry: 1 });
     expect(r.levelsBlocked).toBeUndefined();
     expect(r.needsClaudeConfirm).toBeUndefined();

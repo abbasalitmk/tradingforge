@@ -68,6 +68,27 @@ describe('BreakoutPatternAnalyzer (free-breakout-pattern-v1)', () => {
   });
 });
 
+describe('a pullback order waiting below VWAP (28 Dec 2026, SWIGGY)', () => {
+  const model = new BreakoutPatternAnalyzer({ clock });
+  const at = (livePrice?: number, over: Partial<Signal> = {}) => {
+    const s = makeSignal({ strategyId: 'SMC_STRUCTURE_15M', entry: rupeesToPaise(1328), stopLoss: rupeesToPaise(1316), target: rupeesToPaise(1352), ...over });
+    return model.analyze(livePrice === undefined ? s : { ...s, indicators: { ...s.indicators, livePrice } });
+  };
+
+  it('is judged where the stock trades, not at the better price it waits for', () => {
+    expect(at(1334)).toMatchObject({ verdict: 'CONFIRM' });
+    expect(at(1334).riskFlags).not.toContain('COUNTER_VWAP_BIAS');
+  });
+
+  it('is still refused when the stock itself is below VWAP, and an ordinary entry as before', () => {
+    expect(at(1329)).toMatchObject({ verdict: 'REJECT' });
+    expect(at()).toMatchObject({ verdict: 'REJECT' });
+    const sell = { side: 'SELL' as const, entry: rupeesToPaise(1331), stopLoss: rupeesToPaise(1343), target: rupeesToPaise(1307), indicators: { vwap: 1330, supertrend: 1340, ema9: 1322, ema21: 1326, rsi: 42, rvol: 2 } };
+    expect(at(1325, sell)).toMatchObject({ verdict: 'CONFIRM' });
+    expect(at(1331, sell)).toMatchObject({ verdict: 'REJECT' });
+  });
+});
+
 describe('MlExpectancyAnalyzer (free-ml-expectancy-v1)', () => {
   const model = new MlExpectancyAnalyzer({ clock });
 

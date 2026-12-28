@@ -33,6 +33,9 @@ export class BreakoutPatternAnalyzer {
     const entryRs = paiseToRupees(signal.entry);
     const stopRs = paiseToRupees(signal.stopLoss);
     const targetRs = paiseToRupees(signal.target);
+    // A pullback order rests below (above, for a SELL) the market: whether the stock is on the right side of VWAP,
+    // SuperTrend and the opening range is judged where it trades now, not at the better price the order waits for.
+    const placeRs = signal.indicators['livePrice'] ?? entryRs;
 
     // 1. Breakout Geometry Sanity
     const orbHigh = signal.indicators['orbHigh'];
@@ -47,9 +50,9 @@ export class BreakoutPatternAnalyzer {
 
     const isOrbStrategy = signal.strategyId === undefined || signal.strategyId.startsWith('ORB_');
     if (signal.style === 'INTRADAY' && isOrbStrategy && orbHigh && orbLow) {
-      if (isLong && entryRs <= orbHigh) {
+      if (isLong && placeRs <= orbHigh) {
         flags.push('INSIDE_RANGE_ENTRY');
-      } else if (!isLong && entryRs >= orbLow) {
+      } else if (!isLong && placeRs >= orbLow) {
         flags.push('INSIDE_RANGE_ENTRY');
       } else {
         patterns.push(isLong ? 'DECISIVE_ORB_BULL_BREAKOUT' : 'DECISIVE_ORB_BEAR_BREAKDOWN');
@@ -59,10 +62,10 @@ export class BreakoutPatternAnalyzer {
     // 2. VWAP Relationship (counter-trend strategies intentionally fade stretched moves toward VWAP)
     const vwap = signal.indicators['vwap'];
     if (!isCounterTrend && vwap && vwap > 0) {
-      const vwapDistancePct = Math.abs(entryRs - vwap) / vwap;
-      if (isLong && entryRs < vwap) {
+      const vwapDistancePct = Math.abs(placeRs - vwap) / vwap;
+      if (isLong && placeRs < vwap) {
         flags.push('COUNTER_VWAP_BIAS');
-      } else if (!isLong && entryRs > vwap) {
+      } else if (!isLong && placeRs > vwap) {
         flags.push('COUNTER_VWAP_BIAS');
       } else if (vwapDistancePct > 0.04) {
         flags.push('OVERSTRETCHED_FROM_VWAP');
@@ -77,9 +80,9 @@ export class BreakoutPatternAnalyzer {
     const emaSlow = signal.indicators['ema21'] ?? signal.indicators['emaSlow'];
 
     if (!isCounterTrend && supertrend && supertrend > 0) {
-      if (isLong && entryRs < supertrend) {
+      if (isLong && placeRs < supertrend) {
         flags.push('AGAINST_SUPERTREND');
-      } else if (!isLong && entryRs > supertrend) {
+      } else if (!isLong && placeRs > supertrend) {
         flags.push('AGAINST_SUPERTREND');
       } else {
         patterns.push('SUPERTREND_CONVERGENCE');

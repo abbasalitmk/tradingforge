@@ -366,10 +366,12 @@ export const CLAUDE_REUSE_MS = 5 * 60_000;
 /** Stops up to this % of price are the engine's normal stop (floor 0.85%), never too wide. */
 export const NORMAL_STOP_MAX_PCT = 1.2;
 
+const setupPrefix = (x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId'>): string => `${x.symbol}|${x.side}|${x.strategyId}|`;
+
 /** One answer per setup: same symbol, side, strategy, stop and target, entry within ~0.25%. */
 export function claudeSetupKey(x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId' | 'entry' | 'stop' | 'target'>): string {
   const bucket = x.entry > 0 ? Math.round(Math.log(x.entry) / Math.log(1.0025)) : 0;
-  return `${x.symbol}|${x.side}|${x.strategyId}|${r2(x.stop)}|${r2(x.target)}|${bucket}`;
+  return `${setupPrefix(x)}${r2(x.stop)}|${r2(x.target)}|${bucket}`;
 }
 
 /**
@@ -452,6 +454,8 @@ export class ClaudeVerifier {
   private readonly recent = new Map<string, { at: number; decision: ClaudeDecision }>();
   private readonly inFlight = new Map<string, Promise<ClaudeDecision>>();
   private readonly plans = new Map<string, { at: number; decision: Promise<ClaudePlanDecision> }>();
+  /** When each setup was last forgotten (`forget`): an answer asked for before that is not saved. */
+  private readonly forgotten = new Map<string, number>();
   private day = '';
   private calls = 0;
   private reusedCount = 0;
@@ -494,11 +498,21 @@ export class ClaudeVerifier {
     this.inFlight.set(key, call);
     const decision = await call;
     // Only real answers are reused; a timeout is retried on the next cycle.
-    if (decision.ok) this.recent.set(key, { at: this.clock.ms(), decision });
+    if (decision.ok && !((this.forgotten.get(setupPrefix(input)) ?? -1) >= now)) this.recent.set(key, { at: this.clock.ms(), decision });
     if (this.recent.size > 500) {
       for (const [k, v] of this.recent) if (this.clock.ms() - v.at >= CLAUDE_REUSE_MS) this.recent.delete(k);
     }
     return decision;
+  }
+
+  /**
+   * Drop the saved answers on a setup, whatever its levels, so its next entry asks again. Called when Claude refuses
+   * to re-plan it: on 28 Dec 2026 AUBANK traded on a four-minute-old CONFIRM that Claude had since taken back.
+   */
+  forget(setup: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId'>): void {
+    const prefix = setupPrefix(setup);
+    for (const k of this.recent.keys()) if (k.startsWith(prefix)) this.recent.delete(k);
+    this.forgotten.set(prefix, this.clock.ms());
   }
 
   /** Better levels for a setup the engine refused over its price levels, or a REJECT. No answer means no trade. */

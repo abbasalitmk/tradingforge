@@ -313,22 +313,21 @@ export const AutoConfigSchema = z.object({
    */
   claudeReviewBlocked: z.boolean().default(true),
   /**
-   * With `marketFilter` on and the NIFTY flat (no clear direction), an equity
-   * intraday setup that passes every other rule trades only when Claude answers
-   * CONFIRM. PAPER and LIVE alike. Off: always blocked. Off by default since
-   * 24 Dec 2026 (owner): 55 sessions gave -0.36R over 57 trades before Claude,
-   * and past Claude CONFIRMs made -0.02R (60).
+   * With `marketFilter` on, the NIFTY's direction alone does not stop a STRONG
+   * equity intraday setup (quality ≥ `againstNiftyMinQuality`, no strategy
+   * against it, every other rule passed): it trades when Claude answers CONFIRM.
+   * `flatNiftyClaude`: the NIFTY has no direction; `againstNiftyClaude`: the
+   * trade is against it. PAPER and LIVE alike, normal size: half size fails
+   * `maxCostPctOfRisk` on a small account. Off: always blocked.
+   *
+   * On since 28 Dec 2026 on the owner's decision. Strong setups over 55 sessions,
+   * before Claude: 143 liquid stocks, flat -0.36R (53), against -0.31R (53), with
+   * the NIFTY -0.03R (113); 229 stocks, -0.18R (107), -0.09R (113), -0.15R (181):
+   * no proven difference. Past Claude CONFIRMs made -0.02R (60) and -0.15R (62).
+   * Judge it on `ai.claude.flatNifty` and `againstNifty` trades.
    */
-  flatNiftyClaude: z.boolean().default(false),
-  /**
-   * With `marketFilter` on, a strong equity intraday setup against the NIFTY
-   * (quality ≥ `againstNiftyMinQuality`, no strategy against it) that passes
-   * every other rule trades only when Claude answers CONFIRM (owner, 23 Dec
-   * 2026); a REJECT from the AI consensus still blocks it, as for any trade. PAPER and LIVE alike, normal size: half size
-   * fails `maxCostPctOfRisk` on a small account. Off: always blocked. Off by default since 24 Dec
-   * 2026 (owner): -0.31R over 53 trades before Claude, -0.15R (62) on past CONFIRMs.
-   */
-  againstNiftyClaude: z.boolean().default(false),
+  flatNiftyClaude: z.boolean().default(true),
+  againstNiftyClaude: z.boolean().default(true),
   againstNiftyMinQuality: z.number().int().min(0).max(100).default(75),
   /**
    * Claude re-plans an equity intraday setup that only its price levels block
@@ -621,8 +620,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   paperMirrorLive: true,
   claudeConfirmUnranked: true,
   claudeReviewBlocked: true,
-  flatNiftyClaude: false,
-  againstNiftyClaude: false,
+  flatNiftyClaude: true,
+  againstNiftyClaude: true,
   againstNiftyMinQuality: 75,
   claudeReplan: true,
   claudeReplanMaxLive: 2,
@@ -1345,7 +1344,7 @@ export interface LiveSetup extends HybridSetup {
   marketExempt?: boolean;
   /** Trades only on Claude CONFIRM; `confirmFor` says why. */
   needsClaudeConfirm?: boolean;
-  /** Led by a strategy outside the LIVE top N (`claudeConfirmUnranked`), the NIFTY is flat (`flatNiftyClaude`), or a strong setup is against it (`againstNiftyClaude`). */
+  /** Led by a strategy outside the LIVE top N (`claudeConfirmUnranked`), or a strong setup without the NIFTY's direction: flat (`flatNiftyClaude`) or against it (`againstNiftyClaude`). */
   confirmFor?: ConfirmFor[];
   /** Set only when market-context rules are ALL that blocks it: which ones (see `claudeReviewable`). */
   contextBlocked?: PaperSkip[];
@@ -1901,13 +1900,11 @@ export function decide(
     && setup.quality >= cfg.marketExemptMinQuality
     && setup.agreeing.length >= cfg.marketExemptMinAgreeing
     && setup.conflicting.length === 0;
-  // A flat NIFTY is not a trade against it: Claude's CONFIRM may let it through (LIVE rules only).
-  const flatNifty = !marketExempt && marketHit.length > 0 && setup.marketSide === null
-    && cfg.flatNiftyClaude && ctx.mode === 'LIVE' && route === 'EQ_INTRADAY';
-  // A strong setup against the NIFTY needs the AI consensus and Claude both to CONFIRM (LIVE rules only).
-  const againstNifty = !marketExempt && marketHit.length > 0 && setup.marketSide != null && setup.marketSide !== setup.side
-    && cfg.againstNiftyClaude && ctx.mode === 'LIVE' && route === 'EQ_INTRADAY'
+  // The NIFTY alone does not stop a strong setup that Claude confirms (LIVE's rules; unknown NIFTY data still blocks).
+  const strongForClaude = !marketExempt && marketHit.length > 0 && ctx.mode === 'LIVE' && route === 'EQ_INTRADAY'
     && setup.quality >= cfg.againstNiftyMinQuality && setup.conflicting.length === 0;
+  const flatNifty = strongForClaude && cfg.flatNiftyClaude && setup.marketSide === null;
+  const againstNifty = strongForClaude && cfg.againstNiftyClaude && setup.marketSide != null && setup.marketSide !== setup.side;
   if (!marketExempt && !flatNifty && !againstNifty) context('MARKET', marketHit);
   context('REL_STRENGTH', marketBlockers(setup, target, { ...filterCfg, marketFilter: false }));
   context('ENTRY_LOCATION', [entryLocationBlocker(setup, filterCfg)]);
