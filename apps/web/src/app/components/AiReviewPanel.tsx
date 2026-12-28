@@ -97,6 +97,7 @@ export default function AiReviewPanel({
   entries,
   remoteModels = [],
   health = [],
+  paperAsLive = false,
 }: {
   engineLabel: string;
   engineMode?: string;
@@ -104,6 +105,8 @@ export default function AiReviewPanel({
   remoteModels?: string[];
   /** Each external model's last request. */
   health?: AiModelHealth[];
+  /** PAPER runs under LIVE's rules, so it asks the same models and obeys them. */
+  paperAsLive?: boolean;
 }) {
   const [filter, setFilter] = useState<ModeFilter>(engineMode === 'LIVE' ? 'LIVE' : 'PAPER');
 
@@ -122,7 +125,7 @@ export default function AiReviewPanel({
     <Panel
       collapsible
       title={`${engineLabel} AI Consensus Reviews`}
-      subtitle={`3 local quantitative models${remoteModels.length ? ` + ${remoteModels.join(', ')}` : ''}. LIVE enforces REJECT/CAUTION; PAPER records zero-cost local reviews for study.`}
+      subtitle={`3 local models${remoteModels.length ? ` + ${remoteModels.join(', ')}` : ''}, asked before every entry. ${paperAsLive ? 'PAPER and LIVE alike: REJECT or CAUTION stops a trade or cuts its size' : 'LIVE: REJECT or CAUTION stops a trade or cuts its size. PAPER only records the answers'}.${engineLabel === 'Equity' ? ' Claude, in its own panel, decides last.' : ' Claude does not check F&O.'}`}
       right={
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
           <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>

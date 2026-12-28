@@ -451,8 +451,8 @@ export const AutoConfigSchema = z.object({
   aiLlmInPaper: z.boolean().default(false),
   /**
    * Claude Haiku 5.5 verifies every entry's entry price, stop and target (equity
-   * engine only; F&O ignores it). OFF, PAPER, LIVE or BOTH. REJECT blocks,
-   * CAUTION halves size; the consensus models keep running alongside.
+   * engine only; F&O ignores it). OFF, PAPER, LIVE or BOTH. REJECT blocks, and
+   * CAUTION too (`claudeCautionBlocks`); the consensus models keep running alongside.
    */
   claudeMode: z.enum(['OFF', 'PAPER', 'LIVE', 'BOTH']).default('OFF'),
   /**
@@ -460,6 +460,12 @@ export const AutoConfigSchema = z.object({
    * so `claudeStudy` / the filter study measure whether Claude's rejects really lose.
    */
   claudeEnforcePaper: z.boolean().default(true),
+  /**
+   * Claude's CAUTION is no trade, as it already was for a strategy outside the LIVE top N; off: it halves the size.
+   * To 28 Dec 2026, traded: CAUTION `-0.27R` (11), CONFIRM `+0.24R` (16); 459 replayed setups: `-0.15R` (47) against
+   * `+0.10R` (55). PAPER and LIVE alike wherever Claude's answer binds; every refusal is graded in `refused_entries`.
+   */
+  claudeCautionBlocks: z.boolean().default(true),
   /** No answer from Claude (timeout, outage, daily cap): BLOCK = no verification, no trade; ALLOW = proceed on the other models. */
   claudeOnError: z.enum(['BLOCK', 'ALLOW']).default('BLOCK'),
   /**
@@ -661,6 +667,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   aiLlmInPaper: false,
   claudeMode: 'OFF',
   claudeEnforcePaper: true,
+  claudeCautionBlocks: true,
   claudeOnError: 'BLOCK',
   exitMode: 'TRAIL_R',
   trailStartR: 1.0,
@@ -1096,6 +1103,14 @@ export function claudeRules(
   };
 }
 
+/** Whether Claude's answer to an entry check stops the trade. `mustConfirm`: the setup trades only on a CONFIRM. */
+export function claudeStops(
+  verdict: 'CONFIRM' | 'CAUTION' | 'REJECT', enforced: boolean, mustConfirm: boolean, cfg: Pick<AutoConfig, 'claudeCautionBlocks'>,
+): boolean {
+  if (verdict === 'CONFIRM') return false;
+  return mustConfirm || (enforced && (verdict === 'REJECT' || cfg.claudeCautionBlocks));
+}
+
 /** Whether a closed trade counts toward the LIVE ranking under `cfg` (see `rankLiveEligibleOnly`). */
 export function rankEligible(
   paperSkipped: readonly string[] | undefined,
@@ -1326,6 +1341,8 @@ export interface LiveSetup extends HybridSetup {
   readonly dayRangePos?: number | null;
   /** Today's 09:15–10:15 high−low over the prior daily ATR; null until that hour has closed. */
   readonly morningRangeAtr?: number | null;
+  /** Today's traded volume over this stock's usual volume by the same time (prior sessions held, about 5); recorded and shown, no rule reads it. */
+  readonly relVolume?: number | null;
   /** Reason string when today's bars show two-sided chop (repeated VWAP whipsaw or dual ORB failure); null otherwise. */
   readonly twoSidedChopReason?: string | null;
   /** % of liquid same-sector NSE peers trading green today (0–100); null when sector/breadth unknown. */
@@ -2264,6 +2281,31 @@ export function morningRangeAtr(closed: readonly Candle[], todayKey: string, dai
   return (Math.max(...first.map((c) => c.high)) - Math.min(...first.map((c) => c.low))) / dailyAtr;
 }
 
+/** Fewer prior sessions than this say little about what is usual. */
+const REL_VOLUME_MIN_SESSIONS = 3;
+
+/**
+ * Today's volume so far over the stock's average by the same time of day (1 = usual, 2 = twice), from
+ * closed 5-min bars; null with too few prior sessions. 28 Dec 2026 study, 46 sessions, 16,384 setups:
+ * below 0.7 `-0.27R`, above 2.5 `-0.12R`, in steps and in both halves; among setups that passed every
+ * rule it did not separate, so it is only recorded and shown.
+ */
+export function relativeVolume(closed: readonly Candle[], todayKey: string): number | null {
+  const byDay = new Map<string, Candle[]>();
+  for (const c of closed) {
+    const day = istDateKey(new Date(c.ts));
+    const bars = byDay.get(day);
+    if (bars) bars.push(c); else byDay.set(day, [c]);
+  }
+  const today = byDay.get(todayKey);
+  if (!today) return null;
+  const upTo = istMinutes(new Date(today[today.length - 1]!.ts));
+  const sum = (bars: readonly Candle[]): number => bars.reduce((n, c) => (istMinutes(new Date(c.ts)) <= upTo ? n + c.volume : n), 0);
+  const prior = [...byDay].filter(([day]) => day < todayKey).map(([, bars]) => sum(bars)).filter((v) => v > 0);
+  if (prior.length < REL_VOLUME_MIN_SESSIONS) return null;
+  return sum(today) / (prior.reduce((a, b) => a + b, 0) / prior.length);
+}
+
 /**
  * Detects two-sided intraday chop on today's closed 5-min bars (Gujral & Vaidya §1/§11/§13):
  *  1) Price closed on opposite sides of session VWAP >= 4 times within the last 12 bars; OR
@@ -2618,6 +2660,7 @@ export class LiveAnalyzer {
           ...(marketSide !== undefined ? { marketSide } : {}),
           dayRangePos: s.style === 'INTRADAY' ? dayPos : null,
           morningRangeAtr: s.style === 'INTRADAY' ? morningRangeAtr(closed, todayKey, dAtr) : null,
+          relVolume: s.style === 'INTRADAY' ? relativeVolume(closed, todayKey) : null,
           twoSidedChopReason: s.style === 'INTRADAY' ? twoSidedChopReason(closed, todayKey) : null,
           sectorGreenPct: s.style === 'INTRADAY' && t.sector ? (this.src.sectorBreadth?.(t.sector)?.greenPct ?? null) : null,
           dailyAtr: dAtr,

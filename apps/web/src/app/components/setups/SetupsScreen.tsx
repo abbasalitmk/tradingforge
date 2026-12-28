@@ -44,7 +44,7 @@ function LiveRow({ s, open, onToggle, onClaude }: { s: LiveSetupView; open: bool
       {open && (
         <div className="su-more">
           <Levels x={s} />
-          <p>{s.strategy}. Quality {s.quality}. On the board since {clock(s.since)}.</p>
+          <p>{s.strategy}. Quality {s.quality}. On the board since {clock(s.since)}.{s.volume && ` ${s.volume}.`}</p>
           {s.rules.length > 0 && (
             <>
               <h3>What stops it</h3>

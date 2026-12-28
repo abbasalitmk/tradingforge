@@ -10,6 +10,8 @@ export interface ClaudeSettings {
   claudeMode: ClaudeMode;
   claudeEnforcePaper: boolean;
   claudeOnError: 'BLOCK' | 'ALLOW';
+  /** CAUTION is no trade; off: it halves the size. */
+  claudeCautionBlocks: boolean;
 }
 
 /** Today's Claude Haiku usage, from the engine's `ClaudeVerifier.stats()`. */
@@ -149,7 +151,8 @@ function Result({ e }: { e: ClaudeLogEntry }) {
 }
 
 const sameSettings = (a: ClaudeSettings, b: ClaudeSettings): boolean =>
-  a.claudeMode === b.claudeMode && a.claudeEnforcePaper === b.claudeEnforcePaper && a.claudeOnError === b.claudeOnError;
+  a.claudeMode === b.claudeMode && a.claudeEnforcePaper === b.claudeEnforcePaper && a.claudeOnError === b.claudeOnError
+  && a.claudeCautionBlocks === b.claudeCautionBlocks;
 
 /**
  * Claude Haiku 5.5 entry verification for the Equity engine: its own on/off
@@ -163,6 +166,7 @@ export default function ClaudePanel({
   study = [],
   studyLive = [],
   engineMode,
+  paperAsLive = false,
   onSaved,
   onToast,
 }: {
@@ -173,6 +177,8 @@ export default function ClaudePanel({
   /** Only trades LIVE's other filters would have taken: what Claude would actually decide in LIVE. */
   studyLive?: ClaudeStudyRow[];
   engineMode?: string;
+  /** PAPER runs under LIVE's rules: with Claude on for LIVE it checks and decides PAPER entries too. */
+  paperAsLive?: boolean;
   onSaved: () => void;
   onToast: (msg: string, kind?: 'ok' | 'error') => void;
 }) {
@@ -186,7 +192,7 @@ export default function ClaudePanel({
     if (!settings) return;
     setForm((f) => (f === null || (server.current && sameSettings(f, server.current)) ? settings : f));
     server.current = settings;
-  }, [settings?.claudeMode, settings?.claudeEnforcePaper, settings?.claudeOnError]);
+  }, [settings?.claudeMode, settings?.claudeEnforcePaper, settings?.claudeOnError, settings?.claudeCautionBlocks]);
 
   const dirty = form !== null && server.current !== null && !sameSettings(form, server.current);
 
@@ -197,10 +203,11 @@ export default function ClaudePanel({
       claudeMode: form.claudeMode,
       claudeEnforcePaper: form.claudeEnforcePaper,
       claudeOnError: form.claudeOnError,
+      claudeCautionBlocks: form.claudeCautionBlocks,
     });
     setSaving(false);
     if (!r.ok) return onToast(`Claude settings NOT saved: ${r.error}`, 'error');
-    server.current = { claudeMode: r.data.claudeMode, claudeEnforcePaper: r.data.claudeEnforcePaper, claudeOnError: r.data.claudeOnError };
+    server.current = { claudeMode: r.data.claudeMode, claudeEnforcePaper: r.data.claudeEnforcePaper, claudeOnError: r.data.claudeOnError, claudeCautionBlocks: r.data.claudeCautionBlocks };
     setForm(server.current);
     onSaved();
     onToast(`✓ Claude verification: ${MODE_LABEL[r.data.claudeMode]} — applied from the next entry`);
@@ -209,6 +216,7 @@ export default function ClaudePanel({
   const shown = entries.filter((e) => inFilter(e, filter));
   const count = (v: ClaudeLogEntry['verdict']) => shown.filter((e) => e.verdict === v).length;
   const active = server.current?.claudeMode ?? 'OFF';
+  const coversPaper = (m: ClaudeMode): boolean => paperAsLive && m === 'LIVE';
 
   return (
     <Panel
@@ -216,7 +224,7 @@ export default function ClaudePanel({
       defaultOpen
       collapseKey="equity:claude-top"
       title="Claude Haiku 5.5 Verification"
-      subtitle="Checks every equity entry's entry price, stop loss and target against the last hour of 5-min bars and the market before the order. REJECT blocks, CAUTION halves size. When only the price levels block a setup, Claude may plan a new entry, stop and target, which must pass every rule again. The consensus models keep running alongside. F&O is never checked."
+      subtitle="Checks every equity entry's entry price, stop loss and target against the last hour of 5-min bars and the market before the order. Only CONFIRM trades: REJECT blocks, and CAUTION too while that switch is on. When only the price levels block a setup, Claude may plan a new entry, stop and target, which must pass every rule again. The consensus models keep running alongside. F&O is never checked."
       right={
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
           {(['LIVE', 'PAPER', 'REVIEW', 'ALL'] as const).map((m) => (
@@ -233,12 +241,18 @@ export default function ClaudePanel({
           {(['OFF', 'PAPER', 'LIVE', 'BOTH'] as const).map((m) => (
             <Chip key={m} on={form.claudeMode === m} onClick={() => setForm({ ...form, claudeMode: m })}
               title={m === 'OFF' ? 'Claude is never called' : `Claude verifies every ${m === 'BOTH' ? 'PAPER and LIVE' : m} equity entry before the order`}>
-              {MODE_LABEL[m]}
+              {coversPaper(m) ? 'LIVE, and PAPER as LIVE' : MODE_LABEL[m]}
             </Chip>
           ))}
-          <Chip on={form.claudeEnforcePaper} onClick={() => setForm({ ...form, claudeEnforcePaper: !form.claudeEnforcePaper })}
-            title="On: Claude's REJECT/CAUTION blocks or halves PAPER trades too. Off: PAPER trades anyway, tagged CLAUDE_REJECT, so the filter study measures whether Claude's rejects really lose. LIVE always obeys Claude">
-            Enforce in PAPER {form.claudeEnforcePaper ? 'on' : 'off'}
+          {!(paperAsLive && (form.claudeMode === 'LIVE' || form.claudeMode === 'BOTH')) && (
+            <Chip on={form.claudeEnforcePaper} onClick={() => setForm({ ...form, claudeEnforcePaper: !form.claudeEnforcePaper })}
+              title="On: Claude's REJECT/CAUTION blocks or halves PAPER trades too. Off: PAPER trades anyway, tagged CLAUDE_REJECT, so the filter study measures whether Claude's rejects really lose. LIVE always obeys Claude">
+              Enforce in PAPER {form.claudeEnforcePaper ? 'on' : 'off'}
+            </Chip>
+          )}
+          <Chip on={form.claudeCautionBlocks} onClick={() => setForm({ ...form, claudeCautionBlocks: !form.claudeCautionBlocks })}
+            title="On: when Claude is not sure (CAUTION), there is no trade. Off: a strategy in the top list trades at half size on CAUTION. Up to 28 Dec CAUTION trades lost 0.27R each (11), CONFIRM trades made 0.24R (16)">
+            Claude not sure: {form.claudeCautionBlocks ? 'no trade' : 'half size'}
           </Chip>
           <Chip on={form.claudeOnError === 'BLOCK'} onClick={() => setForm({ ...form, claudeOnError: form.claudeOnError === 'BLOCK' ? 'ALLOW' : 'BLOCK' })}
             title="When Claude cannot answer (timeout, outage, daily call cap). Block: no verification, no trade. Allow: trade on the other models">
@@ -255,7 +269,7 @@ export default function ClaudePanel({
         <Note kind="danger">ANTHROPIC_API_KEY is not set on the engine, so Claude cannot verify entries.</Note>
       ) : (
         <Note kind={stats?.errors ? 'warn' : 'muted'}>
-          {active === 'OFF' ? 'Off — no entries are sent to Claude.' : `Verifying ${MODE_LABEL[active]} equity entries.`}
+          {active === 'OFF' ? 'Off — no entries are sent to Claude.' : `Claude decides last on every ${active === 'BOTH' || coversPaper(active) ? 'PAPER and LIVE' : active} equity entry.`}
           {stats && ` Today: ${stats.calls}/${stats.maxCallsPerDay} calls${stats.reused ? ` (+${stats.reused} reused)` : ''} · $${stats.costUsd.toFixed(4)}${stats.avgLatencyMs !== null ? ` · avg ${(stats.avgLatencyMs / 1000).toFixed(1)}s` : ''}${stats.errors ? ` · ${stats.errors} without an answer (last: ${stats.lastError})` : ''}`}
         </Note>
       )}

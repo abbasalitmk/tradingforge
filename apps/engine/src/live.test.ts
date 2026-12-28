@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target, retestLevel, equityTickPaise, levelsOnTick, claudeRules,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target, retestLevel, equityTickPaise, levelsOnTick, claudeRules, claudeStops,
 } from './live.ts';
 import { analyzeClosedTrade, ledgerFor, type TradeLogEntry } from './memory.ts';
 
@@ -1334,6 +1334,22 @@ describe('retestLevel keeps the stop floor', () => {
     expect(retestLevel('BUY', 9950, 10000, 9800, 0.85)).toBe(9950);
     expect(retestLevel('BUY', 9950, 10000, 9950, 0.85)).toBe(10000);
     expect(retestLevel('SELL', 10050, 10000, 10050, 0.85)).toBe(10000);
+  });
+});
+
+describe('claudeStops: a CAUTION from Claude is no trade', () => {
+  const on = { claudeCautionBlocks: true }, off = { claudeCautionBlocks: false };
+  it('is on by default and stops CAUTION and REJECT, never CONFIRM, where the answer binds', () => {
+    expect(DEFAULT_AUTO.claudeCautionBlocks).toBe(true);
+    expect((['CONFIRM', 'CAUTION', 'REJECT'] as const).map((v) => claudeStops(v, true, false, on))).toEqual([false, true, true]);
+  });
+  it('switched off, CAUTION trades at half size again unless the setup needs a CONFIRM', () => {
+    expect(claudeStops('CAUTION', true, false, off)).toBe(false);
+    expect(claudeStops('CAUTION', false, true, off)).toBe(true);
+    expect(claudeStops('REJECT', true, false, off)).toBe(true);
+  });
+  it('only records where Claude is not enforced', () => {
+    expect((['CAUTION', 'REJECT'] as const).map((v) => claudeStops(v, false, false, on))).toEqual([false, false]);
   });
 });
 

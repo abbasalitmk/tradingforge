@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { FixedClock, type Paise } from '@tradeforger/core';
 import { evaluate, DEFAULT_LIMITS, type RiskSnapshot } from '@tradeforger/safety';
 import { pickUniverse, type QuoteLite } from '@tradeforger/strategy';
-import { decide, morningRangeAtr, twoSidedChopReason, computeSectorBreadth, AutoConfigSchema, type AutoConfig, type DecisionContext, type Target } from './live.ts';
+import { decide, morningRangeAtr, relativeVolume, twoSidedChopReason, computeSectorBreadth, AutoConfigSchema, type AutoConfig, type DecisionContext, type Target } from './live.ts';
 
 /*
  * Acceptance check of every entry filter against the AutoPilot settings the
@@ -228,6 +228,22 @@ describe('production loss limits', () => {
   it('stops new entries after the losing streak and on a stale feed', () => {
     expect(trips({ consecutiveLosses: limits.maxConsecutiveLosses })).toContain('CONSECUTIVE_LOSSES');
     expect(trips({ lastTickMs: clock.ms() - 15_000 })).toContain('FEED_STALE');
+  });
+});
+
+describe('relative volume', () => {
+  const day = (d: number, bars: number, volume: number) => Array.from({ length: bars }, (_, i) => ({
+    ts: Date.UTC(2026, 11, d, 3, 45 + 5 * i), open: 100, high: 101, low: 99, close: 100, volume,
+  }));
+  const prior = [...day(14, 75, 100), ...day(15, 75, 200), ...day(16, 75, 300)];
+
+  it('compares today with the usual volume by the same time, not the whole day', () => {
+    expect(relativeVolume([...prior, ...day(17, 6, 500)], '2026-12-17')).toBeCloseTo(2.5);
+    expect(relativeVolume([...prior, ...day(17, 6, 100)], '2026-12-17')).toBeCloseTo(0.5);
+  });
+  it('says nothing without a bar today or with fewer than three prior sessions', () => {
+    expect(relativeVolume(prior, '2026-12-17')).toBeNull();
+    expect(relativeVolume([...prior.slice(75), ...day(17, 6, 500)], '2026-12-17')).toBeNull();
   });
 });
 

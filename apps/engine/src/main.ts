@@ -38,7 +38,7 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth, claudeRules,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth, claudeRules, claudeStops,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
 import { checkClaudePlan, planLimits, replannedSetup, liveReplansUsed, planAskDue, planAsked, planRefusals, setupKey, PLAN_RETRY_MS, type CheckedPlan, type PlanAsk, type PlanRefusal } from './claude-plan.ts';
@@ -2395,6 +2395,7 @@ function historySetups(engine: EngineUnit, broker: BrokerId, results: readonly L
     context: () => ({
       route: s.route, price: a.ltp, marketSide: s.marketSide ?? null, trend15m: s.bias?.side ?? null, dailyTrend: s.dailyTrend ?? null,
       relStrengthPct: s.relStrengthPct ?? null, sectorGreenPct: s.sectorGreenPct ?? null, dayRangePos: s.dayRangePos ?? null,
+      relVolume: s.relVolume != null ? Math.round(s.relVolume * 100) / 100 : null,
       morningRangeAtr: s.morningRangeAtr ?? null, vwapStretchAtr: s.vwapStretchAtr ?? null, atr5m: s.atr ?? null, dailyAtr: s.dailyAtr ?? null,
       chop: s.twoSidedChopReason ?? null, agreeing: [...s.agreeing], conflicting: [...s.conflicting], reasons: s.reasons.slice(0, 6),
       ...(s.paperSkipped?.length ? { tags: [...s.paperSkipped] } : {}), ...(s.confirmFor?.length ? { confirmFor: [...s.confirmFor] } : {}),
@@ -2602,7 +2603,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
 
   // Claude Haiku verification (equity only): with the consensus voted and the live
   // price re-checked, Claude checks entry, stop and target against today's bars.
-  // REJECT blocks and CAUTION halves size when enforced; un-enforced PAPER tags CLAUDE_REJECT.
+  // REJECT and CAUTION block when enforced (`claudeCautionBlocks` off: CAUTION halves the size); un-enforced PAPER tags CLAUDE_REJECT.
   let claudeSkippedReject = false;
   let claudeTag = '';
   // A strategy outside the LIVE top N, a flat NIFTY, or a trade against it, goes only on Claude's CONFIRM, whatever `claudeMode` says.
@@ -2652,7 +2653,8 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       ...(s.confirmFor?.includes('FLAT_NIFTY') ? ['NIFTY has no clear direction'] : []),
       ...(againstNifty ? ['the trade is against the NIFTY'] : []),
     ].join(' and ');
-    if (cd.ok && cd.verdict !== 'CONFIRM' && (mustConfirm || (enforced && cd.blocked))) noteClaudeRefused(broker, s, `Claude ${cd.verdict}: ${cd.why}`);
+    const stops = cd.ok && claudeStops(cd.verdict, enforced, mustConfirm, engine.auto);
+    if (stops) noteClaudeRefused(broker, s, `Claude ${cd.verdict}: ${cd.why}`);
     if (mustConfirm && (!cd.ok || cd.verdict !== 'CONFIRM')) {
       return log('AI_BLOCKED', `${outside}: needs Claude CONFIRM, got ${cd.ok ? `${cd.verdict} — ${cd.why}` : `no answer (${cd.why})`}`);
     }
@@ -2666,7 +2668,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
         ? { ...aiMeta, models: { ...(aiMeta.models ?? {}), [CLAUDE_MODEL]: cd.verdict }, claude }
         : { verdict: cd.verdict, grade: null, confidence: cd.confidence, enforced, models: { [CLAUDE_MODEL]: cd.verdict }, claude };
       if (enforced) {
-        if (cd.blocked) return log('AI_BLOCKED', `Claude REJECT (${levels}${cd.codes.length ? ` · ${cd.codes.join(', ')}` : ''}): ${cd.why}`);
+        if (stops) return log('AI_BLOCKED', `Claude ${cd.verdict} (${levels}${cd.codes.length ? ` · ${cd.codes.join(', ')}` : ''}): ${cd.why}`);
         effectiveMultiplier = Math.min(effectiveMultiplier, cd.sizeMultiplier);
       } else if (cd.blocked) {
         claudeSkippedReject = true;

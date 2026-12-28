@@ -106,6 +106,7 @@ interface AutoConfig {
   claudeMode: ClaudeMode;
   claudeEnforcePaper: boolean;
   claudeOnError: 'BLOCK' | 'ALLOW';
+  claudeCautionBlocks?: boolean;
   paperRespectFilters: string[];
 }
 
@@ -771,12 +772,13 @@ export default function AutoPilot({
       {/* Claude's checks sit above the trade blotter: they decide which entries become trades. */}
       {!isFno && (
         <ClaudePanel
-          settings={live.auto ? { claudeMode: live.auto.claudeMode ?? 'OFF', claudeEnforcePaper: live.auto.claudeEnforcePaper ?? false, claudeOnError: live.auto.claudeOnError ?? 'BLOCK' } : null}
+          settings={live.auto ? { claudeMode: live.auto.claudeMode ?? 'OFF', claudeEnforcePaper: live.auto.claudeEnforcePaper ?? false, claudeOnError: live.auto.claudeOnError ?? 'BLOCK', claudeCautionBlocks: live.auto.claudeCautionBlocks ?? true } : null}
           stats={live.claude}
           entries={live.claudeLog ?? []}
           study={live.claudeStudy ?? []}
           studyLive={live.claudeStudyLive ?? []}
           engineMode={live.mode}
+          paperAsLive={live.auto?.paperMirrorLive ?? true}
           onSaved={() => void loadLive()}
           onToast={onToast}
         />
@@ -990,14 +992,22 @@ export default function AutoPilot({
                 title="Run AI consensus review before entries (always uses full remote LLMs + local models when LIVE)">
                 AI Review {draft.aiReview ? 'on' : 'off'}
               </Chip>
-              <Chip on={draft.aiEnforcePaper} onClick={() => setDraft({ ...draft, aiEnforcePaper: !draft.aiEnforcePaper })}
-                title="Off (recommended): PAPER records AI verdicts without blocking trades so you can measure AI accuracy. On: AI REJECT/CAUTION blocks or shrinks PAPER trades too">
-                Enforce AI in PAPER {draft.aiEnforcePaper ? 'on' : 'off'}
-              </Chip>
-              <Chip on={draft.aiLlmInPaper} onClick={() => setDraft({ ...draft, aiLlmInPaper: !draft.aiLlmInPaper })}
-                title="Off (recommended): PAPER uses the 3 zero-cost local models only. On: also calls remote LLM APIs (Gemini/Grok/Groq) in PAPER">
-                Remote LLMs in PAPER {draft.aiLlmInPaper ? 'on' : 'off'}
-              </Chip>
+              {draft.paperMirrorLive ? (
+                <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                  PAPER uses the same AI checks as LIVE: all models are asked and their answer counts, because “PAPER = LIVE rules” is on.
+                </span>
+              ) : (
+                <>
+                  <Chip on={draft.aiEnforcePaper} onClick={() => setDraft({ ...draft, aiEnforcePaper: !draft.aiEnforcePaper })}
+                    title="Off: PAPER records AI verdicts without blocking trades so you can measure AI accuracy. On: AI REJECT/CAUTION blocks or shrinks PAPER trades too">
+                    Enforce AI in PAPER {draft.aiEnforcePaper ? 'on' : 'off'}
+                  </Chip>
+                  <Chip on={draft.aiLlmInPaper} onClick={() => setDraft({ ...draft, aiLlmInPaper: !draft.aiLlmInPaper })}
+                    title="Off: PAPER uses the 3 zero-cost local models only. On: also asks Gemini and Groq in PAPER">
+                    Remote LLMs in PAPER {draft.aiLlmInPaper ? 'on' : 'off'}
+                  </Chip>
+                </>
+              )}
             </div>
 
           </>
@@ -1338,12 +1348,12 @@ export default function AutoPilot({
             )}
           </Panel>
         ) : (
-          <AiReviewPanel engineLabel="F&O" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} health={live.aiHealth ?? []} />
+          <AiReviewPanel engineLabel="F&O" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} health={live.aiHealth ?? []} paperAsLive={live.auto?.paperMirrorLive ?? true} />
         )}
       </div>
 
       {!isFno && (
-        <AiReviewPanel engineLabel="Equity" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} health={live.aiHealth ?? []} />
+        <AiReviewPanel engineLabel="Equity" engineMode={live.mode} entries={live.aiReviewLog ?? []} remoteModels={remoteModels} health={live.aiHealth ?? []} paperAsLive={live.auto?.paperMirrorLive ?? true} />
       )}
 
       <Panel

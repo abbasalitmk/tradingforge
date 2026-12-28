@@ -24,6 +24,8 @@ export interface LiveSetupView {
   /** Why Claude has to say yes first. */
   confirm: string[];
   since: number;
+  /** How busy the stock is against its usual day by now, in plain words; null: not known. */
+  volume: string | null;
   /** Held now, in one account or both. */
   open: Ledger[];
   /** Claude's newest answer today on this stock, side and strategy. */
@@ -74,7 +76,7 @@ export interface SetupsView {
 interface RawLive {
   symbol: string; instrumentKey: string; style: string; side: 'BUY' | 'SELL'; entry: number; stopLoss: number; target: number; rewardRisk?: number;
   quality: number; primaryStrategyId: string; eligible: boolean; blockers: string[]; marketSide?: 'BUY' | 'SELL' | null;
-  needsClaudeConfirm?: boolean; confirmFor?: string[]; stableSince?: number; generatedAt?: number;
+  needsClaudeConfirm?: boolean; confirmFor?: string[]; stableSince?: number; generatedAt?: number; relVolume?: number | null;
 }
 type RawDecision = RawClaudeEntry & {
   rewardRisk?: number; codes?: string[]; reused?: boolean; input?: string; tagged?: boolean;
@@ -136,6 +138,13 @@ function outcomeOf(e: RawDecision): DecisionOutcome {
   }
 }
 
+/** "Trading 2.3 times its usual volume": 1 is a normal day by this time. */
+export function volumeWords(r: number | null | undefined): string | null {
+  if (r == null || !(r >= 0)) return null;
+  if (r < 0.7) return `Quiet today: ${Math.round(r * 100)}% of its usual volume by now`;
+  return r < 1.5 ? 'About its usual volume today' : `Busy today: ${r.toFixed(1)} times its usual volume`;
+}
+
 /** One line per rule in plain words; the engine's texts behind it stay together. */
 export function rulesOf(blockers: readonly string[]): LiveSetupView['rules'] {
   const by = new Map<string, string[]>();
@@ -186,7 +195,7 @@ export function buildSetups(equity: RawSetups, fno: RawSetups, state: RawState, 
       strategy: nameOf(s.primaryStrategyId), quality: Math.round(s.quality), entry: s.entry, stop: s.stopLoss, target: s.target, rewardRisk: s.rewardRisk ?? 0,
       status: !s.eligible ? 'BLOCKED' : s.needsClaudeConfirm ? 'ASKS_CLAUDE' : 'READY',
       rules: rulesOf(s.blockers), confirm: (s.confirmFor ?? []).map((c) => CONFIRM_WORDS[c] ?? prettyStrategy(c)),
-      since: s.stableSince ?? s.generatedAt ?? now,
+      since: s.stableSince ?? s.generatedAt ?? now, volume: volumeWords(s.relVolume),
       open: [...new Set(held.filter((h) => h.engine === engine && h.symbol === s.symbol).map((h) => h.ledger))],
       claude: said ? { id: said.id, verdict: said.verdict, at: said.at } : null,
     };

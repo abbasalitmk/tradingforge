@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSetups, codeWords, rulesOf, sawOf, type RawSetups } from './setups.ts';
+import { buildSetups, codeWords, rulesOf, sawOf, volumeWords, type RawSetups } from './setups.ts';
 import type { RawState } from './view.ts';
 
 const NOW = Date.parse('2026-12-28T05:00:00Z'); // 10:30 IST
@@ -89,5 +89,12 @@ describe('words', () => {
     expect(codeWords('LATE_CHASE')).toBe('Entered too late');
     expect(rulesOf(["only 0.08× daily ATR of the day's range left (min 0.3)"])[0]!.name).toBe("The day's move is used up");
     expect(rulesOf(['something new'])).toEqual([{ name: 'something new', detail: '' }]);
+  });
+  it('says how busy a stock is, and nothing when it is not known', () => {
+    expect(volumeWords(0.42)).toBe('Quiet today: 42% of its usual volume by now');
+    expect(volumeWords(1.1)).toBe('About its usual volume today');
+    expect(volumeWords(2.34)).toBe('Busy today: 2.3 times its usual volume');
+    expect(volumeWords(null)).toBeNull();
+    expect(build({ setups: [setup({ relVolume: 2 })] }).live[0]!.volume).toBe('Busy today: 2.0 times its usual volume');
   });
 });
