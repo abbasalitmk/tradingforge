@@ -38,7 +38,7 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth, claudeRules, claudeStops,
+  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, compareEntries, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth, claudeRules, claudeStops,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
 import { checkClaudePlan, planLimits, replannedSetup, liveReplansUsed, planAskDue, planAsked, planRefusals, setupKey, PLAN_RETRY_MS, type CheckedPlan, type PlanAsk, type PlanRefusal } from './claude-plan.ts';
@@ -2810,11 +2810,10 @@ async function maybeActOnRanked(
 
   const isPaper = broker === 'PAPER';
   const priority = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, engine.id === 'fno' ? 'FNO' : s.style) ?? null);
-  // The LIVE top N first; a setup that needs Claude's CONFIRM only when none of theirs is eligible.
+  // The LIVE top N first; a strategy outside it only when none of theirs is eligible.
   let ranked = results
     .flatMap((a) => a.setups.filter((s) => s.eligible).map((s) => ({ a, s })))
-    .sort((x, y) => Number(Boolean(x.s.needsClaudeConfirm)) - Number(Boolean(y.s.needsClaudeConfirm))
-      || priority(y.s) - priority(x.s) || y.s.quality - x.s.quality);
+    .sort((x, y) => compareEntries(x.s, y.s, priority(x.s), priority(y.s)));
 
   if (engine.id === 'equity' && engine.auto.targetMode === 'SINGLE_STOCK' && engine.auto.targetSymbol) {
     const sym = engine.auto.targetSymbol.toUpperCase();
@@ -2985,7 +2984,7 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
       if (ltp === undefined || repriceToMarket(s, ltp).invalid) return false;
       return !claudeSaidNo(engine, s) && planAskDue(claudePlans.asks.get(planKey(broker, s)), now);
     })
-    .sort((x, y) => y.s.quality - x.s.quality)[0];
+    .sort((x, y) => compareEntries(x.s, y.s))[0];
   if (!next) return;
   const { a, s } = next;
   const key = planKey(broker, s);
@@ -4205,7 +4204,7 @@ function engineAnalysisView(eng: EngineUnit): Record<string, unknown> {
     const prio = (s: LiveSetup) => tradePriorityScore(s, ctx.strategyRank?.(s.primaryStrategyId, eng.id === 'fno' ? 'FNO' : s.style) ?? null);
     return results
       .flatMap((a) => a.setups.filter(enabledSegment))
-      .sort((x, y) => Number(y.eligible) - Number(x.eligible) || prio(y) - prio(x) || y.quality - x.quality)
+      .sort((x, y) => Number(y.eligible) - Number(x.eligible) || compareEntries(x, y, prio(x), prio(y)))
       .map((s) => {
         const parent = az.results.get(s.instrumentKey);
         return parent ? (analysisView({ ...parent, setups: [s] }) as { setups: unknown[] }).setups[0] : s;

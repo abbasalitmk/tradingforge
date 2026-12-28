@@ -4,7 +4,7 @@ import { getStrategy } from '@tradeforger/strategy';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target, retestLevel, equityTickPaise, levelsOnTick, claudeRules, claudeStops,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target, retestLevel, equityTickPaise, levelsOnTick, claudeRules, claudeStops, compareEntries,
 } from './live.ts';
 import { analyzeClosedTrade, ledgerFor, type TradeLogEntry } from './memory.ts';
 
@@ -1380,5 +1380,28 @@ describe('claudeRules: PAPER that mirrors LIVE follows Claude as LIVE does', () 
     expect(at('OFF', true).ask).toBe(false);
     expect(claudeRules({ claudeMode: 'PAPER', paperMirrorLive: true, claudeEnforcePaper: true }, 'LIVE').ask).toBe(false);
     expect(claudeRules({ claudeMode: 'LIVE', paperMirrorLive: true, claudeEnforcePaper: false }, 'LIVE')).toEqual({ ask: true, enforced: true });
+  });
+});
+
+describe('compareEntries: the LIVE top list gets the next order first', () => {
+  const s = (name: string, quality: number, confirmFor?: ('UNRANKED' | 'FLAT_NIFTY' | 'AGAINST_NIFTY' | 'SECOND_ENTRY')[]) =>
+    ({ name, quality, ...(confirmFor ? { confirmFor, needsClaudeConfirm: true } : {}) });
+  const order = (list: ReturnType<typeof s>[], score: Record<string, number> = {}) =>
+    [...list].sort((x, y) => compareEntries(x, y, score[x.name] ?? 0, score[y.name] ?? 0)).map((x) => x.name);
+
+  it('puts a top-list setup that needs Claude for the NIFTY or as a second trade before a stronger outside strategy', () => {
+    for (const why of ['FLAT_NIFTY', 'AGAINST_NIFTY', 'SECOND_ENTRY'] as const) {
+      expect(order([s('outside', 95, ['UNRANKED']), s('top', 76, [why])], { outside: 120, top: 80 })).toEqual(['top', 'outside']);
+    }
+  });
+
+  it('counts a strategy outside the list as outside whatever else needs Claude', () => {
+    expect(order([s('both', 95, ['UNRANKED', 'FLAT_NIFTY']), s('top', 76, ['FLAT_NIFTY']), s('plain', 71)])).toEqual(['plain', 'top', 'both']);
+  });
+
+  it('then takes the better score, then the better quality', () => {
+    expect(order([s('a', 90), s('b', 72)], { a: 80, b: 100 })).toEqual(['b', 'a']);
+    expect(order([s('a', 72), s('b', 90)])).toEqual(['b', 'a']);
+    expect(order([s('a', 72, ['UNRANKED']), s('b', 90, ['UNRANKED'])], { a: 99, b: 85 })).toEqual(['a', 'b']);
   });
 });

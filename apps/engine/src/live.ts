@@ -816,6 +816,25 @@ export function tradePriorityScore(
   return Math.round((setup.quality + profitAdj + rankBonus + rrBonus) * 100) / 100;
 }
 
+/** Is the setup led by a strategy outside the LIVE top list (it then trades only on Claude's CONFIRM)? */
+const outsideTopList = (s: Pick<LiveSetup, 'confirmFor'>): number => Number(s.confirmFor?.includes('UNRANKED') === true);
+
+/**
+ * Which of two setups gets the next order: the LIVE top list before every other strategy, also when a top-list
+ * setup needs Claude's CONFIRM for another reason (flat NIFTY, against it, second trade). Then setups that need
+ * no CONFIRM, then the better `score`, then the better quality. Negative: `x` first.
+ */
+export function compareEntries(
+  x: Pick<LiveSetup, 'confirmFor' | 'needsClaudeConfirm' | 'quality'>,
+  y: Pick<LiveSetup, 'confirmFor' | 'needsClaudeConfirm' | 'quality'>,
+  scoreX = 0, scoreY = 0,
+): number {
+  return outsideTopList(x) - outsideTopList(y)
+    || Number(x.needsClaudeConfirm === true) - Number(y.needsClaudeConfirm === true)
+    || scoreY - scoreX
+    || y.quality - x.quality;
+}
+
 /**
  * LIVE size for a strategy with `trades` closed LIVE-eligible trades in its
  * ranking: ¼ under 10 trades, ½ under 30, full from 30. With ₹1,000 normal risk
