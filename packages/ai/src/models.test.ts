@@ -291,15 +291,23 @@ describe('AiConsensusEngine & Multi-Model Reviewer', () => {
     // A stop of 5 ATR: the local quant model says CAUTION, the other two CONFIRM.
     const wide = (over: Partial<Signal> = {}) => makeSignal({ stopLoss: rupeesToPaise(1290), target: rupeesToPaise(1440), ...over });
 
-    it('Gemini and Groq halve the size instead of stopping the trade; without Claude they still stop it', async () => {
-      const ask = (remoteVeto: boolean) => withRemote('REJECT', (r) => r.review(wide(), { order: true, remoteVeto }));
-      expect((await ask(true)).d).toMatchObject({ verdict: 'REJECT', blocked: true });
-      expect((await ask(false)).d).toMatchObject({ verdict: 'CAUTION', blocked: false, sizeMultiplier: 0.5, agreeCount: 2, totalModels: 5 });
+    it('an objection halves the size instead of stopping the trade; without Claude it still stops it', async () => {
+      const ask = (claudeDecides: boolean) => withRemote('REJECT', (r) => r.review(wide(), { order: true, claudeDecides }));
+      expect((await ask(false)).d).toMatchObject({ verdict: 'REJECT', blocked: true });
+      expect((await ask(true)).d).toMatchObject({ verdict: 'CAUTION', blocked: false, sizeMultiplier: 0.5, agreeCount: 2, totalModels: 5 });
     });
 
-    it('a trade the local models refuse stays refused', async () => {
+    it('28 Dec 2026, SWIGGY: the local models do not stop it either where Claude decides', async () => {
+      // Thin volume and an entry on the wrong side of the VWAP: the local models alone refuse it.
+      const weak = makeSignal({ indicators: { ...makeSignal().indicators, relVolume: 0.3, rsi: 80, vwap: 1400 } });
+      const ask = (claudeDecides: boolean) => withRemote('CAUTION', (r) => r.review(weak, { order: true, claudeDecides }));
+      expect((await ask(false)).d).toMatchObject({ blocked: true });
+      expect((await ask(true)).d).toMatchObject({ verdict: 'CAUTION', blocked: false, sizeMultiplier: 0.5 });
+    });
+
+    it('levels that make no sense stay refused', async () => {
       const bad = makeSignal({ stopLoss: rupeesToPaise(1360) });
-      expect((await withRemote('CONFIRM', (r) => r.review(bad, { order: true, remoteVeto: false }))).d).toMatchObject({ blocked: true });
+      expect((await withRemote('CONFIRM', (r) => r.review(bad, { order: true, claudeDecides: true }))).d).toMatchObject({ blocked: true });
     });
 
     it('LIVE and PAPER share one answer for the same setup, whatever ids their signals carry', async () => {

@@ -74,6 +74,12 @@ export interface ClaudeEntryInput {
   readonly tags?: readonly string[];
   /** The other models' consensus, e.g. "CONFIRM A 4/5". */
   readonly consensus?: string | null;
+  /** What the strategy that found the setup saw (that one strategy only). */
+  readonly strategyWhy?: string | null;
+  /** Each other model's vote with its reason. */
+  readonly votes?: readonly ClaudeOtherVote[] | null;
+  /** A strong setup (quality, no strategy against it) in a flat NIFTY or against it: the NIFTY is then no reason to refuse. */
+  readonly strongWithoutNifty?: boolean;
   /** The strategy's closed-trade record. */
   readonly record?: { readonly trades: number; readonly expectancyR: number; readonly profitFactor: number | null } | null;
   /** The first trade on this stock today, already closed: this would be the second and last one. */
@@ -81,6 +87,11 @@ export interface ClaudeEntryInput {
   /** Recent 5-min bars, oldest first, closed bars only. */
   readonly bars: readonly ClaudeBar[];
 }
+
+export interface ClaudeOtherVote { readonly model: string; readonly verdict: 'CONFIRM' | 'CAUTION' | 'REJECT'; readonly why: string }
+
+const short = (t: string, max: number): string => t.replace(/\s+/g, ' ').trim().slice(0, max);
+const evidence = (x: ClaudeEntryInput): string[] => (x.strategyWhy || x.votes?.length ? [CLAUDE_EVIDENCE_PROMPT] : []);
 
 /** Bars sent per entry: one hour of 5-min candles is enough to judge structure and costs ~150 tokens. */
 export const CLAUDE_BARS = 12;
@@ -126,6 +137,8 @@ function entryFields(x: ClaudeEntryInput, bars: number): Record<string, unknown>
     chop: x.chop ?? null,
     tags: x.tags && x.tags.length > 0 ? x.tags : null,
     ens: x.consensus ?? null,
+    sr: x.strategyWhy ? short(x.strategyWhy, 300) : null,
+    ov: x.votes?.length ? x.votes.map((v) => [v.model, v.verdict, short(v.why, 120)]) : null,
     rec: x.record ? [x.record.trades, r2(x.record.expectancyR), x.record.profitFactor != null ? r2(x.record.profitFactor) : null] : null,
     pt: x.prior ? { d: x.prior.side, e: r2(x.prior.entry), ...(x.prior.exit !== null ? { x: r2(x.prior.exit) } : {}), ...(x.prior.resultR !== null ? { r: r2(x.prior.resultR) } : {}), ago: x.prior.minutesAgo } : null,
     b: x.bars.slice(-bars).map((b) => [r2(b.open), r2(b.high), r2(b.low), r2(b.close), Math.round(b.volume / 100) / 10]),
@@ -266,6 +279,14 @@ CONFIRM only when the bars since the first trade closed show a new and better en
 REJECT when it is the same idea again at a worse price, when the move the first trade caught is spent, or when the stock keeps turning at the same level.
 When the bars do not show it clearly, CAUTION: there is then no trade.`;
 
+/** Sent after the verify prompt only for a strong setup in a flat NIFTY or against it (owner, 28 Dec 2026). Never per-call data. */
+export const CLAUDE_STRONG_ENTRY_PROMPT = `The engine rates this setup strong: high quality and no strategy against it. The NIFTY is flat or against it, and the owner has decided that the NIFTY must not stop such a trade. This replaces what is said above about trades against the NIFTY: do not weigh mkt at all, and do not answer CAUTION because the stock's independence from the NIFTY is not clear. A weak or strong sector (sec) mostly repeats the NIFTY, so it is no reason on its own either. Do not use the codes AGAINST_MARKET and AGAINST_SECTOR.
+Judge this stock's own levels and bars. CONFIRM when the levels are sound and its bars show no concrete problem. CAUTION or REJECT only for a problem you can name in its own levels or bars: a spent or reversing move, a stop inside the last swing, a target into a level the bars just rejected, price chopping through VWAP.`;
+
+/** Sent with every setup that carries its strategy's reasons or the other models' votes (owner, 28 Dec 2026). Never per-call data. */
+export const CLAUDE_EVIDENCE_PROMPT = `Two more input keys. sr: what the strategy that found this setup saw, in its own words. ov: the other models' votes on it, [model, verdict, reason]; missing when they were not asked.
+The strategy and the engine's rules found this setup and the other models have voted. They inform you, you alone decide: after your answer none of them can stop the trade, and none of them can save it. Check what sr claims and each objection in ov against the levels and bars. When the bars bear an objection out, treat it as your own finding. When they do not, set it aside: an objection, or a majority of them, is never by itself a reason to refuse, and their agreement is never by itself a reason to CONFIRM. When you plan new levels, objections to the old entry, stop or target no longer count if your plan solves them.`;
+
 /** Cached like the verify prompt: never put per-call data here. */
 export const CLAUDE_PLAN_PROMPT = `You plan intraday equity trades for an automated NSE trading engine. A strategy found a setup, but its price levels fail the engine's rules (listed in pr). Decide whether the same trade idea, same stock and same side, is worth taking with better levels. If it is, give the entry, stop and target. If it is not, REJECT. Answer in the required JSON only.
 
@@ -381,9 +402,9 @@ export const NORMAL_STOP_MAX_PCT = 1.2;
 const setupPrefix = (x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId'>): string => `${x.symbol}|${x.side}|${x.strategyId}|`;
 
 /** One answer per setup: same symbol, side, strategy, stop and target, entry within ~0.25%; a second trade on the stock is its own question. */
-export function claudeSetupKey(x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId' | 'entry' | 'stop' | 'target' | 'prior'>): string {
+export function claudeSetupKey(x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId' | 'entry' | 'stop' | 'target' | 'prior' | 'strongWithoutNifty'>): string {
   const bucket = x.entry > 0 ? Math.round(Math.log(x.entry) / Math.log(1.0025)) : 0;
-  return `${setupPrefix(x)}${r2(x.stop)}|${r2(x.target)}|${bucket}${x.prior ? '|2nd' : ''}`;
+  return `${setupPrefix(x)}${r2(x.stop)}|${r2(x.target)}|${bucket}${x.prior ? '|2nd' : ''}${x.strongWithoutNifty ? '|strong' : ''}`;
 }
 
 /**
@@ -548,7 +569,7 @@ export class ClaudeVerifier {
     }
     if (this.calls >= this.cfg.maxCallsPerDay) return none(this.fail(`daily cap of ${this.cfg.maxCallsPerDay} calls reached`, 0).error!, 0);
     for (const [k, v] of this.plans) if (now - v.at >= CLAUDE_PLAN_REUSE_MS) this.plans.delete(k);
-    const decision = this.request(this.cfg, this.client, CLAUDE_PLAN_PROMPT, claudePlanPayload(input), PLAN_SCHEMA, 4096).then((r): ClaudePlanDecision => {
+    const decision = this.request(this.cfg, this.client, CLAUDE_PLAN_PROMPT, claudePlanPayload(input), PLAN_SCHEMA, 4096, evidence(input)).then((r): ClaudePlanDecision => {
       if (!r.ok) return none(r.failure.error!, r.failure.latencyMs);
       const p = planReplySchema.safeParse(r.raw);
       if (!p.success) return none(this.fail('schema mismatch', r.latencyMs).error!, r.latencyMs);
@@ -566,7 +587,12 @@ export class ClaudeVerifier {
   }
 
   private async ask(cfg: ClaudeVerifierConfig, client: ClaudeMessagesClient, input: ClaudeEntryInput): Promise<ClaudeDecision> {
-    const r = await this.request(cfg, client, CLAUDE_SYSTEM_PROMPT, claudeEntryPayload(input), OUTPUT_SCHEMA, 2048, input.prior ? CLAUDE_SECOND_ENTRY_PROMPT : null);
+    const extra = [
+      ...evidence(input),
+      ...(input.strongWithoutNifty ? [CLAUDE_STRONG_ENTRY_PROMPT] : []),
+      ...(input.prior ? [CLAUDE_SECOND_ENTRY_PROMPT] : []),
+    ];
+    const r = await this.request(cfg, client, CLAUDE_SYSTEM_PROMPT, claudeEntryPayload(input), OUTPUT_SCHEMA, 2048, extra);
     if (!r.ok) return r.failure;
     const parsed = replySchema.safeParse(r.raw);
     if (!parsed.success) return this.fail('schema mismatch', r.latencyMs);
@@ -580,7 +606,7 @@ export class ClaudeVerifier {
 
   /** One Messages API call; every failure is counted and named here. */
   private async request(
-    cfg: ClaudeVerifierConfig, client: ClaudeMessagesClient, system: string, content: string, schema: Record<string, unknown>, thinkingTokens = 2048, extra: string | null = null,
+    cfg: ClaudeVerifierConfig, client: ClaudeMessagesClient, system: string, content: string, schema: Record<string, unknown>, thinkingTokens = 2048, extra: readonly string[] = [],
   ): Promise<{ ok: true; raw: unknown; latencyMs: number } | { ok: false; failure: ClaudeDecision }> {
     const no = (error: string, latencyMs: number): { ok: false; failure: ClaudeDecision } => ({ ok: false, failure: this.fail(error, latencyMs) });
     this.calls++;
@@ -592,7 +618,7 @@ export class ClaudeVerifier {
           // A ~60-token JSON answer, plus room for thinking when it is on.
           max_tokens: cfg.thinking === 'off' ? 400 : thinkingTokens,
           ...(cfg.thinking === 'off' ? { thinking: { type: 'disabled' as const } } : {}),
-          system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }, ...(extra ? [{ type: 'text' as const, text: extra }] : [])],
+          system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }, ...extra.map((text) => ({ type: 'text' as const, text }))],
           messages: [{ role: 'user', content }],
           output_config: { effort: cfg.effort, format: { type: 'json_schema', schema } },
         },

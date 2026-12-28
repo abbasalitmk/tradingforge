@@ -828,7 +828,7 @@ export default function AutoPilot({
                 ['rankPriorTrades', 'Ranking: 12-month study weight (trades)', 0, 500, 1, 'the study counts as this many trades in the ranking, so a few lucky paper trades cannot outrank a year of evidence; 0 = paper only'],
                 ['liveStrongMinQuality', 'LIVE strong setup: min quality', 0, 100, 1, 'a setup this good, with the agreement below and none against, trades LIVE even outside the top N'],
                 ['marketExemptSize', 'Strong entry vs NIFTY: size multiple', 0.1, 1, 0.05, 'size of a strong entry that trades against the NIFTY direction (1 = full size)'],
-                ['againstNiftyMinQuality', 'Against NIFTY on AI + Claude CONFIRM: min quality', 0, 100, 1, 'setup quality needed before the AI consensus and Claude are asked about a trade against the NIFTY'],
+                ['againstNiftyMinQuality', 'Against NIFTY on AI + Claude CONFIRM: min quality', 0, 100, 1, 'setup quality needed before Claude is asked about a trade without or against the NIFTY direction, or a second trade on a stock'],
                 ['marketExemptMinQuality', 'Strong entry vs NIFTY: min quality', 0, 100, 1, 'setup quality at or above which the NIFTY direction alone never blocks an entry'],
                 ['marketExemptMinAgreeing', 'Strong entry vs NIFTY: strategies agreeing', 0, 10, 1, 'other strategies that must agree (none may disagree); 0 = quality alone'],
                 ['liveStrongMinAgreeing', 'LIVE strong setup: strategies agreeing', 0, 10, 1, 'other strategies that must agree for a strong setup (none may disagree)'],
@@ -871,7 +871,7 @@ export default function AutoPilot({
               </Chip>
               {draft.onePerSymbolDay && (
                 <Chip on={draft.secondEntryClaude} onClick={() => setDraft({ ...draft, secondEntryClaude: !draft.secondEntryClaude })}
-                  title={`After the first trade on a stock has closed, a strong setup (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every rule may trade once more, only if Claude answers CONFIRM. Claude is told how the first trade ended. Never a third`}>
+                  title={`After the first trade on a stock has closed, a strong setup (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every rule may trade once more, only if Claude answers CONFIRM. Claude is told how the first trade ended. Never a third. PAPER needs no Claude when Claude is off for PAPER`}>
                   Second entry on a stock: {draft.secondEntryClaude ? 'on Claude CONFIRM' : 'blocked'}
                 </Chip>
               )}
@@ -953,23 +953,23 @@ export default function AutoPilot({
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
               <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Paper &amp; Shadow:</span>
               <Chip on={draft.paperMirrorLive ?? true} onClick={() => setDraft({ ...draft, paperMirrorLive: !(draft.paperMirrorLive ?? true) })}
-                title="On: PAPER trades by LIVE's rules — every LIVE filter, the LIVE strategy list (top N, or Claude CONFIRM for others), LIVE targets, entry sessions and AI checks — but with its own virtual capital and no entry or position limits, so PAPER profit forecasts LIVE. Off: aggressive PAPER (all strategies, filters only tagged)">
+                title="On: PAPER trades by LIVE's rules — every LIVE filter, the LIVE strategy list (top N, or Claude CONFIRM for others), LIVE targets and entry sessions — but with its own virtual capital and no entry or position limits. Claude checks PAPER only when “Verify entries” includes PAPER; without it PAPER takes trades Claude would refuse in LIVE. Off: aggressive PAPER (all strategies, filters only tagged)">
                 PAPER = LIVE rules {(draft.paperMirrorLive ?? true) ? 'on' : 'off'}
               </Chip>
               <Chip on={draft.claudeConfirmUnranked ?? true} onClick={() => setDraft({ ...draft, claudeConfirmUnranked: !(draft.claudeConfirmUnranked ?? true) })}
-                title="The LIVE top N strategies trade first. A strategy outside it may still trade an equity entry when Claude answers CONFIRM (Claude is asked for it even when Claude mode is off for that broker). PAPER and LIVE alike; losing or failed strategies stay blocked">
+                title="The LIVE top N strategies trade first. A strategy outside it may still trade an equity entry when Claude answers CONFIRM (in LIVE also when Claude is off). PAPER needs no Claude when Claude is off for PAPER">
                 Outside top {draft.liveTopStrategies}: Claude CONFIRM {(draft.claudeConfirmUnranked ?? true) ? 'on' : 'off'}
               </Chip>
               <Chip on={draft.flatNiftyClaude ?? false} onClick={() => setDraft({ ...draft, flatNiftyClaude: !(draft.flatNiftyClaude ?? false) })}
-                title={`When the NIFTY has no clear direction, a strong equity setup (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every other rule trades only if Claude answers CONFIRM. PAPER and LIVE alike. Off: a flat NIFTY blocks all trend entries`}>
+                title={`When the NIFTY has no clear direction, a strong equity setup (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every other rule trades only if Claude answers CONFIRM. PAPER needs no Claude when Claude is off for PAPER. Off: a flat NIFTY blocks all trend entries`}>
                 Strong in a flat NIFTY: {(draft.flatNiftyClaude ?? false) ? 'trade on Claude CONFIRM' : 'blocked'}
               </Chip>
               <Chip on={draft.againstNiftyClaude ?? false} onClick={() => setDraft({ ...draft, againstNiftyClaude: !(draft.againstNiftyClaude ?? false) })}
-                title={`A strong equity setup against the NIFTY direction (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every other rule trades only if Claude answers CONFIRM; a REJECT from the local models still blocks it. PAPER and LIVE alike. Off: always blocked`}>
+                title={`A strong equity setup against the NIFTY direction (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every other rule trades only if Claude answers CONFIRM. PAPER needs no Claude when Claude is off for PAPER. Off: always blocked`}>
                 Strong vs NIFTY: {(draft.againstNiftyClaude ?? false) ? 'trade on Claude CONFIRM' : 'blocked'}
               </Chip>
               <Chip on={draft.claudeReplan ?? true} onClick={() => setDraft({ ...draft, claudeReplan: !(draft.claudeReplan ?? true) })}
-                title="When only the price levels block an equity setup (R:R, stop too close, entered too late), or Claude refused it, Claude may plan a pullback entry with its own stop and target, and the order waits there. The plan trades only if it passes every rule again. PAPER and LIVE alike, at most 2 LIVE orders a day">
+                title="When only the price levels block an equity setup (R:R, stop too close, entered too late), or Claude refused it, Claude may plan a pullback entry with its own stop and target, and the order waits there. The plan trades only if it passes every rule again, at most 2 LIVE orders a day. PAPER only when Claude is on for PAPER">
                 Claude re-plans levels {(draft.claudeReplan ?? true) ? 'on' : 'off'}
               </Chip>
               <Chip on={draft.claudeReviewBlocked ?? true} onClick={() => setDraft({ ...draft, claudeReviewBlocked: !(draft.claudeReviewBlocked ?? true) })}

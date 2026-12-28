@@ -177,7 +177,7 @@ export default function ClaudePanel({
   /** Only trades LIVE's other filters would have taken: what Claude would actually decide in LIVE. */
   studyLive?: ClaudeStudyRow[];
   engineMode?: string;
-  /** PAPER runs under LIVE's rules: with Claude on for LIVE it checks and decides PAPER entries too. */
+  /** PAPER runs under LIVE's rules: where Claude checks both, its answer binds PAPER as it does LIVE. */
   paperAsLive?: boolean;
   onSaved: () => void;
   onToast: (msg: string, kind?: 'ok' | 'error') => void;
@@ -216,7 +216,6 @@ export default function ClaudePanel({
   const shown = entries.filter((e) => inFilter(e, filter));
   const count = (v: ClaudeLogEntry['verdict']) => shown.filter((e) => e.verdict === v).length;
   const active = server.current?.claudeMode ?? 'OFF';
-  const coversPaper = (m: ClaudeMode): boolean => paperAsLive && m === 'LIVE';
 
   return (
     <Panel
@@ -241,10 +240,10 @@ export default function ClaudePanel({
           {(['OFF', 'PAPER', 'LIVE', 'BOTH'] as const).map((m) => (
             <Chip key={m} on={form.claudeMode === m} onClick={() => setForm({ ...form, claudeMode: m })}
               title={m === 'OFF' ? 'Claude is never called' : `Claude verifies every ${m === 'BOTH' ? 'PAPER and LIVE' : m} equity entry before the order`}>
-              {coversPaper(m) ? 'LIVE, and PAPER as LIVE' : MODE_LABEL[m]}
+              {MODE_LABEL[m]}
             </Chip>
           ))}
-          {!(paperAsLive && (form.claudeMode === 'LIVE' || form.claudeMode === 'BOTH')) && (
+          {!(paperAsLive && form.claudeMode === 'BOTH') && form.claudeMode !== 'LIVE' && (
             <Chip on={form.claudeEnforcePaper} onClick={() => setForm({ ...form, claudeEnforcePaper: !form.claudeEnforcePaper })}
               title="On: Claude's REJECT/CAUTION blocks or halves PAPER trades too. Off: PAPER trades anyway, tagged CLAUDE_REJECT, so the filter study measures whether Claude's rejects really lose. LIVE always obeys Claude">
               Enforce in PAPER {form.claudeEnforcePaper ? 'on' : 'off'}
@@ -269,7 +268,7 @@ export default function ClaudePanel({
         <Note kind="danger">ANTHROPIC_API_KEY is not set on the engine, so Claude cannot verify entries.</Note>
       ) : (
         <Note kind={stats?.errors ? 'warn' : 'muted'}>
-          {active === 'OFF' ? 'Off — no entries are sent to Claude.' : `Claude decides last on every ${active === 'BOTH' || coversPaper(active) ? 'PAPER and LIVE' : active} equity entry.`}
+          {active === 'OFF' ? 'Off — no entries are sent to Claude.' : `Claude decides last on every ${active === 'BOTH' ? 'PAPER and LIVE' : active} equity entry.${active === 'LIVE' ? ' PAPER trades without Claude.' : ''}`}
           {stats && ` Today: ${stats.calls}/${stats.maxCallsPerDay} calls${stats.reused ? ` (+${stats.reused} reused)` : ''} · $${stats.costUsd.toFixed(4)}${stats.avgLatencyMs !== null ? ` · avg ${(stats.avgLatencyMs / 1000).toFixed(1)}s` : ''}${stats.errors ? ` · ${stats.errors} without an answer (last: ${stats.lastError})` : ''}`}
         </Note>
       )}

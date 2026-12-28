@@ -19,7 +19,7 @@ import { PositionMachine, reconcile } from '@tradeforger/execution';
 import {
   StrategyManager, type AutoTradingStrategyMode, IntradayProfile, SwingProfile, StockScanner, DEFAULT_UNIVERSE,
 } from '@tradeforger/strategy';
-import { AiReviewer, ClaudeVerifier, claudeEntryPayload, claudePlanPayload, CLAUDE_MODEL, type AiDecision, type ClaudeEntryInput, type ClaudeUsage } from '@tradeforger/ai';
+import { AiReviewer, ClaudeVerifier, claudeEntryPayload, claudePlanPayload, CLAUDE_MODEL, type AiDecision, type ConsensusDecision, type ClaudeEntryInput, type ClaudeUsage } from '@tradeforger/ai';
 import {
   DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseMaster, parseEquities, FnoDesk, reanchorOptionPlan,
   pickFnoAutoUnderlyings, daysToExpiry, optionTimeStopMinutes,
@@ -2337,7 +2337,13 @@ const strategyVersionFor = (strategyId: string): string | undefined =>
   registry.approved(strategyId)?.id ?? registry.list(strategyId)[0]?.id;
 
 /** What Claude verifies an equity entry against: the setup at the live price, today's bars and context. */
-function claudeInputFor(engine: EngineUnit, broker: BrokerId, s: LiveSetup, consensus: string | null): ClaudeEntryInput {
+/** Short names for Claude: what each other model looks at. */
+const voterName = (model: string): string =>
+  model.includes('realtime-quant') ? 'geometry' : model.includes('breakout-pattern') ? 'chart pattern' : model.includes('ml-expectancy') ? 'statistics' : model.split('/').at(-1)!;
+
+const consensusText = (c: ConsensusDecision): string => `${c.verdict} ${c.consensusGrade} ${c.agreeCount}/${c.totalModels}`;
+
+function claudeInputFor(engine: EngineUnit, broker: BrokerId, s: LiveSetup, others: ConsensusDecision | null): ClaudeEntryInput {
   const ltp = lastLtp.get(s.instrumentKey);
   const priced = ltp !== undefined && ltp > 0 ? repriceToMarket(s, ltp).setup : s;
   const bars = liveBars([s.instrumentKey]).get(s.instrumentKey) ?? [];
@@ -2376,7 +2382,11 @@ function claudeInputFor(engine: EngineUnit, broker: BrokerId, s: LiveSetup, cons
     chop: s.twoSidedChopReason ?? null,
     // Under LIVE's rules PAPER only notes switched-off filters; Claude must see the same trade in both ledgers.
     tags: engine.auto.paperMirrorLive ? [] : s.paperSkipped ?? [],
-    consensus,
+    consensus: others ? consensusText(others) : null,
+    strategyWhy: s.reasons[0] ?? null,
+    votes: others ? others.votes.map((v) => ({ model: voterName(v.model), verdict: v.verdict, why: v.rationale })) : null,
+    strongWithoutNifty: s.marketSide !== s.side && s.conflicting.length === 0 && s.quality >= engine.auto.againstNiftyMinQuality
+      && (s.marketSide ? engine.auto.againstNiftyClaude : engine.auto.flatNiftyClaude),
     record: rank && rank.trades > 0 ? { trades: rank.trades, expectancyR: rank.expectancyR, profitFactor: Number.isFinite(rank.profitFactor) ? rank.profitFactor : null } : null,
     prior: first ? { side: first.side, entry: first.entry, exit: first.exit, resultR: first.resultR, minutesAgo: Math.round((clock.ms() - first.at) / 60_000) } : null,
     bars: closedBars,
@@ -2521,18 +2531,20 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   let effectiveMultiplier = 1;
   let aiMeta: ManagedPosition['aiMeta'];
   let aiSkippedReject = false;
-  let consensusLabel: string | null = null;
+  let others: ConsensusDecision | null = null;
 
   if (engine.auto.aiReview) {
     // LIVE uses full LLM + quantitative consensus; PAPER defaults to free local models unless aiLlmInPaper is on.
     // PAPER under LIVE's rules asks the same models LIVE does, so the same consensus decides.
     const useRemote = liveRules ? true : engine.auto.aiLlmInPaper;
-    // Where Claude decides next, Gemini and Groq do not stop a trade. F&O has no Claude check, so there they still can.
+    // Where Claude decides, no other model stops a trade: Claude is told what they object to. F&O has no Claude check, so there they still can.
+    // PAPER under LIVE's rules follows LIVE here too, also when Claude itself is off for PAPER.
+    const claudeBinds = (mode: 'PAPER' | 'LIVE'): boolean => claudeRules(engine.auto, mode).ask && claudeRules(engine.auto, mode).enforced;
     const claudeDecides = engine.id === 'equity' && (Boolean(plan) || s.needsClaudeConfirm === true
-      || (claudeRules(engine.auto, orderMode).ask && claudeRules(engine.auto, orderMode).enforced && engine.auto.claudeOnError === 'BLOCK'));
-    const consensus = await aiReviewer.review(lead, { remote: useRemote, order: true, remoteVeto: !claudeDecides });
+      || (engine.auto.claudeOnError === 'BLOCK' && (claudeBinds(orderMode) || (liveRules && claudeBinds('LIVE')))));
+    const consensus = await aiReviewer.review(lead, { remote: useRemote, order: true, claudeDecides });
     ai = consensus;
-    consensusLabel = `${consensus.verdict} ${consensus.consensusGrade} ${consensus.agreeCount}/${consensus.totalModels}`;
+    others = consensus;
     const enforced = liveRules || engine.auto.aiEnforcePaper;
     engine.logAiReview({
       at: clock.ms(),
@@ -2549,7 +2561,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       latencyMs: consensus.latencyMs,
       ...(consensus.noAnswer ? { noAnswer: consensus.noAnswer } : {}),
     });
-    history.step(ref, 'AI', `${consensusLabel}: ${consensus.rationale}`, {
+    history.step(ref, 'AI', `${consensusText(consensus)}: ${consensus.rationale}`, {
       verdict: consensus.verdict, grade: consensus.consensusGrade, size: consensus.sizeMultiplier, blocked: consensus.blocked, enforced, latencyMs: consensus.latencyMs,
       votes: consensus.votes.map((v) => ({ model: v.model, verdict: v.verdict, confidence: v.confidence, why: v.rationale, flags: [...v.flags] })),
       ...(consensus.noAnswer ? { noAnswer: [...consensus.noAnswer] } : {}),
@@ -2623,7 +2635,8 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   // REJECT and CAUTION block when enforced (`claudeCautionBlocks` off: CAUTION halves the size); un-enforced PAPER tags CLAUDE_REJECT.
   let claudeSkippedReject = false;
   let claudeTag = '';
-  // A strategy outside the LIVE top N, a flat NIFTY, a trade against it, or a second trade on the stock, goes only on Claude's CONFIRM, whatever `claudeMode` says.
+  // A strategy outside the LIVE top N, a flat NIFTY, a trade against it, or a second trade on the stock, goes only on Claude's CONFIRM:
+  // in LIVE whatever `claudeMode` says, in PAPER only when `claudeMode` includes PAPER (`decide` tags it otherwise).
   const mustConfirm = engine.id === 'equity' && s.needsClaudeConfirm === true;
   if (plan) {
     // Claude wrote these levels and confirmed them; asking again would only re-buy the answer.
@@ -2634,7 +2647,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       : { verdict: 'CONFIRM', grade: null, confidence: c.confidence, enforced: true, models: { [CLAUDE_MODEL]: 'CONFIRM' }, claude };
     claudeTag = ` · Claude re-planned (${plan.checked.kind === 'PULLBACK' ? 'waits for a pullback' : 'enter now'})`;
   } else if (engine.id === 'equity' && (mustConfirm || claudeRules(engine.auto, orderMode).ask)) {
-    const checked = claudeInputFor(engine, broker, s, consensusLabel);
+    const checked = claudeInputFor(engine, broker, s, others);
     const cd = await claudeVerifier.verify(checked);
     const enforced = claudeRules(engine.auto, orderMode).enforced || mustConfirm;
     claudeEntry = {
@@ -2698,6 +2711,8 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       const postClaude = postAiBlocker('post-Claude');
       if (postClaude) return log('REJECTED', postClaude);
     }
+  } else if (engine.id === 'equity' && !isLiveOrder && claudeRules(engine.auto, 'LIVE').ask) {
+    claudeTag = ' · without Claude (off for PAPER)';
   }
 
   // A strong setup trading against the NIFTY direction goes at reduced size.
@@ -2880,6 +2895,7 @@ const claudeReviews = { day: '', keys: new Set<string>(), running: false };
  */
 async function reviewBlockedWithClaude(engine: EngineUnit, broker: BrokerId, results: readonly LiveAnalysis[]): Promise<void> {
   if (engine.id !== 'equity' || !engine.auto.enabled || !engine.auto.claudeReviewBlocked) return;
+  if (broker === 'PAPER' && !claudeRules(engine.auto, 'PAPER').ask) return;
   if (!claudeVerifier.configured || claudeReviews.running || nse.closedReason()) return;
   const today = istDateKey(clock.now());
   if (claudeReviews.day !== today) {
@@ -2958,13 +2974,13 @@ function noteClaudeRefused(broker: BrokerId, s: LiveSetup, why: string): void {
  * block, or that Claude refused: an entry resting on a pullback, a stop and a
  * target (`claudeReplan`). Claude's plan trades only if it passes
  * `checkClaudePlan` and then every rule in `decide`, at the live price, and the
- * normal AI, sizing, cost and funds checks in `act`. PAPER and LIVE alike.
+ * normal AI, sizing, cost and funds checks in `act`. PAPER only when Claude is on for it.
  */
 async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: readonly LiveAnalysis[]): Promise<void> {
   const auto = engine.auto;
   if (engine.id !== 'equity' || !auto.enabled || !auto.claudeReplan || !claudeVerifier.configured) return;
   // LIVE's rules only: aggressive PAPER trades these setups anyway, tagged.
-  if (broker === 'PAPER' && !auto.paperMirrorLive) return;
+  if (broker === 'PAPER' && (!auto.paperMirrorLive || !claudeRules(auto, 'PAPER').ask)) return;
   if (pricesIncomplete(MARKET_KEY)) return;
   if (claudePlans.running.has(broker) || !engine.verdict(sharedRiskInputs(engine), broker).allowEntries) return;
   const now = clock.ms();
@@ -3004,8 +3020,6 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
   }
   const atr5m = input.atr5m;
   const problems = s.eligible ? [refusedByClaude(s)!] : [...s.blockers];
-  // Claude is asked for a little more than the rules need, so a small price move does not sink a good plan.
-  const planInput = { ...input, problems, limits: { ...limits, minStopPct: limits.minStopPct + 0.05, minRewardRisk: Math.round((limits.minRewardRisk + 0.1) * 100) / 100 } };
 
   claudePlans.running.add(broker);
   try {
@@ -3015,6 +3029,14 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
       if (used >= auto.claudeReplanMaxLive) return;
     }
     claudePlans.asks.set(key, planAsked(askedBefore, now, true));
+    // The other models vote first, so Claude knows their objections when it plans; without their answer it plans alone.
+    const lead = auto.aiReview ? s.votes.find((v) => v.strategyId === s.primaryStrategyId)?.signal : undefined;
+    const others = lead ? await aiReviewer.review(lead, { remote: true, order: true, claudeDecides: true }).catch(() => null) : null;
+    // Claude is asked for a little more than the rules need, so a small price move does not sink a good plan.
+    const planInput = {
+      ...claudeInputFor(engine, broker, s, others), problems,
+      limits: { ...limits, minStopPct: limits.minStopPct + 0.05, minRewardRisk: Math.round((limits.minRewardRisk + 0.1) * 100) / 100 },
+    };
     const cd = await claudeVerifier.plan(planInput);
     if (!cd.ok) claudePlans.asks.set(key, planAsked(askedBefore, clock.ms(), false));
     if (!cd.reused) claudePlans.total++;

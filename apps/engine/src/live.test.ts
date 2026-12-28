@@ -84,7 +84,7 @@ describe('autonomous entry decision', () => {
   });
 
   it('lets a strong setup against the NIFTY through only for Claude to CONFIRM (againstNiftyClaude)', () => {
-    const cfg = { ...on, marketFilter: true, marketStrongExempt: false, tradeSide: 'BOTH' as const, againstNiftyClaude: true, againstNiftyMinQuality: 75 };
+    const cfg = { ...on, marketFilter: true, marketStrongExempt: false, tradeSide: 'BOTH' as const, againstNiftyClaude: true, againstNiftyMinQuality: 75, claudeMode: 'BOTH' as const };
     for (const ctx of [liveOk, { ...liveOk, paperMirror: true }]) {
       expect(decide(setup({ marketSide: 'SELL' }), equity, cfg, ctx)).toMatchObject({ blockers: [], needsClaudeConfirm: true, confirmFor: ['AGAINST_NIFTY'] });
       expect(decide(setup({ side: 'SELL', stopLoss: 102, target: 96, bias: downBias, marketSide: 'BUY' }), equity, cfg, ctx)).toMatchObject({ blockers: [], confirmFor: ['AGAINST_NIFTY'] });
@@ -101,6 +101,32 @@ describe('autonomous entry decision', () => {
     }
   });
 
+  it('PAPER trades them without Claude when Claude is off for PAPER, tagged so they stay out of the LIVE ranking (owner, 28 Dec 2026)', () => {
+    const cfg = { ...on, marketFilter: true, marketStrongExempt: false, againstNiftyClaude: true, flatNiftyClaude: true, secondEntryClaude: true, claudeConfirmUnranked: true, againstNiftyMinQuality: 75, claudeMode: 'LIVE' as const };
+    const mirrored = { ...liveOk, paperMirror: true };
+    const second = { tradedToday: () => true, tradesToday: () => 1 };
+    const cases = [
+      [setup({ marketSide: 'SELL' }), {}, 'AGAINST_NIFTY', ['MARKET']],
+      [setup({ marketSide: null }), {}, 'FLAT_NIFTY', ['MARKET']],
+      [setup({ quality: 80 }), second, 'SECOND_ENTRY', ['REENTRY']],
+      [setup(), { approved: () => false, paperLive: () => false }, 'UNRANKED', []],
+    ] as const;
+    for (const [s, extra, why, tags] of cases) {
+      const d = decide(s, equity, cfg, { ...mirrored, ...extra });
+      expect(d).toMatchObject({ blockers: [], confirmFor: [why] });
+      expect(d.needsClaudeConfirm).toBeUndefined();
+      expect((d.paperSkipped ?? []).filter((t) => t === 'MARKET' || t === 'REENTRY')).toEqual(tags);
+      expect(rankEligible(d.paperSkipped, { ...cfg, rankLiveEligibleOnly: true })).toBe(tags.length === 0);
+      // LIVE still waits for Claude's CONFIRM, untagged.
+      const live = decide(s, equity, cfg, { ...liveOk, ...extra });
+      expect(live).toMatchObject({ blockers: [], needsClaudeConfirm: true, confirmFor: [why] });
+      expect(live.paperSkipped).toBeUndefined();
+    }
+    // The rules themselves still bind in PAPER.
+    expect(decide(setup({ marketSide: 'SELL', quality: 74 }), equity, cfg, mirrored).blockers.join()).toContain('NIFTY is falling');
+    expect(decide(setup({ marketSide: 'SELL', rewardRisk: 1.4 }), equity, cfg, mirrored).blockers).toEqual(['R:R 1.40 < 1.7']);
+  });
+
   it('has both NIFTY exceptions on by default, for strong setups only (owner, 28 Dec 2026)', () => {
     expect(DEFAULT_AUTO).toMatchObject({ marketFilter: true, marketStrongExempt: false, flatNiftyClaude: true, againstNiftyClaude: true, againstNiftyMinQuality: 75 });
     const { flatNiftyClaude: _f, againstNiftyClaude: _a, ...saved } = DEFAULT_AUTO;
@@ -108,7 +134,7 @@ describe('autonomous entry decision', () => {
   });
 
   it('lets a strong setup in a flat NIFTY through only for Claude to CONFIRM (flatNiftyClaude)', () => {
-    const cfg = { ...on, marketFilter: true, marketStrongExempt: false, flatNiftyClaude: true };
+    const cfg = { ...on, marketFilter: true, marketStrongExempt: false, flatNiftyClaude: true, claudeMode: 'BOTH' as const };
     for (const ctx of [liveOk, { ...liveOk, paperMirror: true }]) {
       const flat = decide(setup({ marketSide: null }), equity, cfg, ctx);
       expect(flat).toMatchObject({ blockers: [], needsClaudeConfirm: true, confirmFor: ['FLAT_NIFTY'] });
@@ -1367,11 +1393,11 @@ describe('claudeStops: a CAUTION from Claude is no trade', () => {
   });
 });
 
-describe('claudeRules: PAPER that mirrors LIVE follows Claude as LIVE does', () => {
+describe('claudeRules: `claudeMode` decides for each ledger', () => {
   const at = (claudeMode: 'OFF' | 'PAPER' | 'LIVE' | 'BOTH', paperMirrorLive: boolean, claudeEnforcePaper = false) =>
     claudeRules({ claudeMode, paperMirrorLive, claudeEnforcePaper }, 'PAPER');
-  it('asks and binds whatever the PAPER settings say (24 Dec 2026: mode LIVE, enforce off)', () => {
-    expect(at('LIVE', true)).toEqual({ ask: true, enforced: true });
+  it('does not ask for PAPER in mode LIVE, also under LIVE rules (owner, 28 Dec 2026); in BOTH it binds as in LIVE', () => {
+    expect(at('LIVE', true)).toEqual({ ask: false, enforced: false });
     expect(at('BOTH', true)).toEqual({ ask: true, enforced: true });
   });
   it('leaves PAPER to its own settings without the mirror, and LIVE as it was', () => {

@@ -125,7 +125,7 @@ export default function AiReviewPanel({
     <Panel
       collapsible
       title={`${engineLabel} AI Consensus Reviews`}
-      subtitle={`3 local models${remoteModels.length ? ` + ${remoteModels.join(', ')}` : ''}, asked before every entry. ${paperAsLive ? 'PAPER and LIVE alike: REJECT or CAUTION stops a trade or cuts its size' : 'LIVE: REJECT or CAUTION stops a trade or cuts its size. PAPER only records the answers'}.${engineLabel === 'Equity' ? ' Claude, in its own panel, decides last.' : ' Claude does not check F&O.'}`}
+      subtitle={`3 local models${remoteModels.length ? ` + ${remoteModels.join(', ')}` : ''}, asked before every entry. ${engineLabel === 'Equity' ? 'Where Claude decides, their objection halves the size but does not stop the trade: Claude gets their answers and has the last word' : `${paperAsLive ? 'PAPER and LIVE alike' : 'LIVE'}: REJECT or CAUTION stops a trade or cuts its size. Claude does not check F&O`}.${paperAsLive ? '' : ' PAPER only records the answers.'}`}
       right={
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
           <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>

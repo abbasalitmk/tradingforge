@@ -3,7 +3,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { FixedClock } from '@tradeforger/core';
 import {
   ClaudeVerifier, claudeAppliesTo, claudeEntryPayload, claudeSetupKey, decisionOf,
-  CLAUDE_MODEL, contradictedCodes, withoutContradicted, CLAUDE_REUSE_MS, CLAUDE_SECOND_ENTRY_PROMPT, CLAUDE_SYSTEM_PROMPT, CLAUDE_PLAN_PROMPT, CLAUDE_PLAN_REUSE_MS, claudePlanPayload, type ClaudeEntryInput, type ClaudePlanInput, type ClaudeMessagesClient,
+  CLAUDE_MODEL, contradictedCodes, withoutContradicted, CLAUDE_REUSE_MS, CLAUDE_SECOND_ENTRY_PROMPT, CLAUDE_STRONG_ENTRY_PROMPT, CLAUDE_EVIDENCE_PROMPT, CLAUDE_SYSTEM_PROMPT, CLAUDE_PLAN_PROMPT, CLAUDE_PLAN_REUSE_MS, claudePlanPayload, type ClaudeEntryInput, type ClaudePlanInput, type ClaudeMessagesClient,
 } from './claude.ts';
 
 const bar = (c: number) => ({ open: c - 1, high: c + 1, low: c - 2, close: c, volume: 12_345 });
@@ -172,6 +172,35 @@ describe('ClaudeVerifier', () => {
     expect(second.reused).toBe(false);
     expect((sent[1]!.system as Anthropic.TextBlockParam[]).map((b) => b.text)).toEqual([CLAUDE_SYSTEM_PROMPT, CLAUDE_SECOND_ENTRY_PROMPT]);
     expect(JSON.parse(sent[1]!.messages[0]!.content as string).pt).toEqual({ d: 'BUY', e: 995, x: 986.04, r: -1, ago: 42 });
+  });
+
+  it('tells Claude not to weigh the NIFTY on a strong setup without it, as a question of its own', async () => {
+    const { client, sent } = fakeClient(() => reply(OK));
+    const v = new ClaudeVerifier(cfg, { client, clock: clockAt() });
+    await v.verify(input);
+    expect((await v.verify({ ...input, strongWithoutNifty: true })).reused).toBe(false);
+    expect((sent[1]!.system as Anthropic.TextBlockParam[]).map((b) => b.text)).toEqual([CLAUDE_SYSTEM_PROMPT, CLAUDE_STRONG_ENTRY_PROMPT]);
+  });
+
+  it('gives Claude the finding strategy and every other vote, for an entry and for a plan', async () => {
+    const { client, sent } = fakeClient(() => reply(OK));
+    const v = new ClaudeVerifier(cfg, { client, clock: clockAt() });
+    const more = {
+      strategyWhy: 'ORB + Supertrend:  price below VWAP',
+      votes: [{ model: 'gemini', verdict: 'CONFIRM' as const, why: 'fine' }, { model: 'chart pattern', verdict: 'REJECT' as const, why: `below  VWAP ${'x'.repeat(200)}` }],
+    };
+    await v.verify({ ...input, ...more });
+    const texts = (i: number) => (sent[i]!.system as Anthropic.TextBlockParam[]).map((b) => b.text);
+    const body = (i: number) => JSON.parse(sent[i]!.messages[0]!.content as string);
+    expect(texts(0)).toEqual([CLAUDE_SYSTEM_PROMPT, CLAUDE_EVIDENCE_PROMPT]);
+    expect(body(0).sr).toBe('ORB + Supertrend: price below VWAP');
+    expect(body(0).ov[0]).toEqual(['gemini', 'CONFIRM', 'fine']);
+    expect(body(0).ov[1][2]).toMatch(/^below VWAP x+$/);
+    expect(body(0).ov[1][2]).toHaveLength(120);
+    const limits = { minStopPct: 0.9, maxStopPct: 2, minRewardRisk: 1.8, furthestTarget: 1040, maxPullback: 5 };
+    await v.plan({ ...input, ...more, problems: ['R:R 1.4 < 1.7'], limits });
+    expect(texts(1)).toEqual([CLAUDE_PLAN_PROMPT, CLAUDE_EVIDENCE_PROMPT]);
+    expect(body(1)).toMatchObject({ sr: body(0).sr, ov: body(0).ov });
   });
 
   it('28 Dec 2026, AUBANK: a CONFIRM is not reused after Claude refused to re-plan the setup', async () => {

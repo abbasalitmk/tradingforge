@@ -300,7 +300,8 @@ export const AutoConfigSchema = z.object({
   /**
    * PAPER judged by LIVE's rules (owner, 21 Dec 2026): every LIVE filter, the
    * LIVE strategy list (top N / approved / Claude override), LIVE's targets,
-   * entry sessions and AI enforcement — so PAPER P&L forecasts LIVE. PAPER
+   * entry sessions and AI enforcement — so PAPER P&L forecasts LIVE, except that
+   * Claude checks PAPER only when `claudeMode` includes it. PAPER
    * keeps its own virtual capital and its own (effectively unlimited) entry and
    * position caps. Off = the old aggressive PAPER (`paperAggressive`).
    */
@@ -308,7 +309,8 @@ export const AutoConfigSchema = z.object({
   /**
    * The LIVE top N lead first; a strategy outside it may still lead an equity
    * entry when Claude answers CONFIRM (Claude is called for it whatever
-   * `claudeMode` says). PAPER and LIVE alike. Losing (`pauseLosingStrategies`)
+   * `claudeMode` says; in PAPER only when `claudeMode` includes it, else PAPER
+   * trades it without Claude). Losing (`pauseLosingStrategies`)
    * and failed (`skipFailedStrategies`) strategies stay blocked.
    */
   claudeConfirmUnranked: z.boolean().default(true),
@@ -1122,19 +1124,16 @@ export function liveEnforcedSkips(
 }
 
 /**
- * Whether Claude is asked about an equity entry, and whether its answer binds. PAPER that
- * mirrors LIVE follows it exactly as LIVE does, whatever the PAPER settings say: with
- * `claudeMode: LIVE` saved on 24 Dec 2026, PAPER would have taken trades LIVE refuses and
- * counted them towards LIVE's top strategies.
+ * Whether Claude is asked about an equity entry, and whether its answer binds. `claudeMode`
+ * decides for each ledger: with `LIVE`, PAPER trades without Claude, also when it mirrors
+ * LIVE's other rules (owner, 28 Dec 2026). Asked in both, mirrored PAPER obeys it as LIVE does.
  */
 export function claudeRules(
   cfg: Pick<AutoConfig, 'claudeMode' | 'claudeEnforcePaper' | 'paperMirrorLive'>, orderMode: 'PAPER' | 'LIVE',
 ): { ask: boolean; enforced: boolean } {
-  const live = cfg.claudeMode === 'LIVE' || cfg.claudeMode === 'BOTH';
-  const asLive = orderMode === 'LIVE' || (cfg.paperMirrorLive && live);
   return {
-    ask: asLive ? live : cfg.claudeMode === 'PAPER' || cfg.claudeMode === 'BOTH',
-    enforced: asLive || cfg.claudeEnforcePaper,
+    ask: cfg.claudeMode === 'BOTH' || cfg.claudeMode === orderMode,
+    enforced: orderMode === 'LIVE' || cfg.claudeEnforcePaper || (cfg.paperMirrorLive && cfg.claudeMode === 'BOTH'),
   };
 }
 
@@ -1394,7 +1393,7 @@ export interface LiveSetup extends HybridSetup {
   paperSkipped?: PaperSkip[];
   /** Strong enough to trade against the NIFTY direction, at `marketExemptSize` (see `marketStrongExempt`). */
   marketExempt?: boolean;
-  /** Trades only on Claude CONFIRM; `confirmFor` says why. */
+  /** Trades only on Claude CONFIRM; `confirmFor` says why. Not set in PAPER when Claude is off for it. */
   needsClaudeConfirm?: boolean;
   /** Led by a strategy outside the LIVE top N (`claudeConfirmUnranked`), or a strong setup without the NIFTY's direction: flat (`flatNiftyClaude`) or against it (`againstNiftyClaude`), or a second entry on the stock today (`secondEntryClaude`). */
   confirmFor?: ConfirmFor[];
@@ -2035,6 +2034,11 @@ export function decide(
     && strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, strong, true).length === 0;
   if (!unranked) blockers.push(...stratBlocks);
   const confirmFor: ConfirmFor[] = [...(unranked ? ['UNRANKED' as const] : []), ...(flatNifty ? ['FLAT_NIFTY' as const] : []), ...(againstNifty ? ['AGAINST_NIFTY' as const] : []), ...(secondEntry ? ['SECOND_ENTRY' as const] : [])];
+  // PAPER with Claude switched off for it trades these without the CONFIRM. LIVE would not on the rules alone, so the
+  // NIFTY and second-entry ones are tagged and stay out of LIVE's ranking; an unranked strategy earns its place this way.
+  const withoutClaude = ctx.paperMirror === true && !claudeRules(cfg, 'PAPER').ask;
+  if (withoutClaude && (flatNifty || againstNifty)) skipped.push('MARKET');
+  if (withoutClaude && secondEntry) skipped.push('REENTRY');
   const dailyCap = paperCaps ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
   if (ctx.entriesToday >= dailyCap) blockers.push(`daily entry cap ${dailyCap} reached`);
   if (setup.style === 'INTRADAY' && route !== 'FNO' && ctx.minutesIst !== undefined && ctx.minutesIst < 565) {
@@ -2095,7 +2099,7 @@ export function decide(
   const uniqueSkipped = skipped.length > 0 ? [...new Set(skipped)] : undefined;
   return {
     route, blockers, ...(uniqueSkipped ? { paperSkipped: uniqueSkipped } : {}), ...(marketExempt ? { marketExempt } : {}),
-    ...(confirmFor.length > 0 ? { needsClaudeConfirm: true, confirmFor } : {}),
+    ...(confirmFor.length > 0 ? { ...(withoutClaude ? {} : { needsClaudeConfirm: true }), confirmFor } : {}),
     ...(contextCount > 0 && contextCount === blockers.length ? { contextBlocked: [...contextCodes] } : {}),
     ...(levelCount > 0 && levelCount === blockers.length && route === 'EQ_INTRADAY' ? { levelsBlocked: true } : {}),
   };
