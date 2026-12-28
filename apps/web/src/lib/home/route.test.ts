@@ -20,7 +20,10 @@ describe('parseRoute', () => {
 
   it('marks the right button', () => {
     expect(navOf(parseRoute('#trades'))).toBe('trades');
-    expect(navOf(parseRoute('#equity/scanner'))).toBe('stocks');
+    expect(navOf(parseRoute('#setups'))).toBe('setups');
+    expect(navOf(parseRoute('#setups/claude'))).toBe('setups');
+    // The stock tools left the menu on 28 Dec 2026; they open from More.
+    expect(navOf(parseRoute('#equity/scanner'))).toBe('more');
     expect(navOf(parseRoute('#equity/desk'))).toBe('more');
     expect(navOf(parseRoute('#system'))).toBe('more');
     expect(parseRoute('#history').view).toBe('history');

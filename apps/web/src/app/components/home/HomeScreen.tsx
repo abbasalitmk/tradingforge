@@ -118,7 +118,7 @@ export default function HomeScreen({ home, passed, error, onExit, onStop, onRese
       {home.blocked && halted.length === 0 && <div className="notice is-ask">No new trades now: {home.blocked}.</div>}
 
       <div className="home-main">
-      <Line key={`${ledger}:${home.day}`} stories={line} candidates={home.candidates} pick={pick} idle={idle} watching={home.watching} market={home.market} />
+      <Line key={`${ledger}:${home.day}`} stories={line} candidates={home.candidates} pick={pick} idle={idle} watching={home.watching} market={home.market} asOf={home.asOf} stale={error !== null} />
 
       <section className="home-day">
         <h2>Today</h2>
@@ -142,7 +142,7 @@ export default function HomeScreen({ home, passed, error, onExit, onStop, onRese
           </ul>
         )}
         {stories.length > LIST_SHORT && <button type="button" className="link" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${stories.length}`}</button>}
-        {home.claudeChecks > 0 && <button type="button" className="link" onClick={() => onOpen('equity/desk')}>Claude looked at {home.claudeChecks} setups today</button>}
+        {home.claudeChecks > 0 && <button type="button" className="link" onClick={() => onOpen('setups/claude')}>Claude looked at {home.claudeChecks} setups today</button>}
       </section>
 
       </div>

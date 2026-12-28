@@ -1,7 +1,7 @@
 /** Where the dashboard is, read from the address (`#...`), so links and the phone's back button work. */
 export type EqTab = 'desk' | 'breakouts' | 'scanner' | 'analysis' | 'lab';
 export type FnoTab = 'settings' | 'chain' | 'positions' | 'lab';
-export type View = 'home' | 'trades' | 'work' | 'more' | 'system' | 'history';
+export type View = 'home' | 'trades' | 'work' | 'more' | 'system' | 'history' | 'setups';
 
 export interface Route { view: View; engine: 'equity' | 'fno'; us: boolean; eq: EqTab; fno: FnoTab }
 
@@ -13,7 +13,7 @@ const HOME: Route = { view: 'home', engine: 'equity', us: false, eq: 'desk', fno
 export function parseRoute(hash: string): Route {
   const h = hash.replace(/^#/, '').toLowerCase();
   const [head = '', sub = ''] = h.split('/');
-  if (head === 'trades' || head === 'more' || head === 'system' || head === 'history') return { ...HOME, view: head };
+  if (head === 'trades' || head === 'more' || head === 'system' || head === 'history' || head === 'setups') return { ...HOME, view: head };
   if (head === 'us') return { ...HOME, view: 'work', us: true };
   if (head === 'fno') return { ...HOME, view: 'work', engine: 'fno', fno: FNO.includes(sub) ? (sub as FnoTab) : 'settings' };
   if (head === 'equity') return { ...HOME, view: 'work', eq: EQ.includes(sub) ? (sub as EqTab) : 'desk' };
@@ -22,8 +22,8 @@ export function parseRoute(hash: string): Route {
   return HOME;
 }
 
-export type NavId = 'home' | 'trades' | 'stocks' | 'more';
+export type NavId = 'home' | 'setups' | 'trades' | 'more';
 
-/** Looking at stocks is its own button; the rules and the lab live under More. */
+/** The stock finder, the watchlist and a single stock: one group of tabs, opened from More. */
 export const isStocks = (r: Route): boolean => r.view === 'work' && !r.us && r.engine === 'equity' && r.eq !== 'desk' && r.eq !== 'lab';
-export const navOf = (r: Route): NavId => (r.view === 'home' || r.view === 'trades' ? r.view : isStocks(r) ? 'stocks' : 'more');
+export const navOf = (r: Route): NavId => (r.view === 'home' || r.view === 'trades' || r.view === 'setups' ? r.view : 'more');

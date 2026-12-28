@@ -10,11 +10,11 @@ import TradingModeToggle from '../TradingModeToggle.tsx';
 const ICONS: Record<NavId, string> = {
   home: 'M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z',
   trades: 'M5 7h14M5 12h14M5 17h9',
-  stocks: 'M7 4v3M7 14v4M5 7h4v7H5zM17 6v3M17 16v4M15 9h4v7h-4z',
+  setups: 'M12 4a8 8 0 1 0 8 8M12 8a4 4 0 1 0 4 4M12 12l7-7',
   more: 'M5 7h9M18 7h1M5 17h1M10 17h9M16 5v4M8 15v4',
 };
 const MORE_ICON = 'M5 6h5v5H5zM14 6h5v5h-5zM5 15h5v5H5zM14 15h5v5h-5z';
-const NAV: ReadonlyArray<readonly [NavId, string]> = [['home', 'Home'], ['trades', 'Trades'], ['stocks', 'Stocks'], ['more', 'More']];
+const NAV: ReadonlyArray<readonly [NavId, string]> = [['home', 'Home'], ['setups', 'Setups'], ['trades', 'Trades'], ['more', 'More']];
 
 interface SwitchProps {
   home: HomeView | null;
@@ -104,8 +104,13 @@ const GROUPS: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, st
   ['Records', [
     ['history', 'History', 'Every stock, every setup and every trade, step by step'],
   ]],
+  ['Find stocks', [
+    ['equity/breakouts', 'Watchlist and breakouts', 'The stocks watched today, best first'],
+    ['equity/scanner', 'Market scanner', 'Search more than 500 NSE stocks'],
+    ['equity/analysis', 'One stock', 'Chart, levels and strategies for a stock you choose'],
+  ]],
   ['Autopilot', [
-    ['equity/desk', 'Stock trading rules', 'Rules, limits, Claude checks, live setups and studies'],
+    ['equity/desk', 'Stock trading rules', 'Rules, limits, Claude settings and studies'],
     ['fno/settings', 'F&O trading rules', 'Options and futures settings'],
     ['us', 'US stocks', 'Power, rules and trades'],
   ]],

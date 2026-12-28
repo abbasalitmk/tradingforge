@@ -21,6 +21,7 @@ import { isStocks, navOf, parseRoute, type EqTab, type FnoTab, type NavId } from
 
 // Panels that are not on Home load only when they are opened.
 const HistoryScreen = dynamic(() => orReload(import('./components/history/HistoryScreen.tsx')), { ssr: false, loading: Opening });
+const SetupsScreen = dynamic(() => orReload(import('./components/setups/SetupsScreen.tsx')), { ssr: false, loading: Opening });
 const UsDesk = dynamic(() => orReload(import('./components/UsDesk.tsx')), { ssr: false, loading: Opening });
 const FnoSettingsPanel = dynamic(() => orReload(import('./components/FnoSettingsPanel.tsx')), { ssr: false, loading: Opening });
 const FnoChainDesk = dynamic(() => orReload(import('./components/FnoChainDesk.tsx')), { ssr: false, loading: Opening });
@@ -749,7 +750,7 @@ export default function Dashboard() {
         onOpen={go}
         onToast={showToast}
         onStop={() => openKillModal('global')}
-        onGo={(id: NavId) => go(id === 'stocks' ? 'equity/breakouts' : id)}
+        onGo={(id: NavId) => go(id)}
         status={{ open: home?.market.open ?? false, bad: homeError !== null, label: homeError ? 'Not connected' : home?.market.label ?? '' }}
       />
 
@@ -777,12 +778,14 @@ export default function Dashboard() {
         </main>
       )}
 
+      {view === 'setups' && <main className="app-main"><SetupsScreen key={hash} claudeFirst={hash.includes('/claude')} onOpen={go} /></main>}
+
       {view === 'more' && <main className="app-main"><MoreScreen onOpen={go} /></main>}
 
       {view === 'history' && <main className="app-main"><HistoryScreen onBack={() => go('more')} /></main>}
 
       {needsState && <main className="tf-main" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {(view === 'system' || (view === 'work' && !stocksGroup)) && (
+        {(view === 'system' || view === 'work') && (
           <button type="button" className="back" onClick={() => go('more')}>
             <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M12 4l-6 6 6 6" /></svg>
             More

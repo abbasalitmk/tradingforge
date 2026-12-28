@@ -333,9 +333,9 @@ const draftOf = (a: AutoConfig): Draft => ({
   paperMirrorLive: a.paperMirrorLive ?? true,
   claudeConfirmUnranked: a.claudeConfirmUnranked ?? true,
   claudeReviewBlocked: a.claudeReviewBlocked ?? true,
-  flatNiftyClaude: a.flatNiftyClaude ?? false,
+  flatNiftyClaude: a.flatNiftyClaude ?? true,
   claudeReplan: a.claudeReplan ?? true,
-  againstNiftyClaude: a.againstNiftyClaude ?? false, againstNiftyMinQuality: a.againstNiftyMinQuality ?? 75,
+  againstNiftyClaude: a.againstNiftyClaude ?? true, againstNiftyMinQuality: a.againstNiftyMinQuality ?? 75,
   liveTopFill: a.liveTopFill ?? true,
   paperMaxEntriesPerDay: a.paperMaxEntriesPerDay ?? 1000,
   paperMaxOpenPositions: a.paperMaxOpenPositions ?? 1000,
@@ -948,11 +948,11 @@ export default function AutoPilot({
                 Outside top {draft.liveTopStrategies}: Claude CONFIRM {(draft.claudeConfirmUnranked ?? true) ? 'on' : 'off'}
               </Chip>
               <Chip on={draft.flatNiftyClaude ?? false} onClick={() => setDraft({ ...draft, flatNiftyClaude: !(draft.flatNiftyClaude ?? false) })}
-                title="When the NIFTY has no clear direction, an equity setup that passes every other rule trades only if Claude answers CONFIRM. PAPER and LIVE alike. Off: a flat NIFTY blocks all trend entries">
-                Flat NIFTY: {(draft.flatNiftyClaude ?? false) ? 'trade on Claude CONFIRM' : 'blocked'}
+                title={`When the NIFTY has no clear direction, a strong equity setup (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every other rule trades only if Claude answers CONFIRM. PAPER and LIVE alike. Off: a flat NIFTY blocks all trend entries`}>
+                Strong in a flat NIFTY: {(draft.flatNiftyClaude ?? false) ? 'trade on Claude CONFIRM' : 'blocked'}
               </Chip>
               <Chip on={draft.againstNiftyClaude ?? false} onClick={() => setDraft({ ...draft, againstNiftyClaude: !(draft.againstNiftyClaude ?? false) })}
-                title={`A strong equity setup against the NIFTY direction (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every other rule trades only if Claude answers CONFIRM; a REJECT from the AI consensus still blocks it. PAPER and LIVE alike. Off: always blocked`}>
+                title={`A strong equity setup against the NIFTY direction (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every other rule trades only if Claude answers CONFIRM; a REJECT from the local models still blocks it. PAPER and LIVE alike. Off: always blocked`}>
                 Strong vs NIFTY: {(draft.againstNiftyClaude ?? false) ? 'trade on Claude CONFIRM' : 'blocked'}
               </Chip>
               <Chip on={draft.claudeReplan ?? true} onClick={() => setDraft({ ...draft, claudeReplan: !(draft.claudeReplan ?? true) })}

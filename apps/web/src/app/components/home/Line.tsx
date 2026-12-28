@@ -2,9 +2,9 @@
 
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { DAY_END_MIN, DAY_START_MIN, STATIONS, boardAt, doneBy, phasesOf, resultsOf, stoppedAt, type Phase } from '@/lib/home/flow';
-import { HOLD_MS, launchIn, newPlayer, paceOf, step, wakeIn, type Flight } from '@/lib/home/player';
+import { HOLD_MS, endOf, launchIn, newPlayer, paceOf, step, wakeIn, type Flight } from '@/lib/home/player';
 import type { Candidate, Station, Story } from '@/lib/home/view';
-import { captionOf, clock, money, nowWords, onTrack, price, resultOf, shortName, stampOf, stopWords, tone } from './format.ts';
+import { captionOf, clock, isRunning, money, nowWords, onTrack, price, resultOf, shortName, stampOf, stopWords, tone } from './format.ts';
 
 const NAME: Record<Station, string> = { found: 'Found', rules: 'Rules', claude: 'Claude', order: 'Order', trade: 'Trade' };
 const SHORT_LABEL: Record<Station, string> = { found: 'FOUND', rules: 'RULES', claude: 'CLAUDE AI', order: 'ORDER', trade: 'TRADE' };
@@ -23,8 +23,7 @@ const ICON: Record<Station, string> = {
   trade: 'M4 17l5-6 4 3 7-9M15 5h5v5',
 };
 
-/** On opening, the last few tickets run through; the slider has the whole day. */
-const WARM_UP = 5;
+const seconds = (ms: number): string => new Date(ms).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata' });
 const minuteOf = (ms: number): number => Math.floor(((ms + 330 * 60_000) % 86_400_000) / 60_000);
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 const easeOutCubic = (t: number): number => 1 - Math.pow(1 - t, 3);
@@ -76,7 +75,7 @@ const useMedia = (query: string): boolean => {
  * with downward refusal collector streams so rejected setups peel off gracefully
  * without leaving dead space. Every orb, station node, and stock chip is interactive.
  */
-export default function Line({ stories, candidates, pick, watching, market, idle }: {
+export default function Line({ stories, candidates, pick, watching, market, idle, asOf, stale }: {
   /** Every good setup of the day, oldest first. */
   stories: Story[];
   candidates: Candidate[];
@@ -85,6 +84,9 @@ export default function Line({ stories, candidates, pick, watching, market, idle
   watching: number;
   market: { open: boolean; label: string };
   idle: { title: string; line: string };
+  /** When these numbers were read, and whether they stopped arriving. */
+  asOf: number;
+  stale: boolean;
 }) {
   const reduced = useMedia('(prefers-reduced-motion: reduce)');
   const box = useRef<HTMLElement | null>(null);
@@ -93,7 +95,7 @@ export default function Line({ stories, candidates, pick, watching, market, idle
   const expand = useRef<HTMLButtonElement | null>(null);
 
   const total = stories.length;
-  const [p, act] = useReducer(step, Math.max(0, total - WARM_UP), newPlayer);
+  const [p, act] = useReducer(step, undefined, newPlayer);
   const [visible, setVisible] = useState(true);
   const [wide, setWide] = useState(false);
   const [list, setList] = useState<Station | null>(null);
@@ -110,22 +112,30 @@ export default function Line({ stories, candidates, pick, watching, market, idle
   const hoveredStationRef = useRef<Station | null>(null);
 
   const by = useMemo(() => new Map(stories.map((s) => [s.id, s])), [stories]);
+  /** Where the stock stands now; its way there is replayed only on the button. */
   const show = useCallback((id: string) => {
+    const s = by.get(id);
+    if (!s) return;
     setList(null);
     setAsked(null);
-    act({ do: 'tap', id, now: Date.now() });
-  }, []);
+    act({ do: 'hold', id, phase: endOf(s), now: Date.now() });
+  }, [by]);
+  const replayStock = (id: string): void => { setList(null); setAsked(null); act({ do: 'tap', id, now: Date.now() }); };
+  const goLive = (): void => { setList(null); setAsked(null); act({ do: 'live' }); };
 
   /** The ticket the telemetry card belongs to: focused flight, first flight, or latest launched. */
   const flight = p.flights.find((f) => f.id === p.focus && by.has(f.id)) ?? p.flights.find((f) => by.has(f.id)) ?? null;
   const tapped = flight?.kind === 'tapped';
   const hero = flight ? by.get(flight.id)! : null;
-  const story = hero ?? stories[p.launched - 1] ?? null;
+  /** Live: the whole day so far counts, and the card shows what is running before what is over. */
+  const done = p.replay ? p.launched : total;
+  const inPlay = p.replay ? undefined : stories.findLast((s) => s.order.step === 'CHECKING') ?? stories.findLast((s) => s.order.step === 'WAITING') ?? stories.findLast((s) => s.trade?.open);
+  const story = hero ?? inPlay ?? stories[done - 1] ?? null;
   const phases = useMemo(() => (story ? phasesOf(story) : []), [story]);
-  const phaseAt = flight ? Math.min(flight.phase, phases.length - 1) : phases.length - 1;
+  const phaseAt = flight ? Math.min(flight.phase, phases.length - 1) : story ? endOf(story) : 0;
   const phase: Phase = phases[phaseAt] ?? 'found';
   const pace = paceOf(p);
-  const atEnd = p.launched >= total && !tapped && !p.flights.some((f) => f.kind === 'run');
+  const live = !p.replay && !tapped;
   const running = p.playing && visible;
   const told = reduced || !flight || flight.told;
   const beat = `${story?.id}:${phase}`;
@@ -148,12 +158,19 @@ export default function Line({ stories, candidates, pick, watching, market, idle
   useEffect(() => {
     const before = seen.current;
     seen.current = new Map(stories.map((s) => [s.id, stampOf(s)]));
-    if (!before || !p.playing || p.flights.some((f) => f.kind === 'tapped') || p.launched < before.size) return;
+    if (!before || p.replay || p.flights.some((f) => f.kind === 'tapped')) return;
+    const fresh = stories.filter((s) => !before.has(s.id));
     const changed = stories.filter((s) => before.has(s.id) && before.get(s.id) !== stampOf(s));
+    if (fresh.length > 0) act({ do: 'arrive', stories: fresh, now: Date.now(), asOf });
     if (changed.length > 0) act({ do: 'again', stories: changed, now: Date.now() });
-  }, [stories, p.playing, p.flights, p.launched]);
+  }, [stories, p.replay, p.flights, asOf]);
 
-  useEffect(() => { if (pick) show(pick.id); }, [pick, show]);
+  const picked = useRef(0);
+  useEffect(() => {
+    if (!pick || picked.current === pick.n) return;
+    picked.current = pick.n;
+    show(pick.id);
+  }, [pick, show]);
 
   useEffect(() => {
     const el = box.current;
@@ -174,10 +191,10 @@ export default function Line({ stories, candidates, pick, watching, market, idle
   }, [wide]);
 
   // ── Board tallies ──
-  const boardTime = p.launched >= total ? null : stories[p.launched - 1]?.at ?? null;
+  const boardTime = done >= total ? null : stories[done - 1]?.at ?? null;
   const board = useMemo(() => {
     const travelling = new Map(p.flights.filter((f) => f.kind === 'run').map((f) => [f.id, f]));
-    const rest = stories.slice(0, p.launched).filter((s) => !travelling.has(s.id));
+    const rest = stories.slice(0, done).filter((s) => !travelling.has(s.id));
     const b = boardAt(rest, rest.length, boardTime);
     for (const f of travelling.values()) {
       const s = by.get(f.id);
@@ -189,11 +206,10 @@ export default function Line({ stories, candidates, pick, watching, market, idle
       }
     }
     return b;
-  }, [stories, by, p.launched, p.flights, boardTime]);
+  }, [stories, by, done, p.flights, boardTime]);
 
-  const nextUp = p.flights.length > 0 && !tapped ? stories[p.launched] : undefined;
-  const held = atEnd ? candidates.filter((c) => c.why !== null) : [];
-  const ready = atEnd ? candidates.filter((c) => c.why === null) : [];
+  const held = live ? candidates.filter((c) => c.why !== null) : [];
+  const ready = live ? candidates.filter((c) => c.why === null) : [];
   const here: Record<Station, number> = {
     found: ready.length,
     rules: held.length,
@@ -202,13 +218,11 @@ export default function Line({ stories, candidates, pick, watching, market, idle
     trade: board.open.length,
   };
   const closedPnl = board.closed.reduce((a, s) => a + (s.trade?.pnl ?? 0), 0);
-  const nowMin = atEnd || boardTime === null
-    ? Math.min(DAY_END_MIN, stories.at(-1) ? Math.max(minuteOf(stories.at(-1)!.at), DAY_START_MIN) : DAY_START_MIN)
-    : minuteOf(boardTime);
+  const nowMin = done === 0 ? DAY_START_MIN : clamp(minuteOf(boardTime ?? stories.at(-1)!.at), DAY_START_MIN, DAY_END_MIN);
   const timeText = `${String(Math.floor(nowMin / 60)).padStart(2, '0')}:${String(nowMin % 60).padStart(2, '0')}`;
 
   // Recent stories visible on the river + interactive stock ribbon
-  const launchedStories = useMemo(() => stories.slice(0, p.launched), [stories, p.launched]);
+  const launchedStories = useMemo(() => stories.slice(0, done), [stories, done]);
   const ribbonStories = useMemo(() => {
     const listRev = [...launchedStories].reverse();
     const filtered = listRev.filter((s) => {
@@ -287,8 +301,8 @@ export default function Line({ stories, candidates, pick, watching, market, idle
     ? { title: asked.why ?? 'Ready for Claude', line: `${asked.symbol}, quality ${asked.quality}. Entry ${price(asked.entry)}, stop ${price(asked.stop)}, target ${price(asked.target)}.` }
     : story ? captionOf(story, phase, told) : idle;
 
-  const refused = list ? stoppedAt(stories, p.launched, list) : [];
-  const rows: Story[] = list === 'found' ? stories.slice(0, p.launched).reverse()
+  const refused = list ? stoppedAt(stories, done, list) : [];
+  const rows: Story[] = list === 'found' ? stories.slice(0, done).reverse()
     : list === 'trade' ? [...board.open, ...board.closed].sort((x, y) => y.at - x.at)
       : list === 'order' ? [...board.waiting, ...refused]
         : list === 'claude' ? [...board.checking, ...refused] : refused;
@@ -462,7 +476,7 @@ export default function Line({ stories, candidates, pick, watching, market, idle
         ctx.font = '600 11.5px system-ui, -apple-system, sans-serif';
         ctx.fillStyle = 'rgba(253, 164, 175, 0.85)';
         ctx.textAlign = 'center';
-        ctx.fillText(`${d.count} ${d.label}`, ex, yDrop + 18);
+        ctx.fillText(w < 350 ? `${d.count} out` : `${d.count} ${d.label}`, ex, yDrop + 18);
       }
     }
 
@@ -589,9 +603,9 @@ export default function Line({ stories, candidates, pick, watching, market, idle
 
     // 6. Settled / Recent Resting Orbs (clickable on canvas so there is never an empty dead stage)
     const flyingIds = new Set(st.flights.map((f) => f.id));
-    const recentSettled = st.launchedStories
-      .filter((s) => !flyingIds.has(s.id))
-      .slice(-14);
+    // What still runs always has its place, however long ago it was found.
+    const settled = st.launchedStories.filter((s) => !flyingIds.has(s.id));
+    const recentSettled = settled.filter((s, i) => i >= settled.length - 14 || isRunning(s));
 
     // Group settled items neatly by resting zone
     const dropBuckets: Record<'rules' | 'claude' | 'order', Story[]> = { rules: [], claude: [], order: [] };
@@ -717,7 +731,8 @@ export default function Line({ stories, candidates, pick, watching, market, idle
     // Draw docked trades clustered around Trade node
     tradedStories.slice(-5).forEach((s, idx) => {
       const ang = -Math.PI * 0.5 + (idx - (Math.min(5, tradedStories.length) - 1) / 2) * 0.55;
-      const dist = compact ? 34 : 42;
+      // Above the name of the stop, not on it.
+      const dist = compact ? 50 : 58;
       const pt = { x: clamp(xs[4]! + Math.cos(ang) * dist * 0.72, 16, w - 16), y: clamp(yMain + Math.sin(ang) * dist, 38, yDrop - 16) };
       const focused = s.id === st.focusId;
       const hovered = s.id === hoveredOrbIdRef.current;
@@ -832,7 +847,7 @@ export default function Line({ stories, candidates, pick, watching, market, idle
       cancelAnimationFrame(raf);
       ro?.disconnect();
     };
-  }, [drawFrame, visible, reduced, list, stories, p.launched, p.flights, story?.id]);
+  }, [drawFrame, visible, reduced, list, stories, done, p.flights, story?.id]);
 
   // Interactive canvas pointer handlers
   const handleCanvasMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -935,14 +950,13 @@ export default function Line({ stories, candidates, pick, watching, market, idle
 
       {/* Top Status & Quick Controls */}
       <div className="stage-top">
-        <span className={`stage-pill ${market.open && atEnd ? 'is-live' : tapped || !atEnd ? 'is-active' : ''}`}>
+        <span className={`stage-pill ${live ? (market.open && !stale ? 'is-live' : '') : 'is-active'}`}>
           {tapped && story ? (
-            <><i className="ln-live is-amber" />Replaying <b>{story.symbol}</b> <em className="stage-sep">·</em> {clock(story.at)}</>
-          ) : atEnd || total === 0 ? (
-            market.open ? <><i className="ln-live" />Neural Flow · live auto-scan</> : <><i className="ln-live is-dim" />{market.label}</>
-          ) : (
-            <><i className="ln-live is-amber" />Day replay <b>{timeText}</b>{p.flights.length > 1 ? <span className="ln-nextup"> · {p.flights.length} in flight</span> : nextUp && <span className="ln-nextup"> · next {nextUp.symbol}</span>}</>
-          )}
+            <><i className="ln-live is-amber" />{flight.held ? 'Looking at' : 'Replay of'} <b>{story.symbol}</b></>
+          ) : p.replay ? (
+            <><i className="ln-live is-amber" />Replay of the day <b>{timeText}</b></>
+          ) : stale ? <><i className="ln-live is-dim" />Not updating since {seconds(asOf)}</>
+            : market.open ? <><i className="ln-live" />Live <b>{seconds(asOf)}</b></> : <><i className="ln-live is-dim" />{market.label}</>}
         </span>
         <div className="stage-top-right">
           {!list && total > 0 && <span className="stage-hint">Click any orb or node to inspect</span>}
@@ -1033,7 +1047,7 @@ export default function Line({ stories, candidates, pick, watching, market, idle
             )}
           </div>
 
-          {/* Interactive Stock Ribbon: 1-tap replay for recent stocks, filtered by outcome */}
+          {/* Interactive Stock Ribbon: tap a recent stock to see where it stands, filtered by outcome */}
           {launchedStories.length > 0 && (
             <div className="rv-ribbon-bar">
               <div className="rv-filters" role="group" aria-label="Filter recent stocks">
@@ -1053,7 +1067,7 @@ export default function Line({ stories, candidates, pick, watching, market, idle
                   </button>
                 ))}
               </div>
-              <div className="rv-chips" aria-label="Tap any stock to replay its flow">
+              <div className="rv-chips" aria-label="Tap a stock to see where it stands">
                 {ribbonStories.length === 0 ? (
                   <span className="rv-chips-empty">No stocks in this filter yet.</span>
                 ) : ribbonStories.map((s) => {
@@ -1136,17 +1150,25 @@ export default function Line({ stories, candidates, pick, watching, market, idle
         </>
       )}
 
-      {/* Sleek Day Timeline Scrubber & Transport */}
-      {total > 0 && (
+      {/* Live: only the way into a replay. In a replay: its controls and the way back. */}
+      {!p.replay && (total > 0 || watching > 0) && (
+        <div className="ln-day is-live">
+          <span className="ln-speed is-text">{watching > 0 && <><i className="ln-watch-dot" aria-hidden />{watching} stocks watched</>}</span>
+          {tapped && flight && <button type="button" className="ln-speed" onClick={() => replayStock(flight.id)}>Replay this stock</button>}
+          {live && total > 0 && <button type="button" className="ln-speed" onClick={() => { setList(null); setAsked(null); act({ do: 'replay' }); }}>Replay the day</button>}
+          {(tapped || asked) && <button type="button" className="ln-speed is-now" onClick={goLive}>Back to live</button>}
+        </div>
+      )}
+      {p.replay && (
         <div className="ln-day">
           <button
             type="button"
             className="stage-step"
-            onClick={() => act({ do: 'play', on: !(p.playing && !atEnd), total, now: Date.now() })}
-            aria-label={p.playing && !atEnd ? 'Pause' : atEnd ? 'Play the day from the start' : 'Play'}
+            onClick={() => act({ do: 'play', on: !p.playing || tapped, now: Date.now() })}
+            aria-label={p.playing && !tapped ? 'Pause' : 'Play'}
           >
             <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden>
-              <path d={p.playing && !atEnd ? 'M5 3.5h3.5v13H5zM11.5 3.5H15v13h-3.5z' : 'M6 3.5l11 6.5-11 6.5z'} />
+              <path d={p.playing && !tapped ? 'M5 3.5h3.5v13H5zM11.5 3.5H15v13h-3.5z' : 'M6 3.5l11 6.5-11 6.5z'} />
             </svg>
           </button>
           <span className="ln-clock">{timeText}</span>
@@ -1173,20 +1195,10 @@ export default function Line({ stories, candidates, pick, watching, market, idle
               }}
             />
           </div>
-          {atEnd ? (
-            <span className="ln-speed is-text">
-              {watching > 0 ? <><i className="ln-watch-dot" aria-hidden />{watching} watched</> : ''}
-            </span>
-          ) : (
-            <>
-              <button type="button" className="ln-speed" aria-pressed={p.fast} onClick={() => act({ do: 'speed' })}>
-                {p.fast ? '5×' : '1×'}
-              </button>
-              <button type="button" className="ln-speed is-now" onClick={() => { setList(null); act({ do: 'live', total }); }}>
-                Now
-              </button>
-            </>
-          )}
+          <button type="button" className="ln-speed" aria-pressed={p.fast} aria-label="Five times faster" onClick={() => act({ do: 'speed' })}>
+            {p.fast ? '5×' : '1×'}
+          </button>
+          <button type="button" className="ln-speed is-now" onClick={goLive}>Back to live</button>
         </div>
       )}
     </section>

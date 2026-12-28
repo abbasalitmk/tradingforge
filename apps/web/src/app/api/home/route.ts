@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { env } from '@/lib/env';
+import { readEngine as read } from '@/lib/home/engine';
 import { buildHome, type HomeView, type RawAnalysis, type RawState, type RawTrade } from '@/lib/home/view';
 
 export const dynamic = 'force-dynamic';
@@ -10,27 +10,6 @@ export const runtime = 'nodejs';
  * (shared for a second between open tabs); the heavier analysis and the trade log
  * change slowly and are kept a little longer. Read only: it never sends an order.
  */
-const TIMEOUT_MS = 3_000;
-const cache = new Map<string, { at: number; value: Promise<unknown> }>();
-
-async function read<T>(path: string, maxAgeMs: number): Promise<T> {
-  const hit = cache.get(path);
-  if (hit && Date.now() - hit.at < maxAgeMs) return hit.value as Promise<T>;
-  const { TF_ENGINE_URL, TF_ENGINE_TOKEN } = env();
-  const value = fetch(new URL(path, TF_ENGINE_URL), {
-    headers: { authorization: `Bearer ${TF_ENGINE_TOKEN}`, accept: 'application/json' },
-    cache: 'no-store',
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  }).then((r) => {
-    if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
-    return r.json() as Promise<unknown>;
-  });
-  cache.set(path, { at: Date.now(), value });
-  // A failed read is asked again at once.
-  value.catch(() => { if (cache.get(path)?.value === value) cache.delete(path); });
-  return value as Promise<T>;
-}
-
 export async function GET(req: Request): Promise<NextResponse> {
   // Right after a button is pressed the page asks for the state as it is now, not a second ago.
   const query = new URL(req.url).searchParams;
