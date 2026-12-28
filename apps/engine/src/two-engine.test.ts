@@ -305,6 +305,15 @@ describe('Two-Engine Concurrency & Isolation (Equity + F&O)', () => {
     expect(equity.reentryWaitSec('TCS', 'PAPER')).toBe(20 * 60);
     equity.recordExitTime('PAPER', 'INFY', clock.ms() - 10 * 60_000, false);
     expect(equity.reentryWaitSec('INFY', 'PAPER')).toBe(0);
+    // Closed trades count per broker, once per position, and only today's (second entry a day)
+    const closed = (at: number) => ({ at, side: 'BUY' as const, entry: 100, exit: 101, resultR: 1 });
+    equity.recordClosedTrade('PAPER', 'INFY', 'old', closed(clock.ms() - 86_400_000));
+    equity.recordClosedTrade('PAPER', 'INFY', 'p1', closed(clock.ms() - 10 * 60_000));
+    equity.recordClosedTrade('PAPER', 'INFY', 'p1', closed(clock.ms() - 10 * 60_000));
+    expect(equity.tradesToday('INFY', 'PAPER')).toHaveLength(1);
+    equity.recordClosedTrade('PAPER', 'INFY', 'p2', closed(clock.ms() - 5 * 60_000));
+    expect(equity.tradesToday('INFY', 'PAPER').map((t) => t.at)).toEqual([clock.ms() - 10 * 60_000, clock.ms() - 5 * 60_000]);
+    expect(equity.tradesToday('INFY', 'UPSTOX')).toEqual([]);
     // F&O option trail defaults persist and survive reload
     expect(fnoReloaded.fnoConfig.optionTrailStartR).toBe(1.2);
     expect(fnoReloaded.fnoConfig.optionTrailGapR).toBe(0.8);

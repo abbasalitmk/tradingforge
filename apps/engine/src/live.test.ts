@@ -1140,12 +1140,26 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
   it('takes one LIVE entry per stock a day; aggressive PAPER re-enters tagged REENTRY', () => {
     const tradedToday = (symbol: string) => symbol === 'X';
     const live = { ...liveOk, session: 'MORNING' as const, entriesBySession: { MORNING: 0, AFTERNOON: 0 }, tradedToday };
-    expect(decide(setup({ quality: 85 }), equity, on, live).blockers.join()).toMatch(/X already traded today/);
+    expect(decide(setup({ quality: 85 }), equity, { ...on, secondEntryClaude: false }, live).blockers.join()).toMatch(/X already traded today/);
     expect(decide(setup({ quality: 85 }), { ...equity, symbol: 'Y' }, on, live).blockers).toEqual([]);
     expect(decide(setup({ quality: 85 }), equity, { ...on, onePerSymbolDay: false }, live).blockers).toEqual([]);
     const tagged = decide(setup({ quality: 85 }), equity, { ...on, paperAggressive: true, paperRespectFilters: [] }, { ...paper, tradedToday });
     expect(tagged.blockers).toEqual([]);
     expect(tagged.paperSkipped).toContain('REENTRY');
+  });
+
+  it('lets a strong setup trade a stock a second time today, only on Claude CONFIRM, and never a third (secondEntryClaude)', () => {
+    expect(DEFAULT_AUTO.secondEntryClaude).toBe(true);
+    const cfg = { ...on, secondEntryClaude: true, againstNiftyMinQuality: 75 };
+    const live = (n: number) => ({ ...liveOk, tradedToday: () => n > 0, tradesToday: () => n });
+    expect(decide(setup({ quality: 80 }), equity, cfg, live(0))).not.toHaveProperty('confirmFor');
+    expect(decide(setup({ quality: 80 }), equity, cfg, live(1))).toMatchObject({ blockers: [], needsClaudeConfirm: true, confirmFor: ['SECOND_ENTRY'] });
+    expect(decide(setup({ quality: 74 }), equity, cfg, live(1)).blockers.join()).toMatch(/X already traded today — a second entry needs quality 75/);
+    expect(decide(setup({ quality: 80, conflicting: ['ORB'] }), equity, cfg, live(1)).blockers.join()).toMatch(/already traded today/);
+    expect(decide(setup({ quality: 80 }), equity, cfg, live(2)).blockers.join()).toMatch(/already traded today — at most two entries/);
+    expect(decide(setup({ quality: 80 }), equity, { ...cfg, secondEntryClaude: false }, live(1)).blockers.join()).toMatch(/one LIVE entry per stock per day/);
+    // The wait after a losing trade still holds.
+    expect(decide(setup({ quality: 80 }), equity, cfg, { ...live(1), reentryWaitSec: () => 600 }).blockers.join()).toMatch(/re-entry cooldown/);
   });
 
   it('sizes LIVE by evidence: a quarter under 10 ranked trades, half under 30, full from 30', () => {

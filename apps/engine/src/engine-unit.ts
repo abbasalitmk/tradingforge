@@ -253,6 +253,15 @@ export interface SharedRiskInputs {
 
 const UNBOUNDED_PAISE = 100_000_000_000 as Paise;
 
+/** A finished trade as the next entry on the same stock sees it; rupees, `resultR` after charges. */
+export interface ClosedTrade {
+  readonly at: number;
+  readonly side: 'BUY' | 'SELL';
+  readonly entry: number;
+  readonly exit: number | null;
+  readonly resultR: number | null;
+}
+
 /**
  * Fully isolated runtime unit for ONE trading engine (`equity` or `fno`).
  *
@@ -302,6 +311,8 @@ export class EngineUnit {
   autoEntries: { day: string; byBroker: Partial<Record<BrokerId, EntryTally>> } = { day: '', byBroker: {} };
   readonly cooldown = new Map<string, number>();
   readonly lastExitAt = new Map<string, { at: number; loss: boolean }>();
+  /** Trades closed per broker and symbol, by position id: a second entry a day is judged against the first (`secondEntryClaude`). */
+  private readonly closedTrades = new Map<string, Map<string, ClosedTrade>>();
   readonly autoLog: AutoLogEntry[] = [];
   readonly aiReviewLog: AiReviewLogEntry[] = [];
   /** Claude Haiku verifications, newest first (equity only). */
@@ -502,6 +513,20 @@ export class EngineUnit {
   tradedToday(symbol: string, broker: BrokerId = this.trader.activeBroker): boolean {
     const last = this.lastExitAt.get(this.exitKey(broker, symbol));
     return last !== undefined && istDateKey(new Date(last.at)) === istDateKey(this.clock.now());
+  }
+
+  recordClosedTrade(broker: BrokerId, symbol: string, positionId: string, trade: ClosedTrade): void {
+    const k = this.exitKey(broker, symbol);
+    const day = istDateKey(new Date(trade.at));
+    const kept = [...(this.closedTrades.get(k) ?? [])].filter(([, t]) => istDateKey(new Date(t.at)) === day);
+    this.closedTrades.set(k, new Map([...kept, [positionId, trade]]));
+  }
+
+  /** Trades on `symbol` closed today on this broker, oldest first. */
+  tradesToday(symbol: string, broker: BrokerId = this.trader.activeBroker): ClosedTrade[] {
+    const today = istDateKey(this.clock.now());
+    return [...(this.closedTrades.get(this.exitKey(broker, symbol))?.values() ?? [])]
+      .filter((t) => istDateKey(new Date(t.at)) === today).sort((a, b) => a.at - b.at);
   }
 
   liveCapitalPaise(accountCapitalPaise: Paise | null): Paise {

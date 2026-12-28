@@ -76,6 +76,7 @@ interface AutoConfig {
   claudeConfirmUnranked: boolean;
   claudeReviewBlocked: boolean;
   flatNiftyClaude: boolean;
+  secondEntryClaude: boolean;
   claudeReplan: boolean;
   againstNiftyClaude: boolean;
   againstNiftyMinQuality: number;
@@ -301,7 +302,7 @@ type Draft = Pick<AutoConfig,
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketTrend' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
-  | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'claudeReviewBlocked' | 'flatNiftyClaude' | 'claudeReplan' | 'againstNiftyClaude' | 'againstNiftyMinQuality' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'claudeReviewBlocked' | 'flatNiftyClaude' | 'secondEntryClaude' | 'claudeReplan' | 'againstNiftyClaude' | 'againstNiftyMinQuality' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
@@ -335,6 +336,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   claudeConfirmUnranked: a.claudeConfirmUnranked ?? true,
   claudeReviewBlocked: a.claudeReviewBlocked ?? true,
   flatNiftyClaude: a.flatNiftyClaude ?? true,
+  secondEntryClaude: a.secondEntryClaude ?? true,
   claudeReplan: a.claudeReplan ?? true,
   againstNiftyClaude: a.againstNiftyClaude ?? true, againstNiftyMinQuality: a.againstNiftyMinQuality ?? 75,
   liveTopFill: a.liveTopFill ?? true,
@@ -607,6 +609,7 @@ export default function AutoPilot({
       claudeConfirmUnranked: draft.claudeConfirmUnranked,
       claudeReviewBlocked: draft.claudeReviewBlocked,
       flatNiftyClaude: draft.flatNiftyClaude,
+      secondEntryClaude: draft.secondEntryClaude,
       claudeReplan: draft.claudeReplan,
       againstNiftyClaude: draft.againstNiftyClaude,
       againstNiftyMinQuality: draft.againstNiftyMinQuality,
@@ -861,9 +864,15 @@ export default function AutoPilot({
                 LIVE losing half-hours: {draft.slotFilter ? 'paused' : 'traded'}
               </Chip>
               <Chip on={draft.onePerSymbolDay} onClick={() => setDraft({ ...draft, onePerSymbolDay: !draft.onePerSymbolDay })}
-                title="LIVE takes at most one cash intraday entry per stock per day (a second entry on the same stock lost −0.36R a trade). PAPER keeps re-entering, tagged, so the filter study measures it">
-                LIVE one entry per stock a day: {draft.onePerSymbolDay ? 'on' : 'off'}
+                title="On: a stock is traded once a day, and a second time only as the next switch allows. Off: no limit on entries per stock. PAPER and LIVE alike under “PAPER = LIVE rules”">
+                Limit entries per stock a day: {draft.onePerSymbolDay ? 'on' : 'off'}
               </Chip>
+              {draft.onePerSymbolDay && (
+                <Chip on={draft.secondEntryClaude} onClick={() => setDraft({ ...draft, secondEntryClaude: !draft.secondEntryClaude })}
+                  title={`After the first trade on a stock has closed, a strong setup (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every rule may trade once more, only if Claude answers CONFIRM. Claude is told how the first trade ended. Never a third`}>
+                  Second entry on a stock: {draft.secondEntryClaude ? 'on Claude CONFIRM' : 'blocked'}
+                </Chip>
+              )}
               <Chip on={draft.liveEvidenceSizing} onClick={() => setDraft({ ...draft, liveEvidenceSizing: !draft.liveEvidenceSizing })}
                 title="LIVE cash size grows with the strategy's evidence: ¼ size under 10 ranked trades, ½ under 30, full from 30. Any profitable strategy still trades LIVE from its first trade">
                 LIVE size by evidence: {draft.liveEvidenceSizing ? '¼ → ½ → full' : 'always full'}

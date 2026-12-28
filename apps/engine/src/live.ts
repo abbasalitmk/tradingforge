@@ -431,6 +431,14 @@ export const AutoConfigSchema = z.object({
    */
   onePerSymbolDay: z.boolean().default(true),
   /**
+   * One exception to `onePerSymbolDay` (owner, 28 Dec 2026): a second equity intraday entry on a stock whose first trade
+   * today has closed, only as a strong setup (quality ≥ `againstNiftyMinQuality`, no strategy against it) that passes
+   * every other rule at its own levels, and only on Claude's CONFIRM; Claude is told about the first trade. Never a
+   * third. PAPER and LIVE alike. The record is against it: second PAPER trades `-0.24R` (19), first ones `-0.18R` (453).
+   * Judge it on `ai.claude.secondEntry` trades.
+   */
+  secondEntryClaude: z.boolean().default(true),
+  /**
    * Size LIVE cash entries by how much evidence the strategy has (see
    * `evidenceSizeMultiplier`): any profitable strategy may trade LIVE from its
    * first trade, but a thin record trades small. market-lab found that picking
@@ -657,6 +665,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   blockMiddayChop: false,
   slotFilter: true,
   onePerSymbolDay: true,
+  secondEntryClaude: true,
   liveEvidenceSizing: false,
   offWindowMinQuality: 70,
   offWindowMinAgreeing: 0,
@@ -1319,7 +1328,7 @@ export function modeForSegments(s: AutoConfig['segments']): 'INTRADAY' | 'SWING'
 export type Route = 'EQ_INTRADAY' | 'EQ_SWING' | 'FNO';
 
 /** Why a setup trades only on Claude's CONFIRM. */
-export type ConfirmFor = 'UNRANKED' | 'FLAT_NIFTY' | 'AGAINST_NIFTY';
+export type ConfirmFor = 'UNRANKED' | 'FLAT_NIFTY' | 'AGAINST_NIFTY' | 'SECOND_ENTRY';
 
 export interface LiveSetup extends HybridSetup {
   /** Since when this side + lead strategy has held continuously. */
@@ -1361,7 +1370,7 @@ export interface LiveSetup extends HybridSetup {
   marketExempt?: boolean;
   /** Trades only on Claude CONFIRM; `confirmFor` says why. */
   needsClaudeConfirm?: boolean;
-  /** Led by a strategy outside the LIVE top N (`claudeConfirmUnranked`), or a strong setup without the NIFTY's direction: flat (`flatNiftyClaude`) or against it (`againstNiftyClaude`). */
+  /** Led by a strategy outside the LIVE top N (`claudeConfirmUnranked`), or a strong setup without the NIFTY's direction: flat (`flatNiftyClaude`) or against it (`againstNiftyClaude`), or a second entry on the stock today (`secondEntryClaude`). */
   confirmFor?: ConfirmFor[];
   /** Set only when market-context rules are ALL that blocks it: which ones (see `claudeReviewable`). */
   contextBlocked?: PaperSkip[];
@@ -1476,6 +1485,8 @@ export interface DecisionContext {
   readonly weakSlot?: (minutesIst: number) => SlotStudyRow | null;
   /** This symbol already had an entry closed today (`onePerSymbolDay`). */
   readonly tradedToday?: (symbol: string) => boolean;
+  /** How many entries on this symbol closed today (`secondEntryClaude`). */
+  readonly tradesToday?: (symbol: string) => number;
 }
 
 /** Where a setup of this style on this target would be entered, or why it cannot be. */
@@ -1923,6 +1934,11 @@ export function decide(
   const flatNifty = strongForClaude && cfg.flatNiftyClaude && setup.marketSide === null;
   const againstNifty = strongForClaude && cfg.againstNiftyClaude && setup.marketSide != null && setup.marketSide !== setup.side;
   if (!marketExempt && !flatNifty && !againstNifty) context('MARKET', marketHit);
+  // One more entry on a stock already traded today: only a strong setup, and only on Claude's CONFIRM.
+  const earlierTrades = setup.style === 'INTRADAY' && route !== 'FNO' && filterCfg.onePerSymbolDay && ctx.tradedToday?.(target.symbol)
+    ? Math.max(1, ctx.tradesToday?.(target.symbol) ?? 1) : 0;
+  const secondAllowed = earlierTrades === 1 && cfg.secondEntryClaude && ctx.mode === 'LIVE' && route === 'EQ_INTRADAY';
+  const secondEntry = secondAllowed && setup.quality >= cfg.againstNiftyMinQuality && setup.conflicting.length === 0;
   context('REL_STRENGTH', marketBlockers(setup, target, { ...filterCfg, marketFilter: false }));
   context('ENTRY_LOCATION', [entryLocationBlocker(setup, filterCfg)]);
   context('JUMPY_DAY', [jumpyDayBlocker(setup.style, route, target)]);
@@ -1992,7 +2008,7 @@ export function decide(
   const unranked = stratBlocks.length > 0 && claudeMayRescue(route, cfg, ctx)
     && strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, strong, true).length === 0;
   if (!unranked) blockers.push(...stratBlocks);
-  const confirmFor: ConfirmFor[] = [...(unranked ? ['UNRANKED' as const] : []), ...(flatNifty ? ['FLAT_NIFTY' as const] : []), ...(againstNifty ? ['AGAINST_NIFTY' as const] : [])];
+  const confirmFor: ConfirmFor[] = [...(unranked ? ['UNRANKED' as const] : []), ...(flatNifty ? ['FLAT_NIFTY' as const] : []), ...(againstNifty ? ['AGAINST_NIFTY' as const] : []), ...(secondEntry ? ['SECOND_ENTRY' as const] : [])];
   const dailyCap = paperCaps ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
   if (ctx.entriesToday >= dailyCap) blockers.push(`daily entry cap ${dailyCap} reached`);
   if (setup.style === 'INTRADAY' && route !== 'FNO' && ctx.minutesIst !== undefined && ctx.minutesIst < 565) {
@@ -2027,8 +2043,10 @@ export function decide(
   }
   const wait = ctx.reentryWaitSec?.(target.symbol) ?? 0;
   if (wait > 0) blockers.push(`re-entry cooldown: ${target.symbol} closed recently, ${wait}s left`);
-  if (setup.style === 'INTRADAY' && route !== 'FNO' && filterCfg.onePerSymbolDay && ctx.tradedToday?.(target.symbol)) {
-    context('REENTRY', [`${target.symbol} already traded today — one LIVE entry per stock per day`]);
+  if (earlierTrades > 0 && !secondEntry) {
+    context('REENTRY', [`${target.symbol} already traded today — ${secondAllowed
+      ? `a second entry needs quality ${cfg.againstNiftyMinQuality} or more and no strategy against it`
+      : earlierTrades > 1 && cfg.secondEntryClaude ? 'at most two entries per stock per day' : 'one LIVE entry per stock per day'}`]);
   }
 
   // Portfolio: several entries from one strategy, or all on one side, are one

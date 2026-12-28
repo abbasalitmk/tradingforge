@@ -3,7 +3,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { FixedClock } from '@tradeforger/core';
 import {
   ClaudeVerifier, claudeAppliesTo, claudeEntryPayload, claudeSetupKey, decisionOf,
-  CLAUDE_MODEL, contradictedCodes, withoutContradicted, CLAUDE_REUSE_MS, CLAUDE_SYSTEM_PROMPT, CLAUDE_PLAN_PROMPT, CLAUDE_PLAN_REUSE_MS, claudePlanPayload, type ClaudeEntryInput, type ClaudePlanInput, type ClaudeMessagesClient,
+  CLAUDE_MODEL, contradictedCodes, withoutContradicted, CLAUDE_REUSE_MS, CLAUDE_SECOND_ENTRY_PROMPT, CLAUDE_SYSTEM_PROMPT, CLAUDE_PLAN_PROMPT, CLAUDE_PLAN_REUSE_MS, claudePlanPayload, type ClaudeEntryInput, type ClaudePlanInput, type ClaudeMessagesClient,
 } from './claude.ts';
 
 const bar = (c: number) => ({ open: c - 1, high: c + 1, low: c - 2, close: c, volume: 12_345 });
@@ -160,6 +160,18 @@ describe('ClaudeVerifier', () => {
     await v.verify(input);
     expect(sent).toHaveLength(3);
     expect(claudeSetupKey(input)).toBe(claudeSetupKey({ ...input, entry: 1000.5 }));
+  });
+
+  it('tells Claude about the first trade on a second entry only, and never reuses a first-entry answer for it', async () => {
+    const { client, sent } = fakeClient(() => reply(OK));
+    const v = new ClaudeVerifier(cfg, { client, clock: clockAt() });
+    await v.verify(input);
+    expect(sent[0]!.system).toEqual([{ type: 'text', text: CLAUDE_SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }]);
+    expect(JSON.parse(sent[0]!.messages[0]!.content as string)).not.toHaveProperty('pt');
+    const second = await v.verify({ ...input, prior: { side: 'BUY', entry: 995, exit: 986.04, resultR: -1.004, minutesAgo: 42 } });
+    expect(second.reused).toBe(false);
+    expect((sent[1]!.system as Anthropic.TextBlockParam[]).map((b) => b.text)).toEqual([CLAUDE_SYSTEM_PROMPT, CLAUDE_SECOND_ENTRY_PROMPT]);
+    expect(JSON.parse(sent[1]!.messages[0]!.content as string).pt).toEqual({ d: 'BUY', e: 995, x: 986.04, r: -1, ago: 42 });
   });
 
   it('28 Dec 2026, AUBANK: a CONFIRM is not reused after Claude refused to re-plan the setup', async () => {

@@ -784,6 +784,12 @@ const noteExit = (engine: EngineUnit, p: ManagedPosition): void => {
   if (p.closedAt !== null) {
     const loss = p.realisedPnl !== null && p.realisedPnl < 0 && !isOperatorExit(p.exitReason);
     engine.recordExitTime(p.broker, p.underlyingSymbol ?? p.symbol, p.closedAt, loss);
+    const entry = p.avgEntry ?? p.entry;
+    const risk = Math.abs(p.entry - p.stopLoss) * p.filledQuantity;
+    engine.recordClosedTrade(p.broker, p.underlyingSymbol ?? p.symbol, p.id, {
+      at: p.closedAt, side: p.side, entry: paiseToRupees(entry), exit: p.exitPrice === null ? null : paiseToRupees(p.exitPrice),
+      resultR: p.realisedPnl !== null && risk > 0 ? p.realisedPnl / risk : null,
+    });
   }
 };
 
@@ -2301,6 +2307,7 @@ function decisionContext(engine: EngineUnit, broker: BrokerId = engine.trader.ac
     entriesBySession: tally.bySession,
     reentryWaitSec: (symbol) => engine.reentryWaitSec(symbol, broker),
     tradedToday: (symbol) => engine.tradedToday(symbol, broker),
+    tradesToday: (symbol) => engine.tradesToday(symbol, broker).length,
     open: {
       total: open.length,
       byStrategy,
@@ -2323,7 +2330,7 @@ const strategyVersionFor = (strategyId: string): string | undefined =>
   registry.approved(strategyId)?.id ?? registry.list(strategyId)[0]?.id;
 
 /** What Claude verifies an equity entry against: the setup at the live price, today's bars and context. */
-function claudeInputFor(engine: EngineUnit, s: LiveSetup, consensus: string | null): ClaudeEntryInput {
+function claudeInputFor(engine: EngineUnit, broker: BrokerId, s: LiveSetup, consensus: string | null): ClaudeEntryInput {
   const ltp = lastLtp.get(s.instrumentKey);
   const priced = ltp !== undefined && ltp > 0 ? repriceToMarket(s, ltp).setup : s;
   const bars = liveBars([s.instrumentKey]).get(s.instrumentKey) ?? [];
@@ -2332,6 +2339,7 @@ function claudeInputFor(engine: EngineUnit, s: LiveSetup, consensus: string | nu
   const today = istDateKey(clock.now());
   const todays = bars.filter((b) => istDateKey(new Date(b.ts)) === today);
   const rank = rankingFor(engine, s.style).find((r) => r.strategyId === s.primaryStrategyId);
+  const first = s.confirmFor?.includes('SECOND_ENTRY') ? engine.tradesToday(s.symbol, broker).at(-1) : undefined;
   return {
     symbol: s.symbol,
     side: s.side,
@@ -2363,6 +2371,7 @@ function claudeInputFor(engine: EngineUnit, s: LiveSetup, consensus: string | nu
     tags: engine.auto.paperMirrorLive ? [] : s.paperSkipped ?? [],
     consensus,
     record: rank && rank.trades > 0 ? { trades: rank.trades, expectancyR: rank.expectancyR, profitFactor: Number.isFinite(rank.profitFactor) ? rank.profitFactor : null } : null,
+    prior: first ? { side: first.side, entry: first.entry, exit: first.exit, resultR: first.resultR, minutesAgo: Math.round((clock.ms() - first.at) / 60_000) } : null,
     bars: closedBars,
   };
 }
@@ -2598,6 +2607,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     return null;
   };
   const againstNifty = s.confirmFor?.includes('AGAINST_NIFTY') === true;
+  const secondEntry = s.confirmFor?.includes('SECOND_ENTRY') === true;
   const postAi = postAiBlocker('post-AI');
   if (postAi) return log('REJECTED', postAi);
 
@@ -2606,18 +2616,18 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   // REJECT and CAUTION block when enforced (`claudeCautionBlocks` off: CAUTION halves the size); un-enforced PAPER tags CLAUDE_REJECT.
   let claudeSkippedReject = false;
   let claudeTag = '';
-  // A strategy outside the LIVE top N, a flat NIFTY, or a trade against it, goes only on Claude's CONFIRM, whatever `claudeMode` says.
+  // A strategy outside the LIVE top N, a flat NIFTY, a trade against it, or a second trade on the stock, goes only on Claude's CONFIRM, whatever `claudeMode` says.
   const mustConfirm = engine.id === 'equity' && s.needsClaudeConfirm === true;
   if (plan) {
     // Claude wrote these levels and confirmed them; asking again would only re-buy the answer.
     const c = plan.entry;
-    const claude = { verdict: 'CONFIRM' as const, entry: null, stop: null, target: null, codes: c.codes, confidence: c.confidence, enforced: true, replanned: plan.checked.kind, ...(s.confirmFor?.includes('UNRANKED') ? { unranked: true } : {}), ...(s.confirmFor?.includes('FLAT_NIFTY') ? { flatNifty: true } : {}), ...(againstNifty ? { againstNifty: true } : {}) };
+    const claude = { verdict: 'CONFIRM' as const, entry: null, stop: null, target: null, codes: c.codes, confidence: c.confidence, enforced: true, replanned: plan.checked.kind, ...(s.confirmFor?.includes('UNRANKED') ? { unranked: true } : {}), ...(s.confirmFor?.includes('FLAT_NIFTY') ? { flatNifty: true } : {}), ...(againstNifty ? { againstNifty: true } : {}), ...(secondEntry ? { secondEntry: true } : {}) };
     aiMeta = aiMeta
       ? { ...aiMeta, models: { ...(aiMeta.models ?? {}), [CLAUDE_MODEL]: 'CONFIRM' }, claude }
       : { verdict: 'CONFIRM', grade: null, confidence: c.confidence, enforced: true, models: { [CLAUDE_MODEL]: 'CONFIRM' }, claude };
     claudeTag = ` · Claude re-planned (${plan.checked.kind === 'PULLBACK' ? 'waits for a pullback' : 'enter now'})`;
   } else if (engine.id === 'equity' && (mustConfirm || claudeRules(engine.auto, orderMode).ask)) {
-    const checked = claudeInputFor(engine, s, consensusLabel);
+    const checked = claudeInputFor(engine, broker, s, consensusLabel);
     const cd = await claudeVerifier.verify(checked);
     const enforced = claudeRules(engine.auto, orderMode).enforced || mustConfirm;
     claudeEntry = {
@@ -2652,6 +2662,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       ...(s.confirmFor?.includes('UNRANKED') ? [`${s.primaryStrategyId} is outside the LIVE top ${engine.auto.liveTopStrategies}`] : []),
       ...(s.confirmFor?.includes('FLAT_NIFTY') ? ['NIFTY has no clear direction'] : []),
       ...(againstNifty ? ['the trade is against the NIFTY'] : []),
+      ...(secondEntry ? [`it is the second trade on ${a.symbol} today`] : []),
     ].join(' and ');
     const stops = cd.ok && claudeStops(cd.verdict, enforced, mustConfirm, engine.auto);
     if (stops) noteClaudeRefused(broker, s, `Claude ${cd.verdict}: ${cd.why}`);
@@ -2663,7 +2674,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       claudeTag = ' · Claude n/a';
     } else {
       const levels = `entry ${cd.entry} · SL ${cd.stop} · target ${cd.target}`;
-      const claude = { verdict: cd.verdict, entry: cd.entry, stop: cd.stop, target: cd.target, codes: cd.codes, confidence: cd.confidence, enforced, ...(s.confirmFor?.includes('UNRANKED') ? { unranked: true } : {}), ...(s.confirmFor?.includes('FLAT_NIFTY') ? { flatNifty: true } : {}), ...(againstNifty ? { againstNifty: true } : {}), ...(cd.contradicted?.length ? { contradicted: cd.contradicted } : {}) };
+      const claude = { verdict: cd.verdict, entry: cd.entry, stop: cd.stop, target: cd.target, codes: cd.codes, confidence: cd.confidence, enforced, ...(s.confirmFor?.includes('UNRANKED') ? { unranked: true } : {}), ...(s.confirmFor?.includes('FLAT_NIFTY') ? { flatNifty: true } : {}), ...(againstNifty ? { againstNifty: true } : {}), ...(secondEntry ? { secondEntry: true } : {}), ...(cd.contradicted?.length ? { contradicted: cd.contradicted } : {}) };
       aiMeta = aiMeta
         ? { ...aiMeta, models: { ...(aiMeta.models ?? {}), [CLAUDE_MODEL]: cd.verdict }, claude }
         : { verdict: cd.verdict, grade: null, confidence: cd.confidence, enforced, models: { [CLAUDE_MODEL]: cd.verdict }, claude };
@@ -2882,7 +2893,7 @@ async function reviewBlockedWithClaude(engine: EngineUnit, broker: BrokerId, res
   claudeReviews.running = true;
   claudeReviews.keys.add(keyOf(a, s));
   try {
-    const checked = claudeInputFor(engine, { ...s, paperSkipped: s.contextBlocked ?? [] }, null);
+    const checked = claudeInputFor(engine, broker, { ...s, paperSkipped: s.contextBlocked ?? [] }, null);
     const cd = await claudeVerifier.verify(checked, { review: true });
     if (!cd.ok) return;
     const detail = `Review only, not traded. Blocked by: ${s.blockers.join('; ')}`;
@@ -2928,9 +2939,9 @@ function claudeNoToday(engine: EngineUnit): Map<string, PlanRefusal> {
 const claudeSaidNo = (engine: EngineUnit, s: LiveSetup): PlanRefusal | undefined =>
   claudeNoToday(engine).get(setupKey({ symbol: s.symbol, side: s.side, strategyId: s.primaryStrategyId }));
 
-/** Trades without the NIFTY's direction only as a strong entry that passes every rule by itself: its levels are not re-planned. */
-const niftyException = (s: Pick<LiveSetup, 'confirmFor'>): boolean =>
-  s.confirmFor?.some((c) => c === 'FLAT_NIFTY' || c === 'AGAINST_NIFTY') === true;
+/** Trades without the NIFTY's direction, or a second time today, only as a strong entry that passes every rule by itself: its levels are not re-planned. */
+const strongOnly = (s: Pick<LiveSetup, 'confirmFor'>): boolean =>
+  s.confirmFor?.some((c) => c !== 'UNRANKED') === true;
 
 function noteClaudeRefused(broker: BrokerId, s: LiveSetup, why: string): void {
   if (s.route === 'EQ_INTRADAY') claudePlans.refused.set(planKey(broker, s), { at: clock.ms(), why });
@@ -2968,7 +2979,7 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
   const next = results
     .flatMap((a) => a.setups.filter((s) => s.style === 'INTRADAY' && (s.levelsBlocked || refusedByClaude(s) !== null)).map((s) => ({ a, s })))
     .filter(({ a, s }) => {
-      if (niftyException(s)) return false;
+      if (strongOnly(s)) return false;
       if (engine.trader.holds(a.instrumentKey, broker) || pricesIncomplete(a.instrumentKey)) return false;
       const ltp = lastLtp.get(a.instrumentKey);
       if (ltp === undefined || repriceToMarket(s, ltp).invalid) return false;
@@ -2979,7 +2990,7 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
   const { a, s } = next;
   const key = planKey(broker, s);
   const askedBefore = claudePlans.asks.get(key);
-  const input = claudeInputFor(engine, s, null);
+  const input = claudeInputFor(engine, broker, s, null);
   const limits = planLimits(s.side, input.entry, input.atr5m, input.dailyAtr, input.day, auto);
   if (!limits || !input.atr5m) {
     claudePlans.asks.set(key, planAsked(askedBefore, now, true));
@@ -3049,7 +3060,7 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
       const replanned = replannedSetup(s, again.plan, lastLtp.get(a.instrumentKey) ?? again.plan.entry);
       const at = istMinutes(clock.now());
       const d = decide(replanned, target, engine.auto, { ...decisionContext(engine, broker), minutesIst: at });
-      if (niftyException(d)) return drop('Plan dropped by the rules: the NIFTY turned meanwhile', 'REVIEW_CONFIRM');
+      if (strongOnly(d)) return drop('Plan dropped by the rules: the NIFTY turned, or the stock was traded, meanwhile', 'REVIEW_CONFIRM');
       if (d.route !== 'EQ_INTRADAY' || d.blockers.length > 0) return drop(`Plan dropped by the rules: ${d.blockers.join('; ') || 'not an intraday equity trade'}`, 'REVIEW_CONFIRM');
       const cutoff = clock.ms() + (engine.auto.lastIntradayEntryMin > 0 ? (engine.auto.lastIntradayEntryMin - at) * 60_000 : Number.MAX_SAFE_INTEGER);
       engine.cooldown.set(`${broker}|${a.instrumentKey}|${s.style}`, clock.ms() + 5 * 60_000);

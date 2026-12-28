@@ -93,6 +93,7 @@ const LIVE_STATES = new Set(['ENTRY_FILLED', 'BRACKET_ARMED', 'MANAGING', 'EXIT_
 
 const CONFIRM_WORDS: Record<string, string> = {
   UNRANKED: 'its strategy is not in the top list', FLAT_NIFTY: 'the NIFTY has no direction', AGAINST_NIFTY: 'it goes against the NIFTY',
+  SECOND_ENTRY: 'the stock was already traded once today',
 };
 const CODE_WORDS: Record<string, string> = {
   LATE_CHASE: 'Entered too late', EXHAUSTED_MOVE: 'The move is used up', STOP_IN_NOISE: 'Stop too close', STOP_TOO_WIDE: 'Stop too far', STOP_WRONG_SIDE: 'Stop on the wrong side',
@@ -118,6 +119,8 @@ export function sawOf(input: string | undefined): ClaudeDecisionView['saw'] {
   add('Sector stocks going up', num('sec') === null ? null : `${num('sec')}%`);
   add('Quality score', num('q') === null ? null : String(num('q')));
   add('Stop distance', num('rk') === null ? null : `${num('rk')}%`);
+  const first = x['pt'] as { d?: string; r?: number; ago?: number } | undefined;
+  if (first && typeof first === 'object') add('First trade today', `${first.d === 'SELL' ? 'Sold' : 'Bought'}${typeof first.r === 'number' ? `, ${first.r < 0 ? '−' : '+'}${Math.abs(first.r).toFixed(1)}R` : ''}, closed ${first.ago ?? '?'} minutes before`);
   const rec = x['rec'];
   if (Array.isArray(rec) && typeof rec[0] === 'number' && typeof rec[1] === 'number') add('Strategy so far', `${rec[0]} trades, ${rec[1] < 0 ? '−' : '+'}${Math.abs(rec[1]).toFixed(2)}R each`);
   return out;

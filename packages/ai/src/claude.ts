@@ -76,6 +76,8 @@ export interface ClaudeEntryInput {
   readonly consensus?: string | null;
   /** The strategy's closed-trade record. */
   readonly record?: { readonly trades: number; readonly expectancyR: number; readonly profitFactor: number | null } | null;
+  /** The first trade on this stock today, already closed: this would be the second and last one. */
+  readonly prior?: { readonly side: Side; readonly entry: number; readonly exit: number | null; readonly resultR: number | null; readonly minutesAgo: number } | null;
   /** Recent 5-min bars, oldest first, closed bars only. */
   readonly bars: readonly ClaudeBar[];
 }
@@ -125,6 +127,7 @@ function entryFields(x: ClaudeEntryInput, bars: number): Record<string, unknown>
     tags: x.tags && x.tags.length > 0 ? x.tags : null,
     ens: x.consensus ?? null,
     rec: x.record ? [x.record.trades, r2(x.record.expectancyR), x.record.profitFactor != null ? r2(x.record.profitFactor) : null] : null,
+    pt: x.prior ? { d: x.prior.side, e: r2(x.prior.entry), ...(x.prior.exit !== null ? { x: r2(x.prior.exit) } : {}), ...(x.prior.resultR !== null ? { r: r2(x.prior.resultR) } : {}), ago: x.prior.minutesAgo } : null,
     b: x.bars.slice(-bars).map((b) => [r2(b.open), r2(b.high), r2(b.low), r2(b.close), Math.round(b.volume / 100) / 10]),
   };
   for (const k of Object.keys(out)) if (out[k] === null) delete out[k];
@@ -254,6 +257,15 @@ CONFIRM when the levels are sound and the context is supportive or neutral, or t
 Be decisive: CAUTION is not a default. Do not invent data. conf is your confidence 0-100.
 AGAINST_MARKET only when mkt is the opposite side of d, AGAINST_HTF only when htf is, AGAINST_DAILY_TREND only when dt is; never when it matches d or is missing. c lists at most 3 codes, most important first; CLEAN_SETUP only with CONFIRM; STOP_WRONG_SIDE and BAD only when a level is on the wrong side of the entry price, not merely badly placed. why is at most 15 words.`;
 
+/**
+ * Sent after the verify prompt only for a second trade on a stock, so every other check keeps the
+ * tested prompt, byte for byte. Never put per-call data here.
+ */
+export const CLAUDE_SECOND_ENTRY_PROMPT = `This is a second trade on the same stock today. pt is the first one, already closed: d side, e entry, x exit, r result in R before costs, ago minutes since it closed. The engine takes one more trade on this stock only if you CONFIRM. In this engine's own trades a second trade on a stock did worse than the first (-0.24R over 19 against -0.18R).
+CONFIRM only when the bars since the first trade closed show a new and better entry: a fresh break with volume, or a pullback that has finished and turned the trade's way. After a loss on the same side, price must also have taken back the level where the first trade failed.
+REJECT when it is the same idea again at a worse price, when the move the first trade caught is spent, or when the stock keeps turning at the same level.
+When the bars do not show it clearly, CAUTION: there is then no trade.`;
+
 /** Cached like the verify prompt: never put per-call data here. */
 export const CLAUDE_PLAN_PROMPT = `You plan intraday equity trades for an automated NSE trading engine. A strategy found a setup, but its price levels fail the engine's rules (listed in pr). Decide whether the same trade idea, same stock and same side, is worth taking with better levels. If it is, give the entry, stop and target. If it is not, REJECT. Answer in the required JSON only.
 
@@ -368,10 +380,10 @@ export const NORMAL_STOP_MAX_PCT = 1.2;
 
 const setupPrefix = (x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId'>): string => `${x.symbol}|${x.side}|${x.strategyId}|`;
 
-/** One answer per setup: same symbol, side, strategy, stop and target, entry within ~0.25%. */
-export function claudeSetupKey(x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId' | 'entry' | 'stop' | 'target'>): string {
+/** One answer per setup: same symbol, side, strategy, stop and target, entry within ~0.25%; a second trade on the stock is its own question. */
+export function claudeSetupKey(x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId' | 'entry' | 'stop' | 'target' | 'prior'>): string {
   const bucket = x.entry > 0 ? Math.round(Math.log(x.entry) / Math.log(1.0025)) : 0;
-  return `${setupPrefix(x)}${r2(x.stop)}|${r2(x.target)}|${bucket}`;
+  return `${setupPrefix(x)}${r2(x.stop)}|${r2(x.target)}|${bucket}${x.prior ? '|2nd' : ''}`;
 }
 
 /**
@@ -554,7 +566,7 @@ export class ClaudeVerifier {
   }
 
   private async ask(cfg: ClaudeVerifierConfig, client: ClaudeMessagesClient, input: ClaudeEntryInput): Promise<ClaudeDecision> {
-    const r = await this.request(cfg, client, CLAUDE_SYSTEM_PROMPT, claudeEntryPayload(input), OUTPUT_SCHEMA);
+    const r = await this.request(cfg, client, CLAUDE_SYSTEM_PROMPT, claudeEntryPayload(input), OUTPUT_SCHEMA, 2048, input.prior ? CLAUDE_SECOND_ENTRY_PROMPT : null);
     if (!r.ok) return r.failure;
     const parsed = replySchema.safeParse(r.raw);
     if (!parsed.success) return this.fail('schema mismatch', r.latencyMs);
@@ -568,7 +580,7 @@ export class ClaudeVerifier {
 
   /** One Messages API call; every failure is counted and named here. */
   private async request(
-    cfg: ClaudeVerifierConfig, client: ClaudeMessagesClient, system: string, content: string, schema: Record<string, unknown>, thinkingTokens = 2048,
+    cfg: ClaudeVerifierConfig, client: ClaudeMessagesClient, system: string, content: string, schema: Record<string, unknown>, thinkingTokens = 2048, extra: string | null = null,
   ): Promise<{ ok: true; raw: unknown; latencyMs: number } | { ok: false; failure: ClaudeDecision }> {
     const no = (error: string, latencyMs: number): { ok: false; failure: ClaudeDecision } => ({ ok: false, failure: this.fail(error, latencyMs) });
     this.calls++;
@@ -580,7 +592,7 @@ export class ClaudeVerifier {
           // A ~60-token JSON answer, plus room for thinking when it is on.
           max_tokens: cfg.thinking === 'off' ? 400 : thinkingTokens,
           ...(cfg.thinking === 'off' ? { thinking: { type: 'disabled' as const } } : {}),
-          system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+          system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }, ...(extra ? [{ type: 'text' as const, text: extra }] : [])],
           messages: [{ role: 'user', content }],
           output_config: { effort: cfg.effort, format: { type: 'json_schema', schema } },
         },

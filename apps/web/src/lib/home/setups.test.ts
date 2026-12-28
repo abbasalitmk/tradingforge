@@ -82,6 +82,7 @@ describe('words', () => {
       { name: 'NIFTY', value: 'No direction' }, { name: '15-minute trend', value: 'Down' }, { name: 'Compared with the NIFTY today', value: '−1.5%' },
       { name: 'Quality score', value: '82' }, { name: 'Stop distance', value: '0.92%' }, { name: 'Strategy so far', value: '12 trades, −0.09R each' },
     ]);
+    expect(sawOf('{"pt":{"d":"SELL","e":100,"x":99,"r":0.8,"ago":42}}')).toEqual([{ name: 'First trade today', value: 'Sold, +0.8R, closed 42 minutes before' }]);
     expect(sawOf('{"mkt":')).toEqual([]);
     expect(sawOf(undefined)).toEqual([]);
   });
