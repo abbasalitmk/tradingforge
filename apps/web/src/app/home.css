@@ -15,7 +15,8 @@
     padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
     background: var(--bg);
   }
-  .app-name { font-weight: 750; font-stretch: 118%; font-size: 16px; }
+  .app-name { font-weight: 750; font-stretch: 118%; font-size: 16px; line-height: 1.2; }
+  .app-name small { display: block; margin-top: 2px; font-size: 11px; font-weight: 500; font-stretch: 100%; white-space: nowrap; color: var(--muted); }
   .app-status { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); }
   .app-status i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted-subtle); }
   .app-status i.is-on { background: var(--ok); }

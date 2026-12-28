@@ -6,6 +6,7 @@ dist/
 
 # secrets — never commit
 .env
+.env.build
 .env.local
 .env.*.local
 .secrets.local

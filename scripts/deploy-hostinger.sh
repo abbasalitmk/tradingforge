@@ -146,7 +146,7 @@ fi
 # 5. Build and Run Containers on Hostinger
 echo "  · Rebuilding and launching Docker containers on Hostinger VPS..."
 ssh "${SSH_OPTS[@]}" "${HOSTINGER_VPS_USER}@${HOSTINGER_VPS_HOST}" \
-  "cd ${TARGET_DIR} && docker compose down --remove-orphans && docker compose up -d --build"
+  "cd ${TARGET_DIR} && docker compose down --remove-orphans && bash scripts/stamp-build.sh && docker compose up -d --build"
 
 echo "✓ Containers are up and running on Hostinger!"
 

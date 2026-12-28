@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { NavId } from '@/lib/home/route';
 import type { EngineId, HomeView } from '@/lib/home/view';
+import { buildLabel } from '@/lib/home/build';
 import ThemeToggle from '../ThemeToggle.tsx';
 import TradingModeToggle from '../TradingModeToggle.tsx';
 
@@ -75,13 +76,28 @@ function Switches({ home, offline, onToggleAuto, onModeChanged, onOpen, onToast 
   );
 }
 
+/** The deploy that is running, asked again when the page comes back into view, so an open page shows a new one too. */
+function BuildLine() {
+  const [label, setLabel] = useState<string | null>(null);
+  useEffect(() => {
+    const ask = () => {
+      if (document.visibilityState !== 'visible') return;
+      void fetch('/api/build').then((r) => (r.ok ? r.json() : null)).then((b) => { const l = buildLabel(b); if (l) setLabel(l); }).catch(() => undefined);
+    };
+    ask();
+    document.addEventListener('visibilitychange', ask);
+    return () => document.removeEventListener('visibilitychange', ask);
+  }, []);
+  return label ? <small>{label}</small> : null;
+}
+
 /** Everyday buttons at the thumb on a phone (at the top on a computer); the occasional ones always on top. */
 export function AppNav({ active, onGo, status, news, onStop, ...switches }: SwitchProps & {
   active: NavId; onGo: (id: NavId) => void; news: boolean; onStop: () => void; status: { open: boolean; label: string; bad: boolean };
 }) {
   return (
     <header className="app-bar">
-      <span className="app-name">TradeForger</span>
+      <span className="app-name">TradeForger<BuildLine /></span>
       <nav className="app-nav" aria-label="Main">
         {NAV.map(([id, label]) => (
           <button key={id} type="button" aria-current={active === id ? 'page' : undefined} onClick={() => onGo(id)}>

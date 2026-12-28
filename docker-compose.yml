@@ -4,6 +4,10 @@ services:
       context: .
       dockerfile: Dockerfile.web
     restart: unless-stopped
+    # Build number and date of the last deploy (scripts/stamp-build.sh), shown under the name.
+    env_file:
+      - path: .env.build
+        required: false
     environment:
       - NODE_ENV=production
       - PORT=3000
