@@ -44,6 +44,8 @@ export const plainRule = (rule: string): string => {
   // The words for a full sector do not fit the rule about how the sector trades today.
   if (/sector/i.test(rule) && !/open in/.test(rule)) return rule;
   if (/^quality /.test(rule)) return 'Quality score too low';
+  // The amounts say it better than any short wording.
+  if (/^no money left: /.test(rule)) return rule.replace(/^no/, 'No');
   const w = ruleWords(rule);
   return w === 'A rule refused it' ? rule : w;
 };

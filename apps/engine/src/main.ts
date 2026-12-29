@@ -32,6 +32,7 @@ import { NseCalendar } from './nse-calendar.ts';
 import { WARM_BUDGET_PCT, heavyBudgetPct, needsTodayBars, savedBarsGoodUntil, todayFetchComplete, warmQueue, warmRetryMs, withClosedBar } from './warmup.ts';
 import { type PriorBars, loadPriorBars, loadTodayBars, savePriorBars, saveTodayBars } from './bar-cache.ts';
 import { isOperatorExit, type ManagedPosition } from './trader.ts';
+import { noMoneyReason, orderToGiveUp } from './money.ts';
 import { PositionStore, EngineStateStore } from './journal.ts';
 import { planRecovery, type UpstoxView } from './recovery.ts';
 import { StrategyRegistry } from './registry.ts';
@@ -918,7 +919,6 @@ async function enterEquity(
   const tick = equityTickPaise(equityTicks.get(key), signal.entry);
   signal = { ...signal, ...levelsOnTick(signal.side, signal, tick) as { entry: Paise; stopLoss: Paise; target: Paise } };
 
-  const deployed = engine.trader.deployed(broker);
   const dailyBars = dailyCandlesCache.get(key) ?? [];
   const adv20 = dailyBars.length > 0
     ? Math.round(dailyBars.slice(-20).reduce((s, c) => s + c.volume, 0) / Math.min(20, dailyBars.length))
@@ -931,6 +931,14 @@ async function enterEquity(
   // One stock never takes the money of the next: at most one equal share of the buying power.
   const share = engine.equalSharePaise(product, account.capitalPaise, broker);
   const shareBinds = share !== null && share < limits.maxSpendPerTradePaise;
+  // Sized as if an old waiting order had already given its money back; it is cancelled only right before this order goes out.
+  const openNow = engine.trader.live(broker);
+  const room = engine.exposureRoomPaise(product, account.capitalPaise, broker);
+  const givesUp = broker === 'UPSTOX' && product === 'I'
+    ? orderToGiveUp(openNow, { now: clock.ms(), afterMin: auto.giveUpWaitingMin, roomPaise: room, sharePaise: share })
+    : null;
+  const availableMargin = (room + (givesUp?.costPaise ?? 0)) as Paise;
+  const deployed = (engine.trader.deployed(broker) - (givesUp?.costPaise ?? 0)) as Paise;
   const sized = sizePosition({
     mode: engine.sizing.mode,
     entry: signal.entry,
@@ -939,14 +947,17 @@ async function enterEquity(
     budget: rupeesToPaise(engine.sizing.budget),
     riskPct: engine.sizing.riskPct,
     capital: engine.capitalPaise(account.capitalPaise, broker),
-    availableMargin: engine.exposureRoomPaise(product, account.capitalPaise, broker),
+    availableMargin,
     lotSize: 1,
     avgDailyVolume: adv20 > 0 ? adv20 : Math.max(watchlist.get(key)?.volume ?? 0, 50_000),
     deployedCapital: deployed,
     extraRiskPerUnit: estSlipPaise,
     fixedCostPaise: estFixedCostPaise,
   }, shareBinds ? { ...limits, maxSpendPerTradePaise: share } : limits);
-  if (!sized.ok) return { ok: false, reason: `sizing: ${sized.reason} — ${sized.detail}` };
+  if (!sized.ok) {
+    const noMoney = broker === 'UPSTOX' ? noMoneyReason({ roomPaise: availableMargin, entryPaise: signal.entry, positions: openNow.length }) : null;
+    return { ok: false, reason: noMoney ?? `sizing: ${sized.reason} — ${sized.detail}` };
+  }
   const shareNote = shareBinds && sized.result.boundBy === 'maxSpendPerTrade'
     ? ` · held to one of ${auto.equalShares} equal shares (₹${Math.round(paiseToRupees(share))})`
     : '';
@@ -1026,6 +1037,16 @@ async function enterEquity(
         trailGapPaise: rupeesToPaise(signal.atr * 1.15),
       }
     : null);
+  let gaveUpNote = '';
+  if (givesUp) {
+    const waited = Math.round((clock.ms() - givesUp.openedAt) / 60_000);
+    const gone = await engine.trader.exit(givesUp.id, 'ENTRY_EXPIRED');
+    if (!gone.ok || givesUp.filledQuantity > 0) {
+      return { ok: false, reason: `no money left: the waiting ${givesUp.symbol} order could not be cancelled for it (${givesUp.filledQuantity > 0 ? 'it had just filled' : gone.detail})` };
+    }
+    gaveUpNote = ` · took the money of the ${givesUp.symbol} order, unfilled for ${waited} min`;
+    console.log(`[money] ${givesUp.symbol}: order unfilled for ${waited} min cancelled, its money goes to ${signal.symbol}`);
+  }
   const r = await engine.trader.open({
     segment: 'EQ',
     style: signal.style,
@@ -1059,7 +1080,7 @@ async function enterEquity(
     ...(meta.aiMeta ? { aiMeta: meta.aiMeta } : {}),
   }, { broker });
   return r.ok
-    ? { ok: true, positionId: r.position.id, detail: `${qty} × ₹${entryRs.toFixed(2)}${meta.plan?.kind === 'PULLBACK' ? ` (Claude's pullback order, ${Math.round((meta.plan.expiresAt - clock.ms()) / 60_000)} min)` : retest ? ` (retest order, ${auto.retestBars} bars)` : ''}${shareNote} · net R:R ${netRR.toFixed(2)} after ~₹${costAtTarget.toFixed(2)} charges${trailR ? ` · trail ${auto.trailGapR}R from +${auto.trailStartR}R` : stagedTrail ? ' · staged trail' : auto.trailStop ? ' · trailing stop' : ''}` }
+    ? { ok: true, positionId: r.position.id, detail: `${qty} × ₹${entryRs.toFixed(2)}${meta.plan?.kind === 'PULLBACK' ? ` (Claude's pullback order, ${Math.round((meta.plan.expiresAt - clock.ms()) / 60_000)} min)` : retest ? ` (retest order, ${auto.retestBars} bars)` : ''}${shareNote}${gaveUpNote} · net R:R ${netRR.toFixed(2)} after ~₹${costAtTarget.toFixed(2)} charges${trailR ? ` · trail ${auto.trailGapR}R from +${auto.trailStartR}R` : stagedTrail ? ' · staged trail' : auto.trailStop ? ' · trailing stop' : ''}` }
     : { ok: false, reason: r.reason };
 }
 

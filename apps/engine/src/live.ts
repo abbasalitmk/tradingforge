@@ -255,6 +255,11 @@ export const AutoConfigSchema = z.object({
    * money left). The risk per trade still applies: the smaller of the two decides. 0 = no split.
    */
   equalShares: z.number().int().min(0).max(10).default(3),
+  /**
+   * LIVE: when a new trade that passed everything finds less than half an equal share free, the order that has waited
+   * longest, at least this many minutes and unfilled, is cancelled for it (`orderToGiveUp`). 0 = off. PAPER always has money.
+   */
+  giveUpWaitingMin: z.number().int().min(0).max(120).default(15),
   /** Day turnover floor for an auto-picked stock, ₹ crore. */
   autoUniverseMinTurnoverCr: z.number().min(1).max(5000).default(30),
   /**
@@ -636,6 +641,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   autoUniverseMinTurnoverCr: 30,
   maxLeverage: 3,
   equalShares: 3,
+  giveUpWaitingMin: 15,
   maxSpreadPct: 0.1,
   stallExit: false,
   stallBars: 6,
