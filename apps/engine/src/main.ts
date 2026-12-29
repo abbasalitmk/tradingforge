@@ -21,7 +21,7 @@ import {
 } from '@tradeforger/strategy';
 import { AiReviewer, ClaudeVerifier, claudeEntryPayload, claudePlanPayload, CLAUDE_MODEL, type AiDecision, type ConsensusDecision, type ClaudeEntryInput, type ClaudeUsage } from '@tradeforger/ai';
 import {
-  DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseMaster, parseEquities, FnoDesk, reanchorOptionPlan,
+  DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseMaster, parseEquities, FnoDesk, reanchorOptionPlan, minUnderlyingStopPct,
   pickFnoAutoUnderlyings, daysToExpiry, optionTimeStopMinutes,
   type FnoPlan, type FnoPlanView, type DerivativeContract, type EquityInstrument, type FnoAutoPick, type FnoQuoteSample,
 } from '@tradeforger/fno';
@@ -780,6 +780,17 @@ async function primePrice(instrumentKey: string): Promise<number | null> {
   return q.last_price;
 }
 
+/** Give the paper broker an F&O contract's best bid and ask before it fills; null when Upstox sent none. */
+async function primeBook(engine: EngineUnit, instrumentKey: string): Promise<{ bid: number; ask: number } | null> {
+  const r = await client.quotes([instrumentKey]);
+  const q = r.ok ? r.value.find((x) => x.instrument_token === instrumentKey) : undefined;
+  const bid = q?.depth?.buy?.[0]?.price ?? 0;
+  const ask = q?.depth?.sell?.[0]?.price ?? 0;
+  if (!q || !(q.last_price > 0) || !(bid > 0) || ask < bid) return null;
+  engine.paperBroker.onTick({ instrumentKey, ltp: q.last_price, bid, ask, ts: clock.ms() });
+  return { bid, ask };
+}
+
 const noteExit = (engine: EngineUnit, p: ManagedPosition): void => {
   if (p.closedAt !== null) {
     const loss = p.realisedPnl !== null && p.realisedPnl < 0 && !isOperatorExit(p.exitReason);
@@ -1219,6 +1230,8 @@ async function enterFno(
     // Re-anchor option entry/stop/target to freshly fetched live LTP instead of stale option-chain snapshot.
     plan = reanchorOptionPlan(plan, primed);
   }
+  // PAPER fills at the bid and the ask; the feed may not have sent this contract's yet.
+  const book = isLiveOrder ? null : await primeBook(engine, c.instrumentKey);
 
   const sized = await sizeFno(engine, broker, plan, planned.volume, sizeMultiplier);
   if (!sized.ok) {
@@ -1330,7 +1343,7 @@ async function enterFno(
   }, { broker });
   if (!r.ok) return fail(r.reason);
   view.status = 'PLACED';
-  return { ok: true, detail: `${lots} lot(s) ${c.tradingSymbol} @ ₹${entryRs.toFixed(2)} · net R:R ${fnoNetRR.toFixed(2)}` };
+  return { ok: true, detail: `${lots} lot(s) ${c.tradingSymbol} @ ₹${entryRs.toFixed(2)}${book ? ` (bid ₹${book.bid.toFixed(2)}, ask ₹${book.ask.toFixed(2)})` : ''} · net R:R ${fnoNetRR.toFixed(2)}` };
 }
 
 /** On-demand setup for the dashboard. Never places an order. */
@@ -1534,12 +1547,14 @@ function equityTargets(): Target[] {
 /** F&O engine targets: configured F&O underlyings on fnoDesk (never routed to cash equity). */
 function fnoTargets(): Target[] {
   if (!fno.fnoConfig.deskEnabled && fno.isLive()) return [];
+  const { plan } = fnoDesk.getSettings();
   const map = new Map<string, Target>();
   for (const d of fnoDesk.states.values()) {
     if (!d.signalKey || map.has(d.signalKey)) continue;
     map.set(d.signalKey, {
       instrumentKey: d.signalKey, symbol: d.symbol,
       cashTradeable: false, fnoUnderlying: true, sector: sectorOf(d.symbol),
+      ...(d.chain ? { optionStopPct: { BUY: minUnderlyingStopPct(d.chain, 'BUY', plan), SELL: minUnderlyingStopPct(d.chain, 'SELL', plan) } } : {}),
     });
   }
   return [...map.values()];
@@ -2593,6 +2608,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       votes: consensus.votes.map((v) => ({ model: v.model, verdict: v.verdict, confidence: v.confidence, why: v.rationale, flags: [...v.flags] })),
       ...(consensus.noAnswer ? { noAnswer: [...consensus.noAnswer] } : {}),
     });
+    if (engine.id === 'fno') void fnoOpinion(engine, broker, s, consensus).catch((e) => console.warn('[claude:fno] opinion failed:', e instanceof Error ? e.message : e));
     await recordSignal(engine, lead, consensus, orderMode);
     aiMeta = {
       verdict: consensus.verdict,
@@ -2967,6 +2983,29 @@ async function reviewBlockedWithClaude(engine: EngineUnit, broker: BrokerId, res
   } finally {
     claudeReviews.running = false;
   }
+}
+
+/** F&O opinions a day, inside the shared daily cap. On 28 and 29 Dec 2026 about 8 setups a day passed the rules. */
+const CLAUDE_FNO_OPINIONS_PER_DAY = 60;
+const fnoOpinions = { day: '', keys: new Set<string>() };
+/**
+ * Ask Claude about an F&O setup that passed the rules, once per name, side and strategy a day, and write the answer to
+ * the history (`fnoClaudeOpinion`). The trade does not wait for it and never depends on it: after 20 graded setups the
+ * record shows whether Claude picks F&O trades as it does shares.
+ */
+async function fnoOpinion(engine: EngineUnit, broker: BrokerId, s: LiveSetup, others: ConsensusDecision): Promise<void> {
+  if (!engine.auto.fnoClaudeOpinion || !claudeVerifier.configured) return;
+  const today = istDateKey(clock.now());
+  if (fnoOpinions.day !== today) Object.assign(fnoOpinions, { day: today, keys: new Set<string>() });
+  const key = `${s.symbol}|${s.side}|${s.primaryStrategyId}`;
+  if (fnoOpinions.keys.has(key) || fnoOpinions.keys.size >= CLAUDE_FNO_OPINIONS_PER_DAY) return;
+  fnoOpinions.keys.add(key);
+  const checked = claudeInputFor(engine, broker, s, others);
+  const cd = await claudeVerifier.verify(checked, { review: true });
+  history.step(historyRef(engine, broker, s), 'CLAUDE', `${cd.ok ? cd.verdict : 'No answer'}: ${cd.why} (F&O: opinion only)`, {
+    opinion: true, verdict: cd.ok ? cd.verdict : null, entryGrade: cd.entry, stopGrade: cd.stop, targetGrade: cd.target, codes: [...cd.codes],
+    confidence: cd.confidence, latencyMs: cd.latencyMs, entry: checked.entry, stop: checked.stop, target: checked.target, input: claudeEntryPayload(checked),
+  });
 }
 
 /** Plan-only Claude calls per IST day, inside the shared daily cap, so entries always have calls left. */

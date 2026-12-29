@@ -3,7 +3,7 @@ import { newSignalId, FixedClock, type Paise, type Signal } from '@tradeforger/c
 import { parseMaster, parseEquities, FnoUniverse, daysToExpiry, type DerivativeContract } from './contracts.ts';
 import { analyzeChain, classifyBuildup, computeChainDelta, type OptionChain, type OptionQuote, type ChainRow } from './chain.ts';
 import { pickExpiry, pickStrike, DEFAULT_STRIKE_PARAMS } from './select.ts';
-import { planOption, planFuture, bsmPrice, reanchorOptionPlan, optionTimeStopMinutes, DEFAULT_OPTION_PLAN } from './plan.ts';
+import { planOption, minUnderlyingStopPct, planFuture, bsmPrice, reanchorOptionPlan, optionTimeStopMinutes, DEFAULT_OPTION_PLAN } from './plan.ts';
 import { FnoDesk } from './desk.ts';
 
 const P = (r: number) => Math.round(r * 100) as Paise;
@@ -221,6 +221,22 @@ describe('option trade plan', () => {
   it('rejects when the premium reward:risk is too thin', () => {
     const r = planOption(signal('BUY', 25010, 40, 0.5), c, a, resolver(c));
     expect(r.ok).toBe(false);
+  });
+
+  it('refuses a move too small for an option instead of stretching its stop (29 Dec 2026)', () => {
+    const r = planOption(signal('BUY', 25010, 8, 6), c, a, resolver(c));
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reasons[0]).toMatch(/^too small a move for an option: the stop is worth \d+\.\d% of the premium \(min 10%\)$/);
+  });
+
+  it('gives the smallest stop on the underlying that is worth 10% of the option', () => {
+    const min = minUnderlyingStopPct(c, 'BUY')!;
+    const pick = pickStrike(c, 'CE');
+    if (!pick.ok) throw new Error('no strike');
+    expect((min / 100) * c.spot * pick.pick.delta!).toBeCloseTo((pick.pick.quote.ask ?? pick.pick.quote.ltp!) * 0.1, 6);
+    expect(minUnderlyingStopPct(c, 'SELL')).toBeGreaterThan(0);
+    // No strike it could buy: left to planOption.
+    expect(minUnderlyingStopPct(chain({ spreadPct: 10 }), 'BUY')).toBeNull();
   });
 
   it('refuses to buy expensive volatility', () => {

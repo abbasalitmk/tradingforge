@@ -31,6 +31,18 @@ export const DEFAULT_OPTION_PLAN: OptionPlanParams = {
   trail: true,
 };
 
+/**
+ * The smallest stop on the underlying, % of its price, that is still worth `minPremiumLossPct` of the option it would
+ * buy (delta only; `planOption` prices it exactly). Null without a usable strike: then only `planOption` judges.
+ */
+export function minUnderlyingStopPct(chain: OptionChain, side: Side, p: OptionPlanParams = DEFAULT_OPTION_PLAN): number | null {
+  const picked = pickStrike(chain, side === 'BUY' ? 'CE' : 'PE', p.strike);
+  if (!picked.ok || !(chain.spot > 0)) return null;
+  const premium = picked.pick.quote.ask ?? picked.pick.quote.ltp;
+  const delta = picked.pick.delta ?? 0.5;
+  return premium && premium > 0 && delta > 0 ? (p.minPremiumLossPct * premium) / (delta * chain.spot) : null;
+}
+
 /** A fully specified derivative trade. Prices are the CONTRACT's, not the underlying's. */
 export interface FnoPlan {
   readonly contract: DerivativeContract;
@@ -219,6 +231,12 @@ export function planOption(
   const minStop = premium * (1 - p.maxPremiumLossPct / 100);   // widest allowed
   const stopLoss = floorTick(Math.min(maxStop, Math.max(minStop, modelStop)), tick);
   if (modelStop < minStop) flags.push('STOP_CLAMPED_TO_MAX_LOSS');
+  // The share's own stop is worth less than the option's noise: the stop would be stretched and the target not. Such
+  // trades lost in PAPER (-0.39R, 36) and in both halves of a 115-session test (29 Dec 2026).
+  if (modelStop > maxStop) {
+    const worth = ((premium - modelStop) / premium) * 100;
+    return { ok: false, reasons: [`too small a move for an option: the stop is worth ${worth.toFixed(1)}% of the premium (min ${p.minPremiumLossPct}%)`] };
+  }
 
   const target = floorTick(modelTarget, tick);
   const premiumRisk = premium - stopLoss;

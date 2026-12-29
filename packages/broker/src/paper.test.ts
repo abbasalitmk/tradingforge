@@ -225,6 +225,56 @@ describe('GTT MULTIPLE bracket: entry + OCO exits in one order', () => {
   });
 });
 
+describe('F&O contracts fill at the bid and the ask', () => {
+  const OPT = 'NSE_FO|44085';
+  const POS = 'pos_test' as PositionId;
+  const call: BracketOrder = {
+    positionId: POS, instrumentKey: OPT, side: 'BUY', quantity: 65, product: 'I',
+    entryTrigger: 'IMMEDIATE', entryPrice: P(100), targetPrice: P(130), stopLossPrice: P(80),
+  };
+  const run = (c = clock()) => {
+    const b = new PaperBroker(c, { ...DEFAULT_PAPER_CONFIG, latencyMs: 0, slippageBps: 0 });
+    const events: BrokerEvent[] = [];
+    b.onEvent((e) => events.push(e));
+    const tick = (ltp: number, bid?: number, ask?: number) => b.onTick({ instrumentKey: OPT, ltp, ...(bid && ask ? { bid, ask } : {}), ts: c.ms() });
+    return { b, tick, last: () => events.at(-1) as BrokerEvent & { avgPrice: number } };
+  };
+
+  it('buys at the ask and sells at the bid: a stop, a target and an exit of our own', async () => {
+    for (const [ltp, bid, leg, paid] of [[79, 78, 'STOPLOSS', 78], [130, 128.5, 'TARGET', 128.5], [140, 138, 'TARGET', 130]] as const) {
+      const t = run();
+      t.tick(100, 99, 101);
+      await t.b.placeBracketOrder(call);
+      expect(t.last()).toMatchObject({ kind: 'ENTRY_FILLED', avgPrice: P(101) });
+      t.tick(ltp, bid, ltp + 1);
+      expect(t.last()).toMatchObject({ kind: 'EXIT_FILLED', leg, avgPrice: P(paid) });
+    }
+    const t = run();
+    t.tick(100, 99, 101);
+    await t.b.exitPosition({ positionId: POS, instrumentKey: OPT, side: 'SELL', quantity: 65, product: 'I' });
+    expect(t.last().avgPrice).toBe(P(99));
+  });
+  it('keeps the last quote when a price comes without one, for a minute', async () => {
+    const c = clock();
+    const t = run(c);
+    t.tick(100, 98, 102);
+    t.tick(100);
+    await t.b.placeBracketOrder(call);
+    expect(t.last().avgPrice).toBe(P(102));
+    c.advance(61_000);
+    await t.b.exitPosition({ positionId: POS, instrumentKey: OPT, side: 'SELL', quantity: 65, product: 'I' });
+    expect(t.last().avgPrice).toBe(P(99.5));
+  });
+  it('charges half of a 1% gap a side without a quote, or with a hole in the book', async () => {
+    for (const quote of [[], [40, 190]] as const) {
+      const t = run();
+      t.tick(100, ...quote);
+      await t.b.placeBracketOrder(call);
+      expect(t.last().avgPrice).toBe(P(100.5));
+    }
+  });
+});
+
 describe('determinism', () => {
   it('the same seed produces the same fills — replay is reproducible', async () => {
     const run = async () => {

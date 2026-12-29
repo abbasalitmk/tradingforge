@@ -15,7 +15,7 @@ function setup(time = '10:00', stallEnabled?: () => boolean) {
   const transitions: string[] = [];
   const machine = new PositionMachine(async (_p, from, to) => { transitions.push(`${from}>${to}`); });
   const trader = new Trader({ clock, broker, machine, perTradeLossPaise: () => P(100_000), ...(stallEnabled ? { stallEnabled } : {}), log: () => {} });
-  const tick = (ltp: number) => broker.onTick({ instrumentKey: KEY, ltp, ts: clock.ms() });
+  const tick = (ltp: number) => broker.onTick({ instrumentKey: KEY, ltp, bid: ltp, ask: ltp, ts: clock.ms() });
   const settle = () => new Promise((r) => setTimeout(r, 0));
   return { clock, broker, trader, transitions, tick, settle };
 }
@@ -144,7 +144,7 @@ describe('journal and recovery', () => {
       if (to === 'ENTRY_SENT') throw new Error('database unreachable');
     });
     const trader = new Trader({ clock, broker, machine, perTradeLossPaise: () => P(100_000), log: () => {} });
-    broker.onTick({ instrumentKey: KEY, ltp: 100, ts: clock.ms() });
+    broker.onTick({ instrumentKey: KEY, ltp: 100, bid: 100, ask: 100, ts: clock.ms() });
     const r = await trader.open(intent());
     expect(r.ok).toBe(false);
     expect(!r.ok && r.reason).toContain('journal');
@@ -282,7 +282,7 @@ describe('exits outside the bracket', () => {
     const broker = new PaperBroker(clock, { ...DEFAULT_PAPER_CONFIG, latencyMs: 0, slippageBps: 0 });
     const machine = new PositionMachine(async () => {});
     const trader = new Trader({ clock, broker, machine, perTradeLossPaise: () => P(1_000), log: () => {} });
-    broker.onTick({ instrumentKey: KEY, ltp: 100, ts: clock.ms() });
+    broker.onTick({ instrumentKey: KEY, ltp: 100, bid: 100, ask: 100, ts: clock.ms() });
     const r = await trader.open(intent());
     await new Promise((res) => setTimeout(res, 0));
     await trader.manage(() => 75); // −₹1,625: past the limit, inside the planned risk

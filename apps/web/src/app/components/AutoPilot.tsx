@@ -40,6 +40,8 @@ interface AutoConfig {
   maxLeverage: number;
   equalShares: number;
   giveUpWaitingMin: number;
+  fnoPaperUnranked: boolean;
+  fnoClaudeOpinion: boolean;
   maxVwapStretchAtr: number;
   maxSetupAgeMin: number;
   minStopPct: number;
@@ -303,7 +305,7 @@ type Draft = Pick<AutoConfig,
   | 'minQuality' | 'minRewardRisk' | 'minNetRewardRisk' | 'confirmSeconds' | 'maxEntriesPerDay' | 'strategies' | 'offStrategies'
   | 'maxOpenPositions' | 'maxPerStrategy' | 'maxSameSide' | 'trailStop' | 'pauseLosingStrategies' | 'skipFailedStrategies'
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
-  | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'equalShares' | 'giveUpWaitingMin' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketTrend' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
+  | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'equalShares' | 'giveUpWaitingMin' | 'fnoPaperUnranked' | 'fnoClaudeOpinion' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketTrend' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
   | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'claudeReviewBlocked' | 'flatNiftyClaude' | 'secondEntryClaude' | 'claudeReplan' | 'againstNiftyClaude' | 'againstNiftyMinQuality' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
@@ -318,7 +320,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   maxEntriesMorning: a.maxEntriesMorning, maxEntriesAfternoon: a.maxEntriesAfternoon,
   maxPerSector: a.maxPerSector, reentryCooldownMin: a.reentryCooldownMin,
   closedBarEntries: a.closedBarEntries, htfBias: a.htfBias, htfBiasStrict: a.htfBiasStrict,
-  maxLeverage: a.maxLeverage, equalShares: a.equalShares ?? 3, giveUpWaitingMin: a.giveUpWaitingMin ?? 15, maxVwapStretchAtr: a.maxVwapStretchAtr, maxSetupAgeMin: a.maxSetupAgeMin,
+  maxLeverage: a.maxLeverage, equalShares: a.equalShares ?? 3, giveUpWaitingMin: a.giveUpWaitingMin ?? 15, fnoPaperUnranked: a.fnoPaperUnranked ?? true, fnoClaudeOpinion: a.fnoClaudeOpinion ?? true, maxVwapStretchAtr: a.maxVwapStretchAtr, maxSetupAgeMin: a.maxSetupAgeMin,
   minStopPct: a.minStopPct, stopClusterGuard: a.stopClusterGuard,
   marketFilter: a.marketFilter, marketStrongExempt: a.marketStrongExempt ?? true, marketExemptSize: a.marketExemptSize ?? 0.5, marketExemptMinQuality: a.marketExemptMinQuality ?? 90, marketExemptMinAgreeing: a.marketExemptMinAgreeing ?? 0, marketAboveOpen: a.marketAboveOpen ?? true, marketTrend: a.marketTrend ?? '5M', marketFlatRsPct: a.marketFlatRsPct ?? 0, marketAgainstRsPct: a.marketAgainstRsPct ?? 0, relativeStrength: a.relativeStrength, minRelStrengthPct: a.minRelStrengthPct ?? 0.25, dailyTrendFilter: a.dailyTrendFilter ?? true, narrowMorningFilter: a.narrowMorningFilter ?? false, chopFilter: a.chopFilter ?? false, sectorBreadthFilter: a.sectorBreadthFilter ?? false, targetR: a.targetR,
   maxTargetDailyAtr: a.maxTargetDailyAtr ?? 1.25,
@@ -582,6 +584,8 @@ export default function AutoPilot({
       maxLeverage: draft.maxLeverage,
       equalShares: draft.equalShares,
       giveUpWaitingMin: draft.giveUpWaitingMin,
+      fnoPaperUnranked: draft.fnoPaperUnranked,
+      fnoClaudeOpinion: draft.fnoClaudeOpinion,
       maxVwapStretchAtr: draft.maxVwapStretchAtr,
       maxSetupAgeMin: draft.maxSetupAgeMin,
       minStopPct: draft.minStopPct,
@@ -853,6 +857,18 @@ export default function AutoPilot({
                 title="On: any net-profitable strategy (avg > 0R, PF ≥ 1.0) in the top N trades LIVE without waiting for minimum trade count; losing strategies never promote. Off: requires full minimum paper trades, average and profit factor first">
                 LIVE top {draft.liveTopStrategies}: {draft.liveTopUnconditional ? 'profitable warm-up' : 'qualified only'}
               </Chip>
+              {isFno && (
+                <>
+                  <Chip on={draft.fnoPaperUnranked} onClick={() => setDraft({ ...draft, fnoPaperUnranked: !draft.fnoPaperUnranked })}
+                    title="PAPER only: a strategy outside the F&O list trades too, so it can earn a place. After 5 trades with a loss it stops. LIVE trades only the list">
+                    PAPER tries new F&amp;O strategies: {draft.fnoPaperUnranked ? 'on' : 'off'}
+                  </Chip>
+                  <Chip on={draft.fnoClaudeOpinion} onClick={() => setDraft({ ...draft, fnoClaudeOpinion: !draft.fnoClaudeOpinion })}
+                    title="Claude says what it thinks of every F&O setup that passed the rules. It is only written to the history: it never blocks, sizes or delays a trade">
+                    Claude&apos;s opinion on F&amp;O: {draft.fnoClaudeOpinion ? 'recorded' : 'off'}
+                  </Chip>
+                </>
+              )}
               <Chip on={draft.liveStrongOverride} onClick={() => setDraft({ ...draft, liveStrongOverride: !draft.liveStrongOverride })}
                 title="On: a strong setup (quality ≥ min quality, none against, and either enough agreeing strategies or positive blended profitability) trades LIVE even outside the top N, and entries rank by combined trade score & profitability">
                 LIVE strong setups: {draft.liveStrongOverride ? 'trade outside the top' : 'top only'}

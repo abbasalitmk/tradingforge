@@ -230,6 +230,43 @@ describe('autonomous entry decision', () => {
     expect(decide(setup(), index, fno, paper)).toEqual({ route: 'FNO', blockers: [] });
   });
 
+  describe('F&O (29 Dec 2026)', () => {
+    const fno = { ...on, segments: { ...on.segments, fno: true } };
+    const none = { ...liveOk, approved: () => false, paperLive: () => false };
+    const rank = (trades: number, expectancyR: number) => () => ({ trades, expectancyR, profitFactor: 1, score: 0, rankR: 0, live: false });
+
+    it('PAPER tries a strategy outside the F&O list until 5 trades show a loss; LIVE never does', () => {
+      expect(decide(setup(), index, fno, { ...none, paperMirror: true }).blockers).toEqual([]);
+      expect(decide(setup(), index, fno, { ...none, paperMirror: true }).needsClaudeConfirm).toBeUndefined();
+      expect(decide(setup(), index, fno, { ...none, paperMirror: true, strategyRank: rank(4, -0.5) }).blockers).toEqual([]);
+      expect(decide(setup(), index, fno, { ...none, paperMirror: true, strategyRank: rank(5, -0.1) }).blockers.join()).toContain('not in the top');
+      expect(decide(setup(), index, fno, none).blockers.join()).toContain('not in the top');
+      expect(decide(setup(), index, { ...fno, fnoPaperUnranked: false }, { ...none, paperMirror: true }).blockers.join()).toContain('not in the top');
+      expect(decide(setup({ primaryStrategyId: 'VWAP_PULLBACK' }), index, fno, { ...none, paperMirror: true }).blockers).toContain('VWAP_PULLBACK is switched off');
+    });
+    it('an approval earned on shares does not put a strategy on the F&O list', () => {
+      expect(decide(setup(), index, fno, { ...none, approved: () => true }).blockers.join()).toContain('not in the top');
+      expect(decide(setup(), index, fno, { ...none, paperLive: () => true }).blockers).toEqual([]);
+      expect(decide(setup(), equity, on, { ...none, approved: () => true }).blockers).toEqual([]);
+    });
+    it('blocks a stop too small for an option, on the side it would buy, and nothing without a chain', () => {
+      const s = setup({ entry: 100, stopLoss: 99.5, target: 101, rewardRisk: 2 });
+      const ctx = { ...none, paperLive: () => true };
+      const at = (BUY: number | null) => decide(s, { ...index, optionStopPct: { BUY, SELL: 5 } }, fno, ctx).blockers;
+      expect(at(0.62)).toEqual(['too small a move for an option: stop 0.50% from entry (this option needs 0.62%)']);
+      expect(at(0.4)).toEqual([]);
+      expect(at(null)).toEqual([]);
+      expect(decide(s, index, fno, ctx).blockers).toEqual([]);
+    });
+    it('does not let such a stop lead, so it cannot hide a wider setup on the same stock', () => {
+      const v = (stop: number) => ({ strategyId: 'ORB_SUPERTREND', name: 'x', style: 'INTRADAY' as const, side: 'BUY' as const, confidence: 90, reasons: [], signal: { entry: 10_000, stopLoss: stop, target: 10_300, side: 'BUY' } as never });
+      const target = { ...index, optionStopPct: { BUY: 0.62, SELL: null } };
+      const ctx = { ...none, paperMirror: true };
+      expect(canLead(v(9_980), target, { ...fno, htfBias: false }, ctx, upBias)).toBe(false);
+      expect(canLead(v(9_900), target, { ...fno, htfBias: false }, ctx, upBias)).toBe(true);
+    });
+  });
+
   it('routes swing setups to delivery only when swing is enabled, in PAPER too', () => {
     expect(decide(setup({ style: 'SWING' }), equity, on, liveOk).blockers).toContain('swing segment off');
     const swing = { ...on, segments: { ...on.segments, swing: true } };

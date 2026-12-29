@@ -131,17 +131,27 @@ No, for three reasons:
 2. **Too large for the account.** One lot cost ₹16,434 in the middle case; 80 of 97 cost more than the ₹10,000 set as the most for one F&O trade. One stop costs about ₹2,376, almost four times today's daily loss limit of ₹610.
 3. **Claude does not check F&O.** On shares Claude is the only filter that has picked better trades so far.
 
-## Proposed fixes (nothing changed yet)
+## What was changed (paper trading; 29 December, evening)
 
 | # | Change | Why | Expected effect |
 |---|---|---|---|
-| 1 | **Paper buys at the asking price and sells at the bid** | Paper leaves out the buy/sell gap | Honest numbers. Results will look worse |
-| 2 | **Claude gives an opinion on every F&O setup that passes, recorded only** | It is the only filter that has helped on shares; it is untested here | No trade changes. After 20 graded setups we know if it helps. Well under ₹10 a day |
-| 3 | **Refuse early when the natural stop is under 10% of the premium,** with a clear reason | Loses in the paper trades and in both test periods | Slightly fewer, slightly better trades. Small effect: most are refused already |
+| 1 | **Paper buys at the asking price and sells at the bid.** Without a recent quote it charges half of a 1% gap each way | Paper left out the buy/sell gap | Honest numbers. Results will look worse |
+| 2 | **A move too small for an option is refused at once,** with that reason. It can no longer hide a wider setup on the same stock | Such trades lost in the paper trades and in both test periods | Fewer pointless checks. Some wider setups now get their turn |
+| 3 | **Paper tries strategies outside the F&O list,** until 5 trades show a loss. OI_WALL_REVERSAL and VWAP_OI_TREND_FNO have had their chance and stay out | Only listed strategies could trade, so no other could ever earn a place | More paper entries. Real money: no change |
+| 4 | **A strategy approved on shares is no longer approved for options** | PDH_PDL_CPR traded options this way: `-0.48R` | Real money only; paper may still try it (change 3) |
+| 5 | **Claude gives an opinion on every F&O setup that passes the rules, recorded only** | It has helped on shares and is untested here | No trade changes. After 20 graded setups we know. Well under ₹10 a day |
 
-**Not proposed:** loosening rules to get more entries, a 15% minimum stop, watching more stocks, removing the time limit.
+These changes do not make F&O profitable. They make the paper results honest and collect what is needed to decide.
 
-**When to look again:** after 20 more paper trades with change 1 in place. Consider real money only if they average above `+0.1R`, and only with an account large enough for one lot at your risk rule: about ₹1.6 lakh at 1.5%.
+**Gemini's audit (`FNO-AUDIT-2026-12-29.md`) agrees on the causes.** Changes 3 and 4 and the "hides a wider setup" part of change 2 come from it. Three of its proposals were not taken, because the trades say the opposite or too little:
+
+- *Block stock options that go against the NIFTY:* those trades made `+0.10R` (29), the others `-0.08R` (68).
+- *Drop the six big stocks for more scan picks:* the big six `+0.01R` (33), the scan picks `-0.21R` (40).
+- *Prefer index options:* `+0.21R` (24), but one trade made ₹22,237 of the ₹27,398.
+
+**Not done either:** loosening the profit rule, a 15% minimum stop, removing the time limit.
+
+**When to look again:** after 20 more paper trades. Consider real money only if they average above `+0.1R`, and only with an account large enough for one lot at your risk rule: about ₹1.6 lakh at 1.5%.
 
 ## Limits of this review
 

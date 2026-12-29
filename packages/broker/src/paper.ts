@@ -26,6 +26,13 @@ export const DEFAULT_PAPER_CONFIG: PaperConfig = {
   seed: 42,
 };
 
+const isDerivative = (key: string): boolean => /^(NSE|BSE)_FO\|/.test(key);
+/** Bid-ask gap charged on an F&O fill without a recent quote, as a share of the price: half when buying, half when selling. */
+export const FNO_ASSUMED_SPREAD = 0.01;
+const BOOK_MAX_AGE_MS = 60_000;
+/** A quote this far from the last trade is a hole in the book, not a price. */
+const BOOK_MAX_GAP = 0.15;
+
 /** Mulberry32 — small, fast, and deterministic from a seed. */
 function rng(seed: number): () => number {
   let a = seed >>> 0;
@@ -86,6 +93,8 @@ export class PaperBroker implements BrokerPort {
   private readonly orders = new Map<string, PaperOrder>();
   private readonly brackets = new Map<string, PaperBracket>();
   private readonly lastTick = new Map<string, Tick>();
+  /** Best bid and ask of F&O contracts; a tick without a quote leaves the last one standing. */
+  private readonly books = new Map<string, { bid: number; ask: number; at: number }>();
   private readonly clock: Clock;
   private readonly cfg: PaperConfig;
   private readonly rand: () => number;
@@ -116,12 +125,27 @@ export class PaperBroker implements BrokerPort {
    *  fabricated-price failure mode that made stockwatch unsafe. */
   onTick(t: Tick): void {
     this.lastTick.set(t.instrumentKey, t);
+    if (t.bid && t.ask && t.ask >= t.bid && isDerivative(t.instrumentKey)) this.books.set(t.instrumentKey, { bid: t.bid, ask: t.ask, at: this.clock.ms() });
     this.settleBrackets(t);
   }
 
   private nextId(prefix: string): string {
     this.seq += 1;
     return `${prefix}-${this.runId}-${String(this.seq).padStart(6, '0')}`;
+  }
+
+  /**
+   * What an order at the market pays. A share: the last price with slippage. An F&O contract: the asking price when
+   * buying, the bid when selling, as the exchange fills it; the last price hid that gap until 29 Dec 2026 and made PAPER
+   * look better than real money. Without a recent quote half of `FNO_ASSUMED_SPREAD` is charged.
+   */
+  private marketPrice(key: string, ltp: number, side: 'BUY' | 'SELL'): Paise {
+    if (!isDerivative(key)) return this.applySlippage(rupeesToPaise(ltp), side);
+    const book = this.books.get(key);
+    const quoted = book && this.clock.ms() - book.at <= BOOK_MAX_AGE_MS ? (side === 'BUY' ? book.ask : book.bid) : 0;
+    const sane = quoted > 0 && Math.abs(quoted / ltp - 1) <= BOOK_MAX_GAP;
+    const px = sane ? quoted : ltp * (1 + (side === 'BUY' ? 1 : -1) * (FNO_ASSUMED_SPREAD / 2));
+    return this.applySlippage(rupeesToPaise(px), side);
   }
 
   /** Slippage always moves against the trader. */
@@ -158,7 +182,7 @@ export class PaperBroker implements BrokerPort {
       const partial = this.rand() < this.cfg.partialFillProbability;
       const qty = partial ? Math.max(1, Math.floor(req.quantity * (0.3 + this.rand() * 0.5))) : req.quantity;
       order.filledQuantity = qty;
-      order.averagePrice = this.applySlippage(ltp, req.side);
+      order.averagePrice = this.marketPrice(req.instrumentKey, tick.ltp, req.side);
       order.status = qty === req.quantity ? 'FILLED' : 'PARTIAL';
     } else if (req.orderType === 'LIMIT') {
       // Fills only if the market is already at or through the limit. A resting
@@ -223,12 +247,12 @@ export class PaperBroker implements BrokerPort {
     const id = this.nextId('gtt');
     const b: PaperBracket = { id, order: o, status: 'PENDING_ENTRY', stop: o.stopLossPrice, fillPrice: null };
     this.brackets.set(id, b);
-    if (o.entryTrigger === 'IMMEDIATE') this.fillEntry(b, rupeesToPaise(tick.ltp));
+    if (o.entryTrigger === 'IMMEDIATE') this.fillEntry(b, tick.ltp);
     return ok({ gttOrderId: id });
   }
 
-  private fillEntry(b: PaperBracket, ltp: Paise): void {
-    const price = this.applySlippage(ltp, b.order.side);
+  private fillEntry(b: PaperBracket, ltp: number): void {
+    const price = this.marketPrice(b.order.instrumentKey, ltp, b.order.side);
     b.status = 'OPEN';
     b.fillPrice = price;
     this.emit({
@@ -285,7 +309,7 @@ export class PaperBroker implements BrokerPort {
     if (!tick) {
       return err(new BrokerError('BLOCKED', `no market data for ${req.instrumentKey} — cannot price the exit`));
     }
-    const price = this.applySlippage(rupeesToPaise(tick.ltp), req.side);
+    const price = this.marketPrice(req.instrumentKey, tick.ltp, req.side);
     const id = this.nextId('paper');
     this.orders.set(id, {
       id,
@@ -323,13 +347,13 @@ export class PaperBroker implements BrokerPort {
         const triggered = o.entryTrigger === 'ABOVE' ? ltp >= o.entryPrice
           : o.entryTrigger === 'BELOW' ? ltp <= o.entryPrice
           : true;
-        if (triggered) this.fillEntry(b, ltp);
+        if (triggered) this.fillEntry(b, tick.ltp);
         continue;
       }
       if (b.status !== 'OPEN') continue;
 
       if (b.exitOnNextTick) {
-        this.closeBracket(b, 'MANUAL', this.applySlippage(ltp, long ? 'SELL' : 'BUY'));
+        this.closeBracket(b, 'MANUAL', this.marketPrice(o.instrumentKey, tick.ltp, long ? 'SELL' : 'BUY'));
         continue;
       }
 
@@ -341,9 +365,11 @@ export class PaperBroker implements BrokerPort {
       const hitStop = long ? ltp <= b.stop : ltp >= b.stop;
       const hitTarget = long ? ltp >= o.targetPrice : ltp <= o.targetPrice;
       if (hitStop) {
-        this.closeBracket(b, 'STOPLOSS', this.applySlippage(ltp, long ? 'SELL' : 'BUY'));
+        this.closeBracket(b, 'STOPLOSS', this.marketPrice(o.instrumentKey, tick.ltp, long ? 'SELL' : 'BUY'));
       } else if (hitTarget) {
-        this.closeBracket(b, 'TARGET', o.targetPrice);
+        // The last trade reached the target; an F&O contract is still sold at the bid, which may be below it.
+        const px = isDerivative(o.instrumentKey) ? this.marketPrice(o.instrumentKey, tick.ltp, long ? 'SELL' : 'BUY') : o.targetPrice;
+        this.closeBracket(b, 'TARGET', (long ? Math.min(o.targetPrice, px) : Math.max(o.targetPrice, px)) as Paise);
       }
     }
   }
@@ -369,8 +395,8 @@ export class PaperBroker implements BrokerPort {
         await this.cancelBracket(b.id);
       } else if (b.status === 'OPEN') {
         const tick = this.lastTick.get(b.order.instrumentKey);
-        const ltp = tick ? rupeesToPaise(tick.ltp) : (b.fillPrice ?? b.order.entryPrice);
-        this.closeBracket(b, 'MANUAL', this.applySlippage(ltp, b.order.side === 'BUY' ? 'SELL' : 'BUY'));
+        const side = b.order.side === 'BUY' ? 'SELL' : 'BUY';
+        this.closeBracket(b, 'MANUAL', tick ? this.marketPrice(b.order.instrumentKey, tick.ltp, side) : this.applySlippage(b.fillPrice ?? b.order.entryPrice, side));
         n++;
       }
     }

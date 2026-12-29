@@ -260,6 +260,10 @@ export const AutoConfigSchema = z.object({
    * longest, at least this many minutes and unfilled, is cancelled for it (`orderToGiveUp`). 0 = off. PAPER always has money.
    */
   giveUpWaitingMin: z.number().int().min(0).max(120).default(15),
+  /** F&O PAPER only: strategies outside the F&O list trade too, until 5 trades show a loss (`fnoPaperLearns`). */
+  fnoPaperUnranked: z.boolean().default(true),
+  /** F&O: Claude's opinion on every setup that passed the rules, recorded only; it never blocks, sizes or delays a trade. */
+  fnoClaudeOpinion: z.boolean().default(true),
   /** Day turnover floor for an auto-picked stock, ₹ crore. */
   autoUniverseMinTurnoverCr: z.number().min(1).max(5000).default(30),
   /**
@@ -642,6 +646,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   maxLeverage: 3,
   equalShares: 3,
   giveUpWaitingMin: 15,
+  fnoPaperUnranked: true,
+  fnoClaudeOpinion: true,
   maxSpreadPct: 0.1,
   stallExit: false,
   stallBars: 6,
@@ -1465,6 +1471,16 @@ export interface Target {
   /** Today's move vs the previous close, and the day's high−low, both % of price. */
   readonly dayMovePct?: number;
   readonly dayRangePct?: number;
+  /** F&O: smallest stop, % of price, worth an option's own noise, for a call (BUY) and a put (SELL). */
+  readonly optionStopPct?: Readonly<Record<'BUY' | 'SELL', number | null>>;
+}
+
+/** Why an intraday stop is too small a move to buy an option for, or null. */
+export function optionStopBlocker(style: 'INTRADAY' | 'SWING', side: 'BUY' | 'SELL', entry: number, stop: number, target: Pick<Target, 'optionStopPct'>): string | null {
+  const min = target.optionStopPct?.[side] ?? null;
+  if (style !== 'INTRADAY' || min === null || !(entry > 0)) return null;
+  const pct = (Math.abs(entry - stop) / entry) * 100;
+  return pct + 1e-9 < min ? `too small a move for an option: stop ${pct.toFixed(2)}% from entry (this option needs ${min.toFixed(2)}%)` : null;
 }
 
 /**
@@ -1784,7 +1800,8 @@ function strategyBlockers(
     blockers.push(`${strategyId} not enabled`);
   }
   if (cfg.offStrategies.includes(strategyId)) blockers.push(`${strategyId} is switched off`);
-  const approved = ctx.approved(strategyId);
+  // Approved on share candles: that says nothing about options, except for the strategies that trade only options.
+  const approved = ctx.approved(strategyId) && (style !== 'FNO' || getStrategy(strategyId)?.fnoOnly === true);
   const promotedByForward = cfg.liveFromPaper && Boolean(ctx.paperLive?.(strategyId, style));
   // Paper is where unproven strategies earn their record; real money only
   // follows a strategy a human approved or one that earned a LIVE slot on forward data.
@@ -1814,6 +1831,18 @@ function strategyBlockers(
 /** `claudeConfirmUnranked` applies: LIVE rules (LIVE or mirrored PAPER), a cash equity route. */
 function claudeMayRescue(route: Route | null, cfg: AutoConfig, ctx: DecisionContext): boolean {
   return cfg.claudeConfirmUnranked && ctx.mode === 'LIVE' && (route === 'EQ_INTRADAY' || route === 'EQ_SWING');
+}
+
+/** An F&O strategy with this many trades and a loss has had its chance in PAPER. */
+export const FNO_LEARN_TRADES = 5;
+/**
+ * `fnoPaperUnranked`: F&O PAPER under LIVE's rules may trade a strategy outside the F&O list, so that it can earn a place
+ * there. Without it only the strategies already listed could ever trade. Never in LIVE.
+ */
+function fnoPaperLearns(strategyId: string, route: Route | null, cfg: AutoConfig, ctx: DecisionContext): boolean {
+  if (ctx.paperMirror !== true || route !== 'FNO' || !cfg.fnoPaperUnranked) return false;
+  const rank = ctx.strategyRank?.(strategyId, 'FNO') ?? null;
+  return !(rank && rank.trades >= FNO_LEARN_TRADES && rank.expectancyR < 0);
 }
 
 /**
@@ -1850,8 +1879,11 @@ export function canLead(
     if (stopPct + 1e-9 < hardFloor) return false;
     if (!relaxed('STOP_FLOOR') && stopPct < cfg.minStopPct) return false;
   }
+  // Nor may a stop too small for an option hide a wider setup on the same stock.
+  if (route === 'FNO' && guardedSignal && vote.side && optionStopBlocker(vote.style, vote.side, guardedSignal.entry, guardedSignal.stopLoss, target)) return false;
   const rankKey: RankCategory = route === 'FNO' ? 'FNO' : vote.style;
   if (strategyBlockers(vote.strategyId, rankKey, cfg, ctx).length === 0) return true;
+  if (fnoPaperLearns(vote.strategyId, route, cfg, ctx) && strategyBlockers(vote.strategyId, rankKey, cfg, ctx, false, true).length === 0) return true;
   // Outside the top N: may lead an equity entry that Claude will have to CONFIRM.
   if (claudeOverride && claudeMayRescue(route, cfg, ctx) && strategyBlockers(vote.strategyId, rankKey, cfg, ctx, false, true).length === 0) return true;
   // Outside the top N in LIVE: allow a high-conviction vote to lead when it forms
@@ -2024,6 +2056,8 @@ export function decide(
         ? `stop ${stopAtr.toFixed(2)}× daily ATR from entry — inside the day's noise (min ${cfg.minStopDailyAtr}×)` : null,
     ]);
   }
+  const smallMove = route === 'FNO' ? optionStopBlocker(setup.style, setup.side, setup.entry, setup.stopLoss, target) : null;
+  if (smallMove) blockers.push(smallMove);
   if (setup.stableSeconds < cfg.confirmSeconds) blockers.push(`stable ${setup.stableSeconds}s < ${cfg.confirmSeconds}s`);
   if (setup.style === 'INTRADAY' && cfg.maxSetupAgeMin > 0) {
     // A 15m strategy holds its signal across its 15-minute bar; never mark it stale mid-bar.
@@ -2045,7 +2079,9 @@ export function decide(
   const stratBlocks = strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, strong);
   const unranked = stratBlocks.length > 0 && claudeMayRescue(route, cfg, ctx)
     && strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, strong, true).length === 0;
-  if (!unranked) blockers.push(...stratBlocks);
+  const learning = stratBlocks.length > 0 && fnoPaperLearns(setup.primaryStrategyId, route, cfg, ctx)
+    && strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, strong, true).length === 0;
+  if (!unranked && !learning) blockers.push(...stratBlocks);
   const confirmFor: ConfirmFor[] = [...(unranked ? ['UNRANKED' as const] : []), ...(flatNifty ? ['FLAT_NIFTY' as const] : []), ...(againstNifty ? ['AGAINST_NIFTY' as const] : []), ...(secondEntry ? ['SECOND_ENTRY' as const] : [])];
   // PAPER with Claude switched off for it trades these without the CONFIRM. LIVE would not on the rules alone, so the
   // NIFTY and second-entry ones are tagged and stay out of LIVE's ranking; an unranked strategy earns its place this way.

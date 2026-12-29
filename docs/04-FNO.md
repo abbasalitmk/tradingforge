@@ -68,7 +68,8 @@ without it a futures plan is refused rather than sized on a guess.
 - Partial entry fills are booked at the filled quantity; the GTT exit legs are for the
   ordered quantity. Upstox's exact behaviour here is unverified — watch the first
   live partial by hand.
-- Paper fills for options use the last traded price plus slippage, not the
-  bid/ask; real spreads on far strikes will be worse.
+- Paper fills for options use the bid and the ask since 29 Dec 2026 (half of an
+  assumed 1% gap a side when no quote is newer than a minute). Older paper
+  results used the last traded price and look better than real money would.
 - The chain's OI/greeks are a REST snapshot (refresh `TF_FNO_CHAIN_REFRESH_SEC`),
   not streamed.
