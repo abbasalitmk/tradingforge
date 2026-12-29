@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { heavyBudgetPct, needsTodayBars, warmQueue, withClosedBar, WARM_RETRY_MS, savedBarsGoodUntil } from './warmup.ts';
+import { heavyBudgetPct, needsTodayBars, warmQueue, withClosedBar, WARM_RETRY_MS, WARM_RETRY_OPENING_MS, savedBarsGoodUntil, todayFetchComplete, warmRetryMs } from './warmup.ts';
 
 describe('candle warm-up queue', () => {
   const now = 10 * WARM_RETRY_MS;
@@ -30,6 +30,27 @@ describe('today bars', () => {
   it('waits for the open, and refetches a stock that came back empty', () => {
     expect(needsTodayBars({ marketStarted: false, bars: 0, fetchedDay: undefined, today })).toBe(false);
     expect(needsTodayBars({ marketStarted: true, bars: 0, fetchedDay: today, today })).toBe(true);
+  });
+});
+
+describe('the opening bar', () => {
+  const open = Date.parse('2026-12-29T09:15:00+05:30');
+  const bar = (ts: number) => ({ ts, open: 1, high: 1, low: 1, close: 1, volume: 1 });
+  const done = (minutesIst: number, ...ts: number[]) => todayFetchComplete({ minutesIst, bars: ts.map(bar), sessionOpenMs: open });
+  it('does not take a fetch from before 09:20 for complete, even with the forming bar in it', () => {
+    expect(done(556, open)).toBe(false);
+    expect(done(559, open)).toBe(false);
+    expect(done(560, open)).toBe(true);
+  });
+  it('asks again until 09:30 when Upstox has not published the 09:15 bar yet, then accepts a stock without one', () => {
+    expect(done(560)).toBe(false);
+    expect(done(569, open + 300_000)).toBe(false);
+    expect(done(570, open + 300_000)).toBe(true);
+  });
+  it('retries every minute from 09:15 to 09:29 only', () => {
+    expect([554, 555, 569, 570].map(warmRetryMs)).toEqual([WARM_RETRY_MS, WARM_RETRY_OPENING_MS, WARM_RETRY_OPENING_MS, WARM_RETRY_MS]);
+    const triedAt = new Map([['A', open + 4 * 60_000]]);
+    expect(warmQueue(['A'], { priority: new Set(), triedAt, now: open + 5 * 60_000, retryMs: warmRetryMs(560) })).toEqual(['A']);
   });
 });
 

@@ -1,4 +1,4 @@
-import type { Candle } from '@tradeforger/core';
+import { SESSION, type Candle } from '@tradeforger/core';
 /**
  * Candle warm-up pacing. Three restarts on 15 Dec each re-fetched ~300 stocks'
  * candles (~1,000 REST calls apiece); the 30-minute REST budget peaked at 167%
@@ -32,6 +32,22 @@ export function needsTodayBars(o: { readonly marketStarted: boolean; readonly ba
   return o.marketStarted && (o.bars === 0 || o.fetchedDay !== o.today);
 }
 
+/** Between fetch attempts in the first 15 minutes, so every stock's opening bar is in before the first entries at 09:25. */
+export const WARM_RETRY_OPENING_MS = 60_000;
+const inOpening = (minutesIst: number): boolean => minutesIst >= SESSION.OPEN && minutesIst < SESSION.OPEN + 15;
+export const warmRetryMs = (minutesIst: number): number => (inOpening(minutesIst) ? WARM_RETRY_OPENING_MS : WARM_RETRY_MS);
+
+/**
+ * Whether a fetch of today's bars makes the stock complete. Not before the 09:15 bar has closed: a stock picked at
+ * 09:16 would keep a first bar that starts at its first tick (wrong open, gap, opening range and volume) all day.
+ * Until 09:30 the 09:15 bar must be in the answer, as Upstox can publish it late; after that a stock may simply not
+ * have traded in it.
+ */
+export function todayFetchComplete(o: { readonly minutesIst: number; readonly bars: readonly Candle[]; readonly sessionOpenMs: number }): boolean {
+  if (o.minutesIst < SESSION.OPEN + 5) return false;
+  return !inOpening(o.minutesIst) || o.bars.some((b) => b.ts === o.sessionOpenMs);
+}
+
 /**
  * Today's bars with a bar the ticks just closed. After a restart or a new
  * subscription the ticks saw only the end of that bar: where a fetched one
@@ -52,15 +68,15 @@ export function withClosedBar(bars: readonly Candle[], closed: Candle): Candle[]
 /**
  * Which missing keys to warm now, in order: `priority` keys (NIFTY, F&O
  * underlyings, open positions) first, then the rest; a key tried within
- * WARM_RETRY_MS is skipped until it is due again.
+ * `retryMs` (default WARM_RETRY_MS) is skipped until it is due again.
  */
 export function warmQueue(
   missing: readonly string[],
-  o: { readonly priority: ReadonlySet<string>; readonly triedAt: ReadonlyMap<string, number>; readonly now: number },
+  o: { readonly priority: ReadonlySet<string>; readonly triedAt: ReadonlyMap<string, number>; readonly now: number; readonly retryMs?: number },
 ): string[] {
   const due = missing.filter((k) => {
     const at = o.triedAt.get(k);
-    return at === undefined || o.now - at >= WARM_RETRY_MS;
+    return at === undefined || o.now - at >= (o.retryMs ?? WARM_RETRY_MS);
   });
   return [...due.filter((k) => o.priority.has(k)), ...due.filter((k) => !o.priority.has(k))];
 }

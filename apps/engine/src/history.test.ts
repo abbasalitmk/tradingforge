@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Candle, Clock } from '@tradeforger/core';
 import { HistoryLog, historyKey, ruleName, type HistoryEvent, type HistoryRow, type HistoryStore, type SetupSeen, type TradeSeen } from './history.ts';
 import { historyFilter } from './history-store.ts';
-import { FINDER_LATE_MS, finderTrouble } from './scan.ts';
+import { FINDER_LATE_MS, finderEveryMs, finderTrouble } from './scan.ts';
 
 const DAY = '2026-12-28';
 const at = (hhmm: string): number => new Date(`${DAY}T${hhmm}:00+05:30`).getTime();
@@ -263,6 +263,12 @@ describe('finderTrouble', () => {
   it('says how long it has been, and why', () => {
     expect(f({ refreshedAt: null })).toBe('The stock finder has not updated for 45 minutes');
     expect(f({ refreshedAt: at('09:48'), error: 'quotes: timeout' })).toBe('The stock finder has not updated for 12 minutes (quotes: timeout)');
+  });
+});
+
+describe('finderEveryMs', () => {
+  it('looks at the market every minute from 09:15 to 09:24, then every five', () => {
+    expect([554, 555, 564, 565, 700].map(finderEveryMs)).toEqual([300_000, 60_000, 60_000, 300_000, 300_000]);
   });
 });
 

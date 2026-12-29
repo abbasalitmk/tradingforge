@@ -29,7 +29,7 @@ import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, pickBlocker, cha
 import { loadConfig, LIVE_CONFIRMATION, MAX_RISK_PCT, type EngineConfig } from './config.ts';
 import { preflight } from './preflight.ts';
 import { NseCalendar } from './nse-calendar.ts';
-import { WARM_BUDGET_PCT, heavyBudgetPct, needsTodayBars, savedBarsGoodUntil, warmQueue, withClosedBar } from './warmup.ts';
+import { WARM_BUDGET_PCT, heavyBudgetPct, needsTodayBars, savedBarsGoodUntil, todayFetchComplete, warmQueue, warmRetryMs, withClosedBar } from './warmup.ts';
 import { type PriorBars, loadPriorBars, loadTodayBars, savePriorBars, saveTodayBars } from './bar-cache.ts';
 import { isOperatorExit, type ManagedPosition } from './trader.ts';
 import { PositionStore, EngineStateStore } from './journal.ts';
@@ -42,7 +42,7 @@ import {
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
 import { checkClaudePlan, planLimits, replannedSetup, liveReplansUsed, planAskDue, planAsked, planRefusals, setupKey, PLAN_RETRY_MS, type CheckedPlan, type PlanAsk, type PlanRefusal } from './claude-plan.ts';
-import { MarketScanner, finderTrouble } from './scan.ts';
+import { MarketScanner, finderEveryMs, finderTrouble } from './scan.ts';
 import { ResearchLab } from './research.ts';
 import {
   EngineUnit, EngineLimitsSchema, FnoEngineConfigSchema, entryOrderStatus,
@@ -274,7 +274,6 @@ const MAX_WATCHLIST_EXTRA = 40;
  */
 const autoPicks = new Map<string, { instrumentKey: string; symbol: string; name: string }>();
 const autoUniverse = { refreshedAt: null as number | null, attemptedAt: 0, scanned: 0, error: null as string | null, busy: false };
-const AUTO_UNIVERSE_REFRESH_MS = 5 * 60_000;
 /** A failed search is tried again this soon. */
 const AUTO_UNIVERSE_RETRY_MS = 60_000;
 /** A stock past this day move that is not on the list has its reason written to the history. */
@@ -1904,8 +1903,8 @@ const autoUniverseView = () => ({
   trouble: finderTroubleNow(),
 });
 
-/** When the finder runs: 09:20–14:45 in LIVE, all intraday market hours (09:15–15:05) in PAPER. */
-const finderWindow = (): readonly [number, number] => (equity.isLive() ? [SESSION.ENTRY_START, SESSION.ENTRY_END] : [SESSION.OPEN, SESSION.SQUARE_OFF]);
+/** When the finder runs: from the open (09:15) in both, so 09:15–09:24 is watched before the first entries at 09:25; until 14:45 in LIVE, 15:05 in PAPER. */
+const finderWindow = (): readonly [number, number] => [SESSION.OPEN, equity.isLive() ? SESSION.ENTRY_END : SESSION.SQUARE_OFF];
 
 function finderTroubleNow(): string | null {
   if (!equity) return null;
@@ -1922,7 +1921,7 @@ function finderTroubleNow(): string | null {
 function finderFailed(why: string): void {
   if (autoUniverse.error !== why) history.scanFailed('equity', why);
   autoUniverse.error = why;
-  autoUniverse.attemptedAt = clock.ms() - AUTO_UNIVERSE_REFRESH_MS + AUTO_UNIVERSE_RETRY_MS;
+  autoUniverse.attemptedAt = clock.ms() - finderEveryMs(istMinutes(clock.now())) + AUTO_UNIVERSE_RETRY_MS;
   console.error('[universe]', why);
 }
 
@@ -3342,7 +3341,8 @@ async function loadCandles(key: string, opts: { onlyMissing?: boolean } = {}): P
   const yearAgo = istDateKey(new Date(clock.ms() - 400 * 86_400_000));
   // Bars kept from an earlier day do not count: a stock picked again days later would miss the sessions between.
   const needHist = !opts.onlyMissing || (historyCache.get(key)?.length ?? 0) === 0 || priorBarsDay.history.get(key) !== today;
-  const needIntra = !opts.onlyMissing || (intradayCandlesCache.get(key)?.length ?? 0) === 0 || todayBarsMissing(key);
+  // Not before 09:20: the first bar is not closed, and the call would only spend the candle budget.
+  const needIntra = !opts.onlyMissing || todayBarsMissing(key);
   const needDaily = !opts.onlyMissing || (dailyCandlesCache.get(key)?.length ?? 0) === 0 || priorBarsDay.daily.get(key) !== today;
   if (!needHist && !needIntra && !needDaily) return { rateLimited: false };
 
@@ -3363,7 +3363,8 @@ async function loadCandles(key: string, opts: { onlyMissing?: boolean } = {}): P
       // Keep a bar the ticks closed while the fetch was under way; fetched bars win where both exist.
       const ticked = (intradayCandlesCache.get(key) ?? []).filter((b) => istDateKey(new Date(b.ts)) === today);
       intradayCandlesCache.set(key, mergeCandles(ticked, intra.value));
-      intradayFetchedDay.set(key, today);
+      const sessionOpenMs = new Date(`${today}T09:15:00+05:30`).getTime();
+      if (todayFetchComplete({ minutesIst: istMinutes(clock.now()), bars: intra.value, sessionOpenMs })) intradayFetchedDay.set(key, today);
       const last = intra.value[intra.value.length - 1];
       if (last && !lastLtp.has(key)) lastLtp.set(key, last.close);
     } else if (intra.error.kind === 'RATE_LIMITED') {
@@ -3405,7 +3406,7 @@ async function warmMissingCandles(): Promise<void> {
   if (missing.length === 0) return;
 
   const priority = warmPriorityKeys();
-  const queue = warmQueue(missing, { priority, triedAt: warmTriedAt, now: clock.ms() });
+  const queue = warmQueue(missing, { priority, triedAt: warmTriedAt, now: clock.ms(), retryMs: warmRetryMs(istMinutes(clock.now())) });
   if (queue.length === 0) return;
 
   warmingCandles = true;
@@ -3621,7 +3622,7 @@ function startLoops(): void {
   const runUniverseSweep = () => {
     if (equity.power === 'OFF' || nse.closedReason()) return;
     const mins = istMinutes(clock.now());
-    const due = clock.ms() - autoUniverse.attemptedAt >= AUTO_UNIVERSE_REFRESH_MS;
+    const due = clock.ms() - autoUniverse.attemptedAt >= finderEveryMs(mins);
     const [from, to] = finderWindow();
     const inWin = mins >= from && mins < to;
     if (!equity.auto.autoUniverse || (due && inWin)) {

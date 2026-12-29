@@ -1,4 +1,4 @@
-import { istDateKey, type Clock } from '@tradeforger/core';
+import { SESSION, istDateKey, type Clock } from '@tradeforger/core';
 import type { UpstoxClient } from '@tradeforger/upstox';
 import type { EquityInstrument } from '@tradeforger/fno';
 import {
@@ -189,6 +189,10 @@ export class MarketScanner {
     job.finishedAt = this.clock.ms();
   }
 }
+
+/** A full look at the market: every minute from 09:15 to 09:24, while the day's movers show themselves, then every 5 minutes. */
+export const finderEveryMs = (minutesIst: number): number =>
+  (minutesIst >= SESSION.OPEN && minutesIst < SESSION.OPEN + 10 ? 60_000 : 5 * 60_000);
 
 /** After this long without a new list during the session, the owner is told. */
 export const FINDER_LATE_MS = 10 * 60_000;
