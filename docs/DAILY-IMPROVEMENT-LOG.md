@@ -148,6 +148,7 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
 | **2026-12-24** (post-market) | Claude (Gemini's audit checked) | `1` / `100%` / `+0.80R` / `+₹347` (`VIKRAMSOLR`) | `5` / `60%` / `+0.095R` / `1.20` / `+₹1,749` | `3` / `33%` / `-0.100R` / `-₹3,048` | `dac8a86` price step; `156bae9` re-plan cap and retry; Claude's no stands; Axis Bank and TMPV names | Refusals right on average (see entry) |
 | **2026-12-28** (post-market) | Claude | `2` / `50%` / `-0.26R` / `-₹157` | `4` / `25%` / `-0.397R` / `0.72` / `-₹951` | `0` | NIFTY exceptions for strong setups; `claudeCautionBlocks`; `relVolume` recorded | No strategy profitable over 115 replayed sessions before Claude (see entry) |
 | **2026-12-29** (post-market) | Claude | `3` / `67%` / `+0.62R` / `+₹498` | `9` / `56%` / `+0.088R` / `1.26` / `+₹2,206` | `2` / `50%` / `+0.88R` / `+₹20,305` | `giveUpWaitingMin`; clear "no money left" reason; finder from 09:15 | Claude right again: CONFIRM `+0.3R` (6), CAUTION `-0.2R` (6); no rule worth loosening over 115 sessions |
+| **2026-12-30** (post-market) | Claude | `4` / `100%` / `+0.75R` / `+₹437` | `9` / `44%` / `-0.13R` / `1.17` / `+₹1,266` | `0` | Unfilled orders give their place in the daily limit back (build 214) | Claude CONFIRM `+1.7R` (6), CAUTION `-0.4R` (6); F&O picks and `VWAP_SD_REVERSION_15M` are weak points |
 
 ---
 
@@ -686,3 +687,13 @@ Both audits were compared first. Gemini's record and ours agree on the AUBANK an
   | Enter at once | `+0.38R` | `+0.38R` | `-0.177R` | `-0.084R` |
 
   UPL and TDPOWERSYS were small orders (24 and 18 shares, the money left over): at the market price charges would have eaten too much of the profit, so the rules refuse them. This corrects the figures and the hypothesis above (`+0.42R`, `+1.02R` for entering at once): they had no profit check. *Do not build it without new data;* 1 and 2 minutes looked better on these 13 orders, but that is picking the best of seven.
+
+### 2026-12-30 (Post-Market) — Claude's best day; F&O watches the wrong stocks (Model: Claude)
+- **Full report, one line per stock:** `STOCK-REVIEW-2026-12-30.md`.
+- **Day:** LIVE `4` / `+0.75R` / `+₹437` after charges, 7 orders never filled; PAPER equity `9` / `-0.13R` / `+₹1,266`; F&O none. 350 setups on 204 stocks, `+0.01R`: 177 refusals right, 153 wrong, 16 even. NIFTY 25,472 to 25,080: sells `+0.33R` (192), buys `-0.39R` (158).
+- **Hypotheses graded:** F&O PAPER 4 or more trades a day **wrong** (0); no refusal "premium reward:risk" with a natural stop under 10% **right** (none), Claude's F&O opinion and new F&O strategies have no case yet. `giveUpWaitingMin`: 2 swaps, one filled (BHARATFORG `+1.53R`), one did not (TDPOWERSYS). CAUTION blocks **right** (`-0.4R`, 6). Entries from 14:00: PAPER ENCUBE `-1.15R`, KRISHANA `-0.44R`.
+- **Claude:** CONFIRM on setups that passed every rule `+1.7R` (6, five of them shorts on a falling day), CAUTION `-0.4R` (6), its own plans `+0.2R` (6), refused plans `-0.6R` (19).
+- **Cost of the counting fault (fixed 13:22):** morning limit from 10:30, daily limit from 12:05. 44 setups were blocked by price levels and the limit only and never reached Claude for a re-plan (`+0.33R` at their own levels); PATANJALI was one. The note of 13:20 that no setup was stopped by the limit *alone* is right, but this is what it cost.
+- **Lead 1, F&O picks (not changed, waits for the owner):** `pickFnoAutoUnderlyings` ranks by the size of the day's move, so 12 of 22 places held stocks 4 – 9% down, where the rules leave no room. In the 115-session model 42 of 2,236 tradeable F&O setups (2%) came from stocks 3% or more from the previous close. Proposed: rank by turnover among stocks under 3%.
+- **Lead 2, `VWAP_SD_REVERSION_15M` (not changed, waits for the owner):** PAPER `-0.52R` (9), today 3 losers; all setups `-0.51R` (1,143) / `-0.48R` (753) against `-0.29R` / `-0.24R` for all strategies. Proposed: `offStrategies`.
+- **Not a lead:** "entered too late" was wrong today (`+0.58R`, 102) but right over 115 sessions (`-0.19R`, 471 / `-0.16R`, 411). ANJALILAB missed at R:R 1.62 after Claude (`+1.77R`): four such cases so far average `+0.42R`, too few.
