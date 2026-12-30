@@ -1756,7 +1756,7 @@ const fnoAutoUniverseView = () => ({
 
 const restBudgetPct = (): number => heavyBudgetPct(client.http.limiterStats(), CANDLE_CHAIN_LIMITS.per30Min);
 
-/** Active F&O underlyings = user-pinned + currently held open F&O positions + auto-picked trending F&O stocks (capped at 25). */
+/** Active F&O underlyings = user-pinned + currently held open F&O positions + auto-picked F&O stocks (capped at 25). */
 function effectiveFnoSymbols(): string[] {
   const pinned = fno.fnoConfig.symbols;
   const held = fno.trader.live().map((p) => p.underlyingSymbol).filter((s): s is string => Boolean(s));
@@ -1766,7 +1766,7 @@ function effectiveFnoSymbols(): string[] {
 
 /**
  * Scan all ~180 NSE F&O equity underlyings in a single batched Upstox quote call
- * every 10 minutes and rotate the top trending liquid F&O stocks alongside pinned symbols.
+ * every 10 minutes and watch those with the most money traded and a day move under 3% alongside pinned symbols.
  */
 async function refreshFnoAutoUniverse(): Promise<void> {
   if (fnoAutoUniverse.running) return;

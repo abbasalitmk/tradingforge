@@ -84,9 +84,10 @@ describe('autonomous entry decision', () => {
   });
 
   it('a switched-off strategy never trades: PAPER, LIVE, F&O, top list or Claude (offStrategies)', () => {
-    expect(DEFAULT_AUTO.offStrategies).toEqual(['VWAP_PULLBACK']);
+    expect(DEFAULT_AUTO.offStrategies).toEqual(['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M']);
     const { offStrategies: _off, ...saved } = DEFAULT_AUTO;
-    expect(AutoConfigSchema.parse(saved).offStrategies).toEqual(['VWAP_PULLBACK']);
+    expect(AutoConfigSchema.parse(saved).offStrategies).toEqual(['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M']);
+    expect(decide(setup({ primaryStrategyId: 'VWAP_SD_REVERSION_15M' }), equity, on, liveOk).blockers).toContain('VWAP_SD_REVERSION_15M is switched off');
     const s = setup({ primaryStrategyId: 'VWAP_PULLBACK' });
     for (const cfg of [{ ...on, claudeConfirmUnranked: true }, { ...on, paperAggressive: true, paperRespectFilters: [] }]) {
       for (const ctx of [paper, liveOk, { ...liveOk, paperMirror: true }, { ...liveOk, approved: () => false, paperLive: () => false }, { ...liveOk, paperLive: () => true }]) {

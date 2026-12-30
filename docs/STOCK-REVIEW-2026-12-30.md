@@ -9,7 +9,7 @@ Prices: Upstox 1-minute candles. "R" is the money risked on a trade: with ₹200
 - **The market fell:** NIFTY 25,472 at 09:30, 25,027 at the lowest, about 25,080 at the close. Sell setups averaged `+0.33R`, buy setups `-0.39R`.
 - **Claude had a very good day:** the 6 setups it confirmed averaged `+1.7R`, the 6 it was not sure about `-0.4R`.
 - **Refusals were about even:** 177 right (`-193R` avoided), 153 wrong (`+189R` missed), 16 level. On the two days before, refusing was clearly right.
-- **Two weak points found:** F&O watches the wrong stocks, and `VWAP_SD_REVERSION_15M` keeps losing. Both are described below; nothing is changed yet.
+- **Two weak points found:** F&O watches the wrong stocks, and `VWAP_SD_REVERSION_15M` keeps losing. Both are described below and were fixed the same evening.
 
 ## The trades
 
@@ -51,6 +51,38 @@ Five of the six yes answers were sells on a falling day, so part of this is the 
 
 Until 13:22 orders that never filled used up the entry limit. From 10:30 the morning limit was reached and from 12:05 the daily one. In that time 44 setups were stopped by their price levels and the limit only. Without the fault Claude would have been asked for a better price on them. At their own levels they averaged `+0.3R`. Claude refuses about three of four such requests and many of its orders do not fill, so the real loss is smaller and cannot be calculated. PATANJALI was one of them: found at 11:00 at ₹291, it fell to ₹220, but 30 minutes later and in one crash. Its own stop was only ₹1 away.
 
+## Blocked before Claude saw it: right or wrong, rule by rule
+
+332 share setups were stopped by a rule before Claude. "Would have won" means `+0.3R` or more after charges. A setup can have several reasons. The verdict rests on the 115 past days, not on today.
+
+| Rule | Today: average (setups) | Would have won | 115 days: June – Sep / Oct – Dec | Verdict |
+|---|---|---|---|---|
+| Profit too small for the risk | `+0.15R` (248) | 124 | `-0.27R` / `-0.22R` | Right; wrong today |
+| Stop too close | `-0.11R` (224) | 94 | `-0.36R` / `-0.32R` | Right |
+| Stop inside the day's noise | `-0.48R` (77) | 24 | `-0.53R` / `-0.47R` | Right |
+| Entered too late | `+0.53R` (94) | 60 | `-0.19R` / `-0.16R` | Right so far; **wrong today, watch it** |
+| Against the daily trend | `-0.25R` (83) | 28 | `-0.25R` / `-0.28R` | Right |
+| Day's move used up | `+0.04R` (70) | 27 | `-0.23R` / `-0.21R` | Right |
+| Against the 15-minute trend | `-0.18R` (57) | 23 | `-0.31R` / `-0.29R` | Right |
+| Quality too low | `+0.05R` (46) | 22 | `-0.44R` / `-0.39R` | Right |
+| Strategy switched off | `-0.57R` (43) | 12 | `-0.39R` / `-0.32R` | Right |
+| NIFTY flat or against | `+0.17R` (31) | 16 | `-0.30R` / `-0.27R` | Right for weak setups; strong ones go to Claude |
+| Wrong place in the day | `-0.65R` (30) | 6 | `-0.24R` / `-0.23R` | Right |
+| Too jumpy | `+0.35R` (21) | 10 | `-0.05R` / `-0.10R` | About even |
+| Price above ₹3,000 | `-1.31R` (6) | 0 | `-0.35R` / `-0.24R` | Right |
+| **Entry limit reached** | `+0.01R` (150) | 67 | – | **Fault, fixed at 13:22** |
+
+**Would Claude have saved the good ones?** Since 23 December Claude was also asked for its opinion on 276 strong setups that a rule had blocked:
+
+| Claude's opinion | Setups | Average before charges |
+|---|---|---|
+| Yes | 21 | `+0.18R` |
+| – of these, blocked by the NIFTY rule | 8 | **`+0.74R`** (changed on 28 December: they now go to Claude) |
+| – of these, blocked by the 15-minute trend | 11 | **`-0.32R`** (the rule was right, Claude wrong) |
+| Not sure or no | 255 | `+0.01R` |
+
+So sending everything to Claude would not help: the one rule that stopped good trades has been changed already.
+
 ## Refused by a rule, and the stock then moved a lot
 
 | Stock | Found | Side | Moved our way | Result | Why refused |
@@ -70,7 +102,14 @@ F&O found 18 setups and traded none. Of its 22 places, 12 are filled with the F&
 
 In the 115-day test, only 42 of 2,236 F&O setups that could be traded (2%) came from a stock that had already moved 3% or more. So more than half of the places are nearly useless.
 
-**Proposed:** fill the 12 places with the F&O stocks that trade the most money and have moved less than 3%. No rule becomes looser. It should bring more paper entries; it does not make them profitable.
+**Fixed:** the 12 places now go to the F&O stocks that trade the most money and have moved less than 3%. No rule became looser. Tested on the 115 days, in % of the option price after costs:
+
+| The 12 places filled with | June – September | October – December |
+|---|---|---|
+| Biggest movers (until today) | `-4.9%` (55 setups) | `-3.1%` (38) |
+| **Most money traded, under 3% (new)** | **`-1.8%` (90)** | **`+5.8%` (73)** |
+
+Better in both periods, and nearly twice as many setups. It is still not proven that F&O makes money: June – September is a loss.
 
 ## Weak point 2: VWAP_SD_REVERSION_15M
 
@@ -83,7 +122,25 @@ It buys stocks that have fallen far below their average price, hoping for a boun
 | All its setups, June – September | 1,143 | `-0.51R` (all strategies `-0.29R`) |
 | All its setups, October – December | 753 | `-0.48R` (all strategies `-0.24R`) |
 
-**Proposed:** switch it off, as `VWAP_PULLBACK`, for shares and F&O, paper and real.
+**Fixed:** switched off, as `VWAP_PULLBACK`, for shares and F&O, paper and real. It still votes on other setups.
+
+## Why F&O had no trade today
+
+18 setups were found and all were stopped by a rule. They would have averaged `-0.3R` on the share's own move, so on these setups no trade was right:
+
+- 7 had a move too small for an option (new rule since yesterday): all 7 hit their stop.
+- 4 came from `VWAP_PULLBACK`, switched off: all 4 hit their stop.
+- The rest had too little profit left, were against the trend, or too late.
+
+The missed chance was earlier: more than half of the watch list could not give a usable setup (weak point 1).
+
+## Gemini's audit (`TRADE-AUDIT-2026-12-30.md`), checked
+
+Its trade numbers match. It says no change is needed tonight. Three differences:
+
+- **F&O:** it explains why the 18 setups were stopped, but not that the watch list was full of used-up stocks.
+- **Entry limit:** it dates the fault from 12:05. The morning limit was already full at 10:30, so it lasted almost three hours.
+- **HSCL** was not stopped by the limit alone: its stop was too close as well.
 
 ## The scan
 

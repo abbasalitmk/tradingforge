@@ -55,8 +55,9 @@ export const AutoConfigSchema = z.object({
   /**
    * Strategy ids that never lead an entry, PAPER and LIVE, not even on Claude's CONFIRM. They still vote.
    * `VWAP_PULLBACK` (owner, 28 Dec 2026): 58 PAPER trades at -0.25R, and it lost in every replayed period.
+   * `VWAP_SD_REVERSION_15M` (owner, 30 Dec 2026): 9 PAPER trades at -0.52R; all its setups -0.51R / -0.48R in the two replayed periods.
    */
-  offStrategies: z.array(z.string()).max(50).default(['VWAP_PULLBACK']),
+  offStrategies: z.array(z.string()).max(50).default(['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M']),
   maxEntriesPerDay: z.number().int().min(0).max(50),
   /** Entries allowed in each entry session (09:30–11:30, 13:30–14:45), inside the daily cap. */
   maxEntriesMorning: z.number().int().min(0).max(50).default(5),
@@ -605,7 +606,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   minNetRewardRisk: 1.15,
   confirmSeconds: 6,
   strategies: [],
-  offStrategies: ['VWAP_PULLBACK'],
+  offStrategies: ['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M'],
   maxEntriesPerDay: 5,
   maxEntriesMorning: 5,
   maxEntriesAfternoon: 3,

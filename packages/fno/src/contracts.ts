@@ -168,9 +168,14 @@ const INDEX_PRIORITY: Readonly<Record<string, number>> = {
   NIFTYNXT50: 4,
 };
 
+/** A stock this far from its previous close leaves an F&O setup no room: the rules refuse it. */
+export const FNO_PICK_MAX_MOVE_PCT = 3;
+
 /**
- * Score all NSE F&O equity underlyings and return the top `limit` liquid
- * directional movers (both bullish & bearish, since F&O trades CE + PE / FUT).
+ * The `limit` F&O stocks that trade the most money today and have moved less than `maxMovePct`, up or down.
+ * Until 30 Dec 2026 the biggest movers were picked: 12 of the 22 names F&O watched were 4-9% down, the rules refused
+ * them all and no trade came. 115 replayed sessions, June-Sep / Oct-Dec, % of the premium after costs: movers -4.9% (55
+ * setups) / -3.1% (38), this pick -1.8% (90) / +5.8% (73).
  */
 export function pickFnoAutoUnderlyings(
   universe: readonly FnoUnderlyingInfo[],
@@ -180,6 +185,7 @@ export function pickFnoAutoUnderlyings(
     readonly limit: number;
     readonly minTurnoverCr?: number;
     readonly maxSpreadPct?: number;
+    readonly maxMovePct?: number;
   },
 ): FnoAutoPick[] {
   if (opts.limit <= 0) return [];
@@ -204,10 +210,8 @@ export function pickFnoAutoUnderlyings(
     const ref = q.prevClose && q.prevClose > 0 ? q.prevClose : q.ltp;
     const changePct = ref > 0 ? ((q.ltp - ref) / ref) * 100 : 0;
     const absMove = Math.abs(changePct);
-    // Avoid near-circuit extremes (> 9%) where option IV/spreads blow out.
-    if (absMove > 9) continue;
-    // Blend intraday movement (directional opportunity) with turnover depth (option liquidity).
-    const score = (absMove + 0.35) * Math.log10(Math.max(10, turnoverCr));
+    if (absMove >= (opts.maxMovePct ?? FNO_PICK_MAX_MOVE_PCT)) continue;
+    const score = turnoverCr;
     scored.push({
       symbol: u.symbol,
       underlyingKey: u.underlyingKey,

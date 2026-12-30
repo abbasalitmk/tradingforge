@@ -300,7 +300,7 @@ export default function FnoSettingsPanel({
             <Chip
               on={draft.autoUniverse}
               onClick={() => setDraft((d) => ({ ...d, autoUniverse: !d.autoUniverse }))}
-              title="Every 10 minutes, scan all ~180 NSE F&O stocks in 1 batched quote call and rotate the top trending liquid F&O movers alongside your pinned symbols"
+              title="Every 10 minutes, scan all ~180 NSE F&O stocks in 1 batched quote call and watch the F&O stocks that trade the most money and have moved less than 3% today alongside your pinned symbols"
             >
               F&amp;O Auto-Pick Movers {draft.autoUniverse ? 'ON' : 'OFF'}
             </Chip>
@@ -461,7 +461,7 @@ export default function FnoSettingsPanel({
 
       {/* Row 3: Option Contract Selection & Greeks/Risk Filters */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 10 }}>
-        {numField('autoUniverseSize', 'Auto-Pick F&O Count', 0, 15, 1, 'Extra trending F&O stocks (total cap 25)')}
+        {numField('autoUniverseSize', 'Auto-Pick F&O Count', 0, 15, 1, 'Extra F&O stocks: most money traded, moved less than 3% today (total cap 25)')}
         {numField('maxLots', 'Max Lots / Trade', 1, 50, 1, 'Hard ceiling on lots per position')}
         {numField('minDte', 'Min DTE (days)', 0, 30, 1, 'Skip 0-DTE expiry gamma when ≥ 1')}
         {numField('targetDelta', 'Target Delta', 0.2, 0.85, 0.05, '0.50 = ATM, 0.65 = ITM')}

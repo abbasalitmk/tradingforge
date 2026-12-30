@@ -707,16 +707,19 @@ describe('Two-Engine Concurrency & Isolation (Equity + F&O)', () => {
       ...makePair('HAL', 'NSE_EQ|HAL', 'EQUITY', 150),
       ...makePair('BAJFINANCE', 'NSE_EQ|BAJFINANCE', 'EQUITY', 125),
       ...makePair('ILLIQUID', 'NSE_EQ|ILLIQUID', 'EQUITY', 500),
+      ...makePair('KAYNES', 'NSE_EQ|KAYNES', 'EQUITY', 100),
       ...makePair('NIFTY', 'NSE_INDEX|Nifty 50', 'INDEX', 65),
     ]);
 
     const list = u.underlyings('2026-12-02');
-    expect(list.map((x) => x.symbol)).toEqual(['NIFTY', 'BANKNIFTY', 'BAJFINANCE', 'HAL', 'ILLIQUID', 'TCS']);
+    expect(list.map((x) => x.symbol)).toEqual(['NIFTY', 'BANKNIFTY', 'BAJFINANCE', 'HAL', 'ILLIQUID', 'KAYNES', 'TCS']);
 
     const quotes = new Map([
-      // Bearish high-momentum liquid mover (should rank #1 because F&O trades CE + PE!)
-      ['NSE_EQ|HAL', { ltp: 4200, prevClose: 4380, volume: 300_000, bid: 4199, ask: 4201 }],
-      // Bullish moderate mover
+      // Most money traded, down 2.3%: first, because F&O trades CE and PE
+      ['NSE_EQ|HAL', { ltp: 4200, prevClose: 4300, volume: 300_000, bid: 4199, ask: 4201 }],
+      // Traded far more, but 8.9% down: no room left for a setup (30 Dec 2026)
+      ['NSE_EQ|KAYNES', { ltp: 2300, prevClose: 2525, volume: 9_000_000, bid: 2299.5, ask: 2300.5 }],
+      // Less money, up 2.1%
       ['NSE_EQ|BAJFINANCE', { ltp: 7200, prevClose: 7050, volume: 120_000, bid: 7198, ask: 7202 }],
       // Already pinned -> excluded
       ['NSE_EQ|TCS', { ltp: 3900, prevClose: 3750, volume: 400_000, bid: 3899, ask: 3901 }],
