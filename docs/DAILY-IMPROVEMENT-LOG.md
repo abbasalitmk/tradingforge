@@ -677,3 +677,12 @@ Both audits were compared first. Gemini's record and ours agree on the AUBANK an
   - *Moving stop: keep.* 175 past equity trades that reached `+1R` with a target beyond it (23 days): now (from `+1R`, 0.4R behind) `+1.02R`; 0.6 / 0.8 / 1.0R behind `+0.99R` / `+1.00R` / `+1.00R`; none `+0.85R`, worse on 15 of 21 days. On 30 Dec it closed PGEL and CUB too early (PGEL reached its target later) and DALBHARAT rightly.
   - *Waiting orders: a lead, not proof.* 30 Dec: 6 LIVE orders never filled, 5 went our way, 4 reached the target. All past ones, one per stock and day (70): waiting `+0.01R`, entering at once `+0.01R`. Only those Claude confirmed (26): `+0.26R` against `+0.42R`; its strategy retest orders before 30 Dec `+0.45R` / `+0.47R` (9), on 30 Dec `+0.36R` / `+1.02R` (4). The whole difference comes from one falling day.
   - *Hypothesis:* over 20 Claude-confirmed retest orders (13 so far) entering at once beats waiting by `0.2R` or more; then propose it to the owner. Claude's own pullback plans keep waiting: entering them at once lost in the 23 Dec replay.
+- **"Wait 5 minutes, then enter at the market" for Claude-confirmed orders: approved by the owner, tested again before coding, not built (30 Dec, 13:50 IST).** The first test left out the profit checks; with them (R:R at least 1.25, 1.15 after charges) the gain is gone:
+
+  | Per order, all rules on | Confirmed, before 30 Dec (9) | Confirmed, 30 Dec (4) | Replay June – Sep (919) | Replay Oct – Dec (793) |
+  |---|---|---|---|---|
+  | Wait, as now | `+0.34R` | `+0.36R` | `-0.151R` | `-0.081R` |
+  | 5 minutes, then enter | `+0.29R` | `+0.36R` | `-0.178R` | `-0.076R` |
+  | Enter at once | `+0.38R` | `+0.38R` | `-0.177R` | `-0.084R` |
+
+  UPL and TDPOWERSYS were small orders (24 and 18 shares, the money left over): at the market price charges would have eaten too much of the profit, so the rules refuse them. This corrects the figures and the hypothesis above (`+0.42R`, `+1.02R` for entering at once): they had no profit check. *Do not build it without new data;* 1 and 2 minutes looked better on these 13 orders, but that is picking the best of seven.
