@@ -81,6 +81,8 @@ Until 13:22 orders that never filled used up the entry limit. From 10:30 the mor
 | – of these, blocked by the 15-minute trend | 11 | **`-0.32R`** (the rule was right, Claude wrong) |
 | Not sure or no | 255 | `+0.01R` |
 
+UNIONBANK had both reasons and is counted under the 15-minute trend; two others had neither.
+
 So sending everything to Claude would not help: the one rule that stopped good trades has been changed already.
 
 ## Refused by a rule, and the stock then moved a lot
