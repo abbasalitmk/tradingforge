@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   FixedClock,
+  istDateKey,
   rupeesToPaise,
   type Paise,
   type PositionState,
@@ -10,7 +11,7 @@ import { DEFAULT_OPTION_PLAN, FnoDesk, FnoUniverse, pickFnoAutoUnderlyings, type
 import { MarketFeed, PortfolioFeed } from '@tradeforger/feed';
 import type { UpstoxClient } from '@tradeforger/upstox';
 import { loadConfig } from './config.ts';
-import { EngineUnit, type SharedRiskInputs } from './engine-unit.ts';
+import { EngineUnit, type EntryOrder, type SharedRiskInputs } from './engine-unit.ts';
 import { TransportGuard } from './transport-guard.ts';
 
 function makeCfg() {
@@ -583,6 +584,43 @@ describe('Two-Engine Concurrency & Isolation (Equity + F&O)', () => {
     expect(equity.equalSharePaise('D', rupeesToPaise(10_000), 'UPSTOX')).toBeNull();
     equity.auto = { ...equity.auto, equalShares: 0 };
     expect(equity.equalSharePaise('I', rupeesToPaise(10_000), 'UPSTOX')).toBeNull();
+  });
+
+  it('30 Dec 2026: an order that never filled gives its place in the daily limit back', () => {
+    const clock = new FixedClock(new Date('2026-12-01T10:30:00+05:30'));
+    const cfg = makeCfg();
+    const fake = makeFakeClient();
+    const { machine } = makeMachine();
+
+    const equity = new EngineUnit({
+      id: 'equity',
+      clock,
+      cfg,
+      client: fake.client,
+      machine,
+      accountCapitalPaise: () => rupeesToPaise(200_000),
+      onDryRun: () => undefined,
+      onPositionClosed: () => undefined,
+    });
+    const at = (hhmm: string) => new Date(`${istDateKey(clock.now())}T${hhmm}:00+05:30`).getTime();
+    const note = (id: string, hhmm: string, over: Partial<EntryOrder> = {}) =>
+      equity.noteEntry({ id, broker: 'UPSTOX', openedAt: at(hhmm), state: 'CLOSED', filledQuantity: 10, exitReason: 'TARGET', ...over });
+    const expired = { state: 'CANCELLED', filledQuantity: 0, exitReason: 'expired: the price did not reach the order in time' } as const;
+    for (const [id, hhmm] of [['PGEL', '09:35'], ['CUB', '09:45'], ['BHARATFORG', '10:26'], ['DALBHARAT', '12:00']] as const) note(id, hhmm);
+    for (const id of ['MFSL', 'UPL', 'TDPOWERSYS', 'NYKAA', 'MARINE', 'IIFL']) note(id, '10:00', expired);
+    expect(equity.entryTally('UPSTOX')).toEqual({ count: 4, bySession: { MORNING: 3, AFTERNOON: 0 } });
+    // Waiting orders, part fills and PAPER's own entries.
+    note('WAITS', '13:40', { state: 'ENTRY_ACKED', filledQuantity: 0, exitReason: null });
+    note('PART', '13:45', { state: 'CANCELLED', filledQuantity: 3 });
+    note('REFUSED', '13:50', { state: 'REJECTED', filledQuantity: 0, exitReason: 'invalid price' });
+    note('PAPER', '10:00', { broker: 'PAPER' });
+    expect(equity.entryTally('UPSTOX')).toEqual({ count: 6, bySession: { MORNING: 3, AFTERNOON: 2 } });
+    expect(equity.entryTally('PAPER').count).toBe(1);
+    // The position as it is now counts, not as it was when the order went out.
+    equity.trader.restore({ ...equity.trader.positions.get('WAITS' as never), id: 'WAITS', broker: 'UPSTOX', openedAt: at('13:40'), ...expired } as never);
+    expect(equity.entryTally('UPSTOX').count).toBe(5);
+    equity.resetEntries();
+    expect(equity.entryTally('UPSTOX').count).toBe(0);
   });
 
   it('returns nullable contract and premium on pre-contract rejected FnoDesk plans', () => {

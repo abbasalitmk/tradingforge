@@ -8,6 +8,7 @@ import {
   type Side,
   type SizingMode,
   istDateKey,
+  entrySession,
   pctOf,
   rupeesToPaise,
   paiseToRupees,
@@ -42,6 +43,13 @@ import { MAX_RISK_PCT, type EngineConfig } from './config.ts';
 export interface EntryTally {
   count: number;
   bySession: { MORNING: number; AFTERNOON: number };
+}
+
+/** What the daily limits need to know of an entry order. */
+export interface EntryOrder extends Pick<ManagedPosition, 'state' | 'filledQuantity' | 'exitReason' | 'openedAt'> {
+  readonly id: string;
+  readonly broker?: BrokerId;
+  readonly exitWanted?: string | null;
 }
 
 export interface AutoLogEntry {
@@ -308,7 +316,8 @@ export class EngineUnit {
   set acting(active: boolean) {
     this.actingByBroker[this.trader.activeBroker] = active;
   }
-  autoEntries: { day: string; byBroker: Partial<Record<BrokerId, EntryTally>> } = { day: '', byBroker: {} };
+  /** Today's entry orders by position id; `entryTally` counts them. */
+  private autoEntries: { day: string; orders: Map<string, EntryOrder> } = { day: '', orders: new Map() };
   readonly cooldown = new Map<string, number>();
   readonly lastExitAt = new Map<string, { at: number; loss: boolean }>();
   /** Trades closed per broker and symbol, by position id: a second entry a day is judged against the first (`secondEntryClaude`). */
@@ -479,13 +488,39 @@ export class EngineUnit {
   rollAutoDay(): void {
     const today = istDateKey(this.clock.now());
     if (this.autoEntries.day !== today) {
-      this.autoEntries = { day: today, byBroker: {} };
+      this.autoEntries = { day: today, orders: new Map() };
     }
   }
 
+  /** Forget today's entry orders before the journal is read back. */
+  resetEntries(): void {
+    this.autoEntries = { day: istDateKey(this.clock.now()), orders: new Map() };
+  }
+
+  /** An entry order of today, sent now or read back from the journal. */
+  noteEntry(p: EntryOrder): void {
+    this.rollAutoDay();
+    this.autoEntries.orders.set(p.id, p);
+  }
+
+  /**
+   * Entries that use up the daily and session limits: filled, or still waiting to fill. An order that expired, was
+   * cancelled or was refused gives its place back: on 30 Dec 2026 six orders that never filled and four trades reached
+   * the limit of 10 at 12:05.
+   */
   entryTally(broker: BrokerId = this.trader.activeBroker): EntryTally {
     this.rollAutoDay();
-    return (this.autoEntries.byBroker[broker] ??= { count: 0, bySession: { MORNING: 0, AFTERNOON: 0 } });
+    const tally: EntryTally = { count: 0, bySession: { MORNING: 0, AFTERNOON: 0 } };
+    for (const saved of this.autoEntries.orders.values()) {
+      const p: EntryOrder = this.trader.positions.get(saved.id) ?? saved;
+      if ((p.broker ?? 'PAPER') !== broker) continue;
+      const { status } = entryOrderStatus(p);
+      if (status !== 'FILLED' && status !== 'WAITING') continue;
+      tally.count++;
+      const session = entrySession(new Date(p.openedAt));
+      if (session) tally.bySession[session]++;
+    }
+    return tally;
   }
 
   exitKey(broker: BrokerId, symbol: string): string {

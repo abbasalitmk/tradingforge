@@ -1343,7 +1343,7 @@ async function enterFno(
   }, { broker });
   if (!r.ok) return fail(r.reason);
   view.status = 'PLACED';
-  return { ok: true, detail: `${lots} lot(s) ${c.tradingSymbol} @ ₹${entryRs.toFixed(2)}${book ? ` (bid ₹${book.bid.toFixed(2)}, ask ₹${book.ask.toFixed(2)})` : ''} · net R:R ${fnoNetRR.toFixed(2)}` };
+  return { ok: true, positionId: r.position.id, detail: `${lots} lot(s) ${c.tradingSymbol} @ ₹${entryRs.toFixed(2)}${book ? ` (bid ₹${book.bid.toFixed(2)}, ask ₹${book.ask.toFixed(2)})` : ''} · net R:R ${fnoNetRR.toFixed(2)}` };
 }
 
 /** On-demand setup for the dashboard. Never places an order. */
@@ -2793,10 +2793,8 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
     ? await enterFno(engine, broker, a.symbol, lead, effectiveMultiplier, meta)
     : await enterEquity(engine, broker, lead, s.route === 'EQ_SWING' ? 'D' : 'I', effectiveMultiplier, meta);
   if (r.ok) {
-    const tally = engine.entryTally(broker);
-    tally.count++;
-    const session = entrySession(clock.now());
-    if (session) tally.bySession[session]++;
+    const placed = r.positionId ? engine.trader.positions.get(r.positionId as ManagedPosition['id']) : undefined;
+    if (placed) engine.noteEntry(placed);
     const shadowTag = isLiveOrder ? '' : engine.isLive() ? ' [SHADOW PAPER]' : '';
     const exemptTag = s.marketExempt ? ' · strong entry against NIFTY' : '';
     if (claudeEntry && r.positionId) claudeEntry.positionId = r.positionId;
@@ -4067,16 +4065,13 @@ async function recoverPositions(): Promise<void> {
 
   const today = istDateKey(clock.now());
   for (const eng of allEngines()) {
-    eng.autoEntries = { day: today, byBroker: {} };
+    eng.resetEntries();
   }
   for (const p of todays) {
     const eng = engineOfPosition(p);
     noteExit(eng, p);
     if (istDateKey(new Date(p.openedAt)) !== today || p.state === 'REJECTED') continue;
-    const tally = eng.entryTally(p.broker ?? 'PAPER');
-    tally.count++;
-    const session = entrySession(new Date(p.openedAt));
-    if (session) tally.bySession[session]++;
+    eng.noteEntry(p);
   }
   if (open.length === 0) return;
 
