@@ -43,7 +43,7 @@ import {
   staleInstruments, paperLiveRanking, RANK_NEUTRAL_TRADES, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, compareEntries, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth, claudeRules, claudeStops,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
-import { checkClaudePlan, planLimits, replannedSetup, liveReplansUsed, planAskDue, planAsked, planRefusals, setupKey, PLAN_RETRY_MS, type CheckedPlan, type PlanAsk, type PlanRefusal } from './claude-plan.ts';
+import { checkClaudePlan, planEntryBlocker, planLimits, planMarketBlocker, replannedSetup, liveReplansUsed, planAskDue, planAsked, planRefusals, setupKey, PLAN_RETRY_MS, type CheckedPlan, type PlanAsk, type PlanRefusal } from './claude-plan.ts';
 import { MarketScanner, finderEveryMs, finderTrouble } from './scan.ts';
 import { ResearchLab } from './research.ts';
 import {
@@ -2465,7 +2465,7 @@ function historySetups(engine: EngineUnit, broker: BrokerId, results: readonly L
     rewardRisk: s.rewardRisk, quality: s.quality, blockers: s.eligible ? [] : s.blockers,
     context: () => ({
       route: s.route, price: a.ltp, marketSide: s.marketSide ?? null, trend15m: s.bias?.side ?? null, dailyTrend: s.dailyTrend ?? null,
-      relStrengthPct: s.relStrengthPct ?? null, sectorGreenPct: s.sectorGreenPct ?? null, dayRangePos: s.dayRangePos ?? null,
+      relStrengthPct: s.relStrengthPct ?? null, sectorGreenPct: s.sectorGreenPct ?? null, aboveVwapPct: s.aboveVwapPct ?? null, dayRangePos: s.dayRangePos ?? null,
       relVolume: s.relVolume != null ? Math.round(s.relVolume * 100) / 100 : null,
       morningRangeAtr: s.morningRangeAtr ?? null, vwapStretchAtr: s.vwapStretchAtr ?? null, atr5m: s.atr ?? null, dailyAtr: s.dailyAtr ?? null,
       chop: s.twoSidedChopReason ?? null, agreeing: [...s.agreeing], conflicting: [...s.conflicting], reasons: s.reasons.slice(0, 6),
@@ -3071,10 +3071,11 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
     const r = claudePlans.refused.get(planKey(broker, s));
     return s.eligible && r && now - r.at < PLAN_RETRY_MS ? r.why : null;
   };
+  const niftyNow = analyzerFor(engine.id).marketSideNow(auto);
   const next = results
     .flatMap((a) => a.setups.filter((s) => s.style === 'INTRADAY' && (s.levelsBlocked || refusedByClaude(s) !== null)).map((s) => ({ a, s })))
     .filter(({ a, s }) => {
-      if (strongOnly(s)) return false;
+      if (strongOnly(s) || planMarketBlocker(s.side, niftyNow, auto) !== null) return false;
       if (engine.trader.holds(a.instrumentKey, broker) || pricesIncomplete(a.instrumentKey)) return false;
       const ltp = lastLtp.get(a.instrumentKey);
       if (ltp === undefined || repriceToMarket(s, ltp).invalid) return false;
@@ -3158,10 +3159,14 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
       if (!again.ok) return drop(`Plan dropped: ${again.reason}`, 'REVIEW_CONFIRM');
       if (!engine.auto.enabled || !engine.auto.claudeReplan || (broker === 'UPSTOX' && !engine.isLive())) return drop('Plan dropped: switched off meanwhile', 'REVIEW_CONFIRM');
       if (engine.trader.holds(a.instrumentKey, broker)) return drop('Plan dropped: already holding the stock', 'REVIEW_CONFIRM');
-      // The models and Claude took some seconds: judge the plan on the NIFTY as it is now.
+      const dead = planEntryBlocker(s, again.plan);
+      if (dead) return drop(`Plan dropped: ${dead}`, 'REVIEW_CONFIRM');
+      // The models and Claude took some seconds: judge the plan on the market as it is now.
       const { marketSide: _then, ...planOnly } = replannedSetup(s, again.plan, lastLtp.get(a.instrumentKey) ?? again.plan.entry);
       const marketSide = analyzerFor(engine.id).marketSideNow(engine.auto);
-      const replanned: LiveSetup = { ...planOnly, ...(marketSide !== undefined ? { marketSide } : {}) };
+      const against = planMarketBlocker(s.side, marketSide, engine.auto);
+      if (against) return drop(`Plan dropped by the rules: ${against}`, 'REVIEW_CONFIRM');
+      const replanned: LiveSetup = { ...planOnly, ...(marketSide !== undefined ? { marketSide } : {}), aboveVwapPct: analyzerFor(engine.id).aboveVwapNow() };
       const at = istMinutes(clock.now());
       const d = decide(replanned, target, engine.auto, { ...decisionContext(engine, broker), minutesIst: at });
       if (strongOnly(d)) return drop('Plan dropped by the rules: the NIFTY turned, or the stock was traded, meanwhile', 'REVIEW_CONFIRM');

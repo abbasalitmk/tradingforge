@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { FixedClock, type Paise } from '@tradeforger/core';
 import { evaluate, DEFAULT_LIMITS, type RiskSnapshot } from '@tradeforger/safety';
 import { pickUniverse, type QuoteLite } from '@tradeforger/strategy';
-import { decide, morningRangeAtr, relativeVolume, twoSidedChopReason, computeSectorBreadth, AutoConfigSchema, type AutoConfig, type DecisionContext, type Target } from './live.ts';
+import { decide, morningRangeAtr, relativeVolume, twoSidedChopReason, computeSectorBreadth, shareAboveVwap, AutoConfigSchema, DEFAULT_AUTO, type ClosedBarCacheEntry, type AutoConfig, type DecisionContext, type Target } from './live.ts';
 
 /*
  * Acceptance check of every entry filter against the AutoPilot settings the
@@ -333,5 +333,49 @@ describe('two-sided chop (TWO_SIDED_CHOP) & sector peer breadth (SECTOR_AGAINST)
     const p = decide(chopped, target, { ...PRODUCTION, paperAggressive: true }, ctx);
     expect(p.blockers).toEqual([]);
     expect(p.paperSkipped).toEqual(expect.arrayContaining(['TWO_SIDED_CHOP', 'SECTOR_AGAINST']));
+  });
+});
+
+describe('no sells while most stocks rise (BREADTH_AGAINST)', () => {
+  const down = { ...up, side: 'SELL' as const, vwapSide: 'SELL' as const, emaSide: 'SELL' as const };
+  const sell: Partial<Setup> = { side: 'SELL', stopLoss: 505, target: 487.5, marketSide: 'SELL', relStrengthPct: -1, vwapStretchAtr: -1, bias: down };
+  const both = { tradeSide: 'BOTH' as const };
+
+  it('blocks a trend sell only above the limit, PAPER and LIVE alike', () => {
+    expect(DEFAULT_AUTO).toMatchObject({ sellBreadthFilter: true, sellBreadthMaxPct: 50 });
+    for (const c of [{}, { mode: 'LIVE' as const, paperLive: () => true }, { mode: 'LIVE' as const, paperMirror: true, paperLive: () => true }]) {
+      expect(blockers({ ...sell, aboveVwapPct: 57.4 }, c, both).join()).toMatch(/most stocks are rising: 57% .*max 50% for a sell/);
+      expect(blockers({ ...sell, aboveVwapPct: 50 }, c, both)).toEqual([]);
+      expect(blockers({ ...sell, aboveVwapPct: null }, c, both)).toEqual([]);
+    }
+  });
+  it('leaves buys, fades and a switched-off rule alone', () => {
+    expect(blockers({ aboveVwapPct: 90 }, {}, both)).toEqual([]);
+    expect(blockers({ aboveVwapPct: 5 }, {}, both)).toEqual([]);
+    expect(blockers({ ...sell, aboveVwapPct: 90 }, {}, { ...both, sellBreadthFilter: false })).toEqual([]);
+    expect(blockers({ ...sell, aboveVwapPct: 90, primaryStrategyId: 'VWAP_SD_REVERSION_15M' }, {}, both).join()).not.toMatch(/most stocks/);
+  });
+  it('is a hard block, so Claude is not asked to re-plan such a sell', () => {
+    const d = decide({ ...clean, ...sell, rewardRisk: 1.3, aboveVwapPct: 60 }, target, { ...PRODUCTION, ...both }, ctx);
+    expect(d.levelsBlocked).toBeUndefined();
+    expect(decide({ ...clean, ...sell, rewardRisk: 1.3, aboveVwapPct: 40 }, target, { ...PRODUCTION, ...both }, ctx).levelsBlocked).toBe(true);
+  });
+
+  const now = 1_000 * 300_000;
+  const entry = (lastClose: number, barsAgo = 1): ClosedBarCacheEntry =>
+    ({ lastTs: now - barsAgo * 300_000, vwapVal: 100, lastClose } as unknown as ClosedBarCacheEntry);
+  it('counts each stock once and skips old readings', () => {
+    const cache = new Map([['A|P', entry(101)], ['A|L', entry(101)], ['B|L', entry(99)], ['C|L', entry(99)], ['D|L', entry(101)], ['OLD|L', entry(101, 4)]]);
+    expect(shareAboveVwap(cache, now, 4)).toBe(50);
+    expect(shareAboveVwap(cache, now, 5)).toBeNull();
+    // The newer of the two readings of one stock counts.
+    expect(shareAboveVwap(new Map([['A|P', entry(99, 2)], ['A|L', entry(101)]]), now, 1)).toBe(100);
+  });
+  it('needs 100 stocks by default and keeps today\'s stocks between two bars', () => {
+    const many = (n: number, barsAgo = 1) => new Map(Array.from({ length: n }, (_, i) => [`S${i}|L`, entry(i % 4 ? 101 : 99, barsAgo)] as const));
+    expect(shareAboveVwap(many(99), now)).toBeNull();
+    expect(shareAboveVwap(many(100), now)).toBe(75);
+    expect(shareAboveVwap(many(100, 3), now)).toBe(75);
+    expect(shareAboveVwap(many(100, 200), now)).toBeNull();
   });
 });

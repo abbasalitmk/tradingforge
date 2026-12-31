@@ -62,6 +62,8 @@ interface AutoConfig {
   narrowMorningFilter: boolean;
   chopFilter: boolean;
   sectorBreadthFilter: boolean;
+  sellBreadthFilter: boolean;
+  sellBreadthMaxPct: number;
   targetR: number;
   maxTargetDailyAtr: number;
   minRoomDailyAtr: number;
@@ -164,14 +166,14 @@ interface SlotStudyRow {
 }
 
 /** Every filter aggressive PAPER can obey; it obeys one only while LIVE has it switched on. */
-const PAPER_LIVE_RULES = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING', 'TWO_SIDED_CHOP', 'SECTOR_AGAINST'] as const;
+const PAPER_LIVE_RULES = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING', 'TWO_SIDED_CHOP', 'SECTOR_AGAINST', 'BREADTH_AGAINST'] as const;
 
 const FILTER_LABEL: Record<string, string> = {
   MARKET: 'NIFTY direction', REL_STRENGTH: 'Relative strength', HTF_BIAS: '15-min trend',
   DAILY_TREND: 'Daily trend (EMA20/50)',
   VWAP_STRETCH: 'VWAP stretch', PRICE_RANGE: 'Price range', ENTRY_LOCATION: 'Entry vs VWAP / day range',
   STOP_FLOOR: 'Min stop (% / daily ATR)', LOW_RR: 'Min R:R floor', MIDDAY_CHOP: 'Midday chop (11:30–13:30)', WEAK_SLOT: 'Losing time of day (learned)', REENTRY: 'Second entry on a stock today', LATE_ENTRY: 'Late afternoon cutoff',
-  AI_REJECT: 'AI consensus reject', JUMPY_DAY: 'Jumpy day (±5% / 7.5% range)', NARROW_MORNING: 'Quiet first hour (< 0.6× ATR)', TWO_SIDED_CHOP: 'Two-sided chop (VWAP/ORB whip)', SECTOR_AGAINST: 'Sector breadth against',
+  AI_REJECT: 'AI consensus reject', JUMPY_DAY: 'Jumpy day (±5% / 7.5% range)', NARROW_MORNING: 'Quiet first hour (< 0.6× ATR)', TWO_SIDED_CHOP: 'Two-sided chop (VWAP/ORB whip)', SECTOR_AGAINST: 'Sector breadth against', BREADTH_AGAINST: 'Sell while most stocks rise',
 };
 
 interface ClosedTradeAnalysisView {
@@ -309,7 +311,7 @@ type Draft = Pick<AutoConfig,
   | 'minQuality' | 'minRewardRisk' | 'minNetRewardRisk' | 'confirmSeconds' | 'maxEntriesPerDay' | 'strategies' | 'offStrategies'
   | 'maxOpenPositions' | 'maxPerStrategy' | 'maxSameSide' | 'trailStop' | 'pauseLosingStrategies' | 'skipFailedStrategies'
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
-  | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'equalShares' | 'giveUpWaitingMin' | 'fnoPaperUnranked' | 'fnoClaudeOpinion' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketTrend' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
+  | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'equalShares' | 'giveUpWaitingMin' | 'fnoPaperUnranked' | 'fnoClaudeOpinion' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketTrend' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'sellBreadthFilter' | 'sellBreadthMaxPct' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
   | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'claudeReviewBlocked' | 'flatNiftyClaude' | 'secondEntryClaude' | 'claudeReplan' | 'againstNiftyClaude' | 'againstNiftyMinQuality' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
@@ -326,7 +328,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   closedBarEntries: a.closedBarEntries, htfBias: a.htfBias, htfBiasStrict: a.htfBiasStrict,
   maxLeverage: a.maxLeverage, equalShares: a.equalShares ?? 3, giveUpWaitingMin: a.giveUpWaitingMin ?? 15, fnoPaperUnranked: a.fnoPaperUnranked ?? true, fnoClaudeOpinion: a.fnoClaudeOpinion ?? true, maxVwapStretchAtr: a.maxVwapStretchAtr, maxSetupAgeMin: a.maxSetupAgeMin,
   minStopPct: a.minStopPct, stopClusterGuard: a.stopClusterGuard,
-  marketFilter: a.marketFilter, marketStrongExempt: a.marketStrongExempt ?? true, marketExemptSize: a.marketExemptSize ?? 0.5, marketExemptMinQuality: a.marketExemptMinQuality ?? 90, marketExemptMinAgreeing: a.marketExemptMinAgreeing ?? 0, marketAboveOpen: a.marketAboveOpen ?? true, marketTrend: a.marketTrend ?? '5M', marketFlatRsPct: a.marketFlatRsPct ?? 0, marketAgainstRsPct: a.marketAgainstRsPct ?? 0, relativeStrength: a.relativeStrength, minRelStrengthPct: a.minRelStrengthPct ?? 0.25, dailyTrendFilter: a.dailyTrendFilter ?? true, narrowMorningFilter: a.narrowMorningFilter ?? false, chopFilter: a.chopFilter ?? false, sectorBreadthFilter: a.sectorBreadthFilter ?? false, targetR: a.targetR,
+  marketFilter: a.marketFilter, marketStrongExempt: a.marketStrongExempt ?? true, marketExemptSize: a.marketExemptSize ?? 0.5, marketExemptMinQuality: a.marketExemptMinQuality ?? 90, marketExemptMinAgreeing: a.marketExemptMinAgreeing ?? 0, marketAboveOpen: a.marketAboveOpen ?? true, marketTrend: a.marketTrend ?? '5M', marketFlatRsPct: a.marketFlatRsPct ?? 0, marketAgainstRsPct: a.marketAgainstRsPct ?? 0, relativeStrength: a.relativeStrength, minRelStrengthPct: a.minRelStrengthPct ?? 0.25, dailyTrendFilter: a.dailyTrendFilter ?? true, narrowMorningFilter: a.narrowMorningFilter ?? false, chopFilter: a.chopFilter ?? false, sectorBreadthFilter: a.sectorBreadthFilter ?? false, sellBreadthFilter: a.sellBreadthFilter ?? true, sellBreadthMaxPct: a.sellBreadthMaxPct ?? 50, targetR: a.targetR,
   maxTargetDailyAtr: a.maxTargetDailyAtr ?? 1.25,
   minRoomDailyAtr: a.minRoomDailyAtr ?? 0.5,
   maxEntryChaseAtr: a.maxEntryChaseAtr ?? 0.5,
@@ -588,6 +590,8 @@ export default function AutoPilot({
       narrowMorningFilter: draft.narrowMorningFilter ?? false,
       chopFilter: draft.chopFilter ?? false,
       sectorBreadthFilter: draft.sectorBreadthFilter ?? false,
+      sellBreadthFilter: draft.sellBreadthFilter ?? true,
+      sellBreadthMaxPct: draft.sellBreadthMaxPct ?? 50,
       htfBiasStrict: draft.htfBiasStrict,
       maxLeverage: draft.maxLeverage,
       equalShares: draft.equalShares,
@@ -841,6 +845,7 @@ export default function AutoPilot({
                 ['liveMinPaperTrades', 'LIVE: min paper trades', 5, 500, 1, 'paper trades a strategy needs before it can trade LIVE'],
                 ['liveTopMinTrades', 'LIVE warm-up: min trades', 0, 500, 1, 'closed trades a top-ranked strategy needs in warm-up mode before it can trade LIVE'],
                 ['liveMinPaperExpectancyR', 'LIVE: min paper avg (R)', 0, 2, 0.05, 'average paper result after charges needed for LIVE'],
+                ['sellBreadthMaxPct', 'Sells: max % of stocks above VWAP', 0, 100, 1, 'no equity intraday trend sell while more than this share of the scanned stocks is above its average price of the day'],
                 ['rankPriorTrades', 'Intraday ranking: backtest weight (trades)', 0, 500, 1, 'the 2026 backtest counts as this many trades in the intraday ranking, so a few lucky trades cannot outrank a year of evidence; 0 = own trades only'],
                 ['liveStrongMinQuality', 'LIVE strong setup: min quality', 0, 100, 1, 'a setup this good, with the agreement below and none against, trades LIVE even outside the top N'],
                 ['marketExemptSize', 'Strong entry vs NIFTY: size multiple', 0.1, 1, 0.05, 'size of a strong entry that trades against the NIFTY direction (1 = full size)'],
@@ -963,6 +968,10 @@ export default function AutoPilot({
               <Chip on={draft.sectorBreadthFilter ?? false} onClick={() => setDraft({ ...draft, sectorBreadthFilter: !(draft.sectorBreadthFilter ?? false) })}
                 title="Skip LIVE intraday trend entries when <35% of liquid NSE sector peers move in the trade direction. PAPER always takes them and tags SECTOR_AGAINST for the filter study">
                 Sector breadth {(draft.sectorBreadthFilter ?? false) ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.sellBreadthFilter ?? true} onClick={() => setDraft({ ...draft, sellBreadthFilter: !(draft.sellBreadthFilter ?? true) })}
+                title={`No equity intraday trend sell while more than ${draft.sellBreadthMaxPct ?? 50}% of the scanned stocks are above their average price of the day (VWAP), PAPER and LIVE alike. One-year test: such sells lost 0.33R a trade, other sells 0.10R. Buys, reversal strategies and F&O are not affected`}>
+                No sells while most stocks rise {(draft.sellBreadthFilter ?? true) ? 'on' : 'off'}
               </Chip>
             </div>
           </>

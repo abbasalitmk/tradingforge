@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  checkClaudePlan, liveReplansUsed, planAskDue, planAsked, planLimits, planRefusals, setupKey, replannedSetup,
+  checkClaudePlan, liveReplansUsed, planAskDue, planAsked, planEntryBlocker, planLimits, planMarketBlocker, planRefusals, setupKey, replannedSetup,
   PLAN_ASKS_PER_SETUP, PLAN_NO_ANSWER_RETRIES, PLAN_NO_ANSWER_RETRY_MS, PLAN_RETRY_MS, type PlanAsk,
 } from './claude-plan.ts';
 import type { LiveSetup } from './live.ts';
@@ -149,5 +149,39 @@ describe('planRefusals: Claude\'s no to a setup stands for the day', () => {
   it('a plan, no answer, an entry check or yesterday\'s refusal is not a no', () => {
     const { plan: _p, ...check } = row({});
     expect(planRefusals([row({ verdict: 'CONFIRM' }), row({ verdict: null }), check, row({ at: 10 })], 50).size).toBe(0);
+  });
+});
+
+describe('a plan must be alive at its own entry price', () => {
+  const setup = (over: object, indicators: object) => ({
+    symbol: 'X', side: 'SELL', style: 'INTRADAY', primaryStrategyId: 'ORB_SUPERTREND', entry: 1690, barCloseEntry: 1690, signalEntry: 1690,
+    stopLoss: 1706, target: 1670, rewardRisk: 1.25, agreeing: [], conflicting: [], reasons: [],
+    votes: [{ strategyId: 'ORB_SUPERTREND', signal: { entry: 169000, stopLoss: 170600, target: 167000, indicators } }], ...over,
+  } as unknown as LiveSetup);
+  const plan = (entry: number) => ({ kind: 'PULLBACK' as const, entry, stop: 1713, target: 1670, rewardRisk: 1.97 });
+
+  it('31 Dec 2026, OBEROIRLTY: a sell planned back inside the opening range is dropped', () => {
+    const s = setup({}, { orbHigh: 1720, orbLow: 1698.1 });
+    expect(planEntryBlocker(s, plan(1698.5))).toMatch(/already failed: breakdown failed/);
+    expect(planEntryBlocker(s, plan(1697))).toBeNull();
+    // Also when the plan keeps the setup's own entry.
+    expect(planEntryBlocker(setup({ entry: 1698.5 }, { orbHigh: 1720, orbLow: 1698.1 }), plan(1698.5))).toMatch(/breakdown failed/);
+  });
+  it('drops a pullback to the wrong side of the VWAP, measured from the setup\'s own bar close', () => {
+    const s = setup({ primaryStrategyId: 'GMMA_TREND', votes: [{ strategyId: 'GMMA_TREND', signal: { entry: 169000, stopLoss: 170600, target: 167000, indicators: { vwap: 1695 } } }] }, {});
+    expect(planEntryBlocker(s, plan(1696))).toMatch(/climbed above session VWAP/);
+    expect(planEntryBlocker(s, plan(1694))).toBeNull();
+  });
+});
+
+describe('a re-planned entry goes only with the NIFTY', () => {
+  it('31 Dec 2026, URBANCO: no re-planned sell while the NIFTY is rising, fades too', () => {
+    expect(planMarketBlocker('SELL', 'BUY', { marketFilter: true })).toMatch(/NIFTY is rising/);
+    expect(planMarketBlocker('SELL', null, { marketFilter: true })).toMatch(/no clear direction/);
+    expect(planMarketBlocker('BUY', undefined, { marketFilter: true })).toMatch(/unknown/);
+  });
+  it('passes with the NIFTY, or with the rule off', () => {
+    expect(planMarketBlocker('SELL', 'SELL', { marketFilter: true })).toBeNull();
+    expect(planMarketBlocker('SELL', 'BUY', { marketFilter: false })).toBeNull();
   });
 });

@@ -1,5 +1,6 @@
 import { rupeesToPaise } from '@tradeforger/core';
 import type { ClaudePlanDecision, ClaudePlanInput } from '@tradeforger/ai';
+import { repriceToMarket } from '@tradeforger/strategy';
 import { entryOrderStatus, type ClaudeLogEntry } from './engine-unit.ts';
 import type { AutoConfig, LiveSetup } from './live.ts';
 import type { ManagedPosition } from './trader.ts';
@@ -165,4 +166,27 @@ export function replannedSetup(s: LiveSetup, p: CheckedPlan, price: number): Liv
       ? { ...v, signal: { ...v.signal, entry: rupeesToPaise(p.entry), stopLoss: rupeesToPaise(p.stop), target: rupeesToPaise(p.target), indicators: { ...v.signal.indicators, livePrice: price } } }
       : v)),
   };
+}
+
+/**
+ * Why the setup would be dead at the plan's own entry price, or null. A pullback entry may lie
+ * where the engine itself calls the setup failed: back inside the opening range, or on the wrong
+ * side of the session VWAP. (31 Dec 2026, OBEROIRLTY: sell planned at 1698.50, opening-range low
+ * 1698.10; filled two seconds after "breakdown failed", -0.96R.)
+ */
+export function planEntryBlocker(s: LiveSetup, p: CheckedPlan): string | null {
+  // Entry 0: the check must run even when the plan's entry equals the setup's.
+  const at = { ...s, entry: 0, stopLoss: p.stop, target: p.target, signalEntry: s.signalEntry ?? s.entry, barCloseEntry: s.barCloseEntry ?? s.entry };
+  const invalid = repriceToMarket(at, p.entry).invalid;
+  return invalid ? `at the planned entry the setup has already failed: ${invalid}` : null;
+}
+
+/**
+ * A re-planned entry goes only with the NIFTY, fades too: `decide` exempts fades from the NIFTY rule,
+ * which let a re-planned sell through while the NIFTY was rising (31 Dec 2026, URBANCO, -1.24R).
+ */
+export function planMarketBlocker(side: LiveSetup['side'], marketSide: LiveSetup['side'] | null | undefined, cfg: Pick<AutoConfig, 'marketFilter'>): string | null {
+  if (!cfg.marketFilter || marketSide === side) return null;
+  const nifty = marketSide === undefined ? 'direction is unknown' : marketSide === null ? 'has no clear direction' : marketSide === 'BUY' ? 'is rising' : 'is falling';
+  return `the NIFTY ${nifty}: a re-planned ${side} needs it on its side`;
 }
