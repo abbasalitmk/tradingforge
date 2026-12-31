@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { FixedClock, istDateKey, istMinutes, paiseToRupees, SESSION, type Candle, type Clock, type EntrySession, type Mode, type Side } from '@tradeforger/core';
 import { atr, latest, vwap } from '@tradeforger/indicators';
+import { BACKTEST, type BacktestResult } from './backtest-ranking.ts';
 import {
   completeBars15, dailyTrendSide, dayChangePct, evaluateHybridVotes, intradayChangePct, getStrategy, guardSignalStop, marketAllows, marketDirection,
   remainingMoveAtr, repriceToMarket, selectHybridBest, setupQuality, structureTarget, trendBias15,
@@ -54,10 +55,10 @@ export const AutoConfigSchema = z.object({
   strategies: z.array(z.string()).max(50),
   /**
    * Strategy ids that never lead an entry, PAPER and LIVE, not even on Claude's CONFIRM. They still vote.
-   * `VWAP_PULLBACK` (owner, 28 Dec 2026): 58 PAPER trades at -0.25R, and it lost in every replayed period.
-   * `VWAP_SD_REVERSION_15M` (owner, 30 Dec 2026): 9 PAPER trades at -0.52R; all its setups -0.51R / -0.48R in the two replayed periods.
+   * Empty since 31 Dec 2026 (owner: "no any one switch off, just sort only"). `VWAP_PULLBACK` was on it from 28 Dec and
+   * `VWAP_SD_REVERSION_15M` from 30 Dec; the ranking puts both low instead.
    */
-  offStrategies: z.array(z.string()).max(50).default(['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M']),
+  offStrategies: z.array(z.string()).max(50).default([]),
   maxEntriesPerDay: z.number().int().min(0).max(50),
   /** Entries allowed in each entry session (09:30–11:30, 13:30–14:45), inside the daily cap. */
   maxEntriesMorning: z.number().int().min(0).max(50).default(5),
@@ -411,12 +412,11 @@ export const AutoConfigSchema = z.object({
    */
   liveTopMinTrades: z.number().int().min(0).max(500).default(1),
   /**
-   * How many trades the empirical study (`STUDY_PRIOR`) counts for when ranking:
-   * a strategy's forward average is blended with its studied average as if the
-   * study were this many extra trades, gently breaking ties while letting real
-   * forward profitability dominate rapidly. 0 = forward only.
+   * How many trades the 2026 backtest (`BACKTEST_RESULTS`) counts for in the cash intraday
+   * ranking: with 50, a strategy's own 50 trades weigh as much as the backtest. 0 = own trades
+   * only. Swing and F&O have no backtest and use `RANK_NEUTRAL_TRADES`.
    */
-  rankPriorTrades: z.number().int().min(0).max(500).default(5),
+  rankPriorTrades: z.number().int().min(0).max(500).default(50),
   /**
    * A strong setup trades LIVE although its strategy is outside the top N of
    * its style's ranking: quality ≥ `liveStrongMinQuality`, at least
@@ -606,7 +606,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   minNetRewardRisk: 1.15,
   confirmSeconds: 6,
   strategies: [],
-  offStrategies: ['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M'],
+  offStrategies: [],
   maxEntriesPerDay: 5,
   maxEntriesMorning: 5,
   maxEntriesAfternoon: 3,
@@ -684,7 +684,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   liveMinPaperExpectancyR: 0.1,
   liveTopUnconditional: true,
   liveTopMinTrades: 1,
-  rankPriorTrades: 5,
+  rankPriorTrades: 50,
   // Off 21 Dec 2026: outside the top list, quality ≥ 86 lost -0.31R (47 LIVE-like trades); outsiders go through Claude CONFIRM instead.
   liveStrongOverride: false,
   liveStrongMinQuality: 88,
@@ -811,8 +811,15 @@ export interface PaperRank {
   readonly topFinding: string | null;
   /** Target (R) LIVE uses for this strategy, learned from its paper trades; null until it has enough. */
   readonly learnedTargetR: number | null;
-  /** What the 12-month study says it earns per trade (thin studies pulled toward the pool). */
+  /** What the backtest says it earns per trade (0 where no backtest is used: swing, F&O). */
   readonly priorR: number;
+  /** Backtest trades that passed every rule, and their average; cash intraday only. */
+  readonly backtestTrades?: number;
+  readonly backtestAvgR?: number | null;
+  /** Place in the cash intraday ranking, from 1: the better place gets the money first. */
+  readonly place?: number;
+  /** Why it cannot take a place in the top list; null when it can. */
+  readonly heldBack: 'SWITCHED_OFF' | 'TOO_FEW_TRADES' | 'RECENT_FORM' | 'NOT_PROFITABLE' | null;
   /** Net R per trade blended with `priorR` (see `rankPriorTrades`): the edge term of `score`. */
   readonly rankR: number;
   /** System Quality Number; null below 2 trades. */
@@ -825,13 +832,17 @@ export interface PaperRank {
   readonly live: boolean;
 }
 
-export type StrategyRankSummary = Pick<PaperRank, 'trades' | 'expectancyR' | 'profitFactor' | 'score' | 'rankR' | 'live'>;
+export type StrategyRankSummary = Pick<PaperRank, 'trades' | 'expectancyR' | 'profitFactor' | 'score' | 'rankR' | 'live' | 'place'>;
 
 /**
  * Prioritises eligible entries by combining the setup's quality & reward-to-risk
  * with its strategy's recent profitability (`rankR`) and composite rank `score`,
  * so the highest-score and most profitable trade wins across both top-N and
  * high-conviction outside-top-N setups.
+ *
+ * In the cash intraday ranking the place decides and the rest only breaks ties: in the 2026 backtest, when several
+ * setups passed within 15 minutes, the best place made -0.05R and the highest quality -0.10R (254 times, not
+ * proven), and quality did not tell winners from losers.
  */
 export function tradePriorityScore(
   setup: Pick<LiveSetup, 'quality' | 'rewardRisk'>,
@@ -841,7 +852,8 @@ export function tradePriorityScore(
   if (!rank) return Math.round((setup.quality + rrBonus) * 100) / 100;
   const profitAdj = Math.max(-15, Math.min(25, rank.rankR * 30));
   const rankBonus = (rank.score / 100) * 15;
-  return Math.round((setup.quality + profitAdj + rankBonus + rrBonus) * 100) / 100;
+  const placeBonus = rank.place === undefined ? 0 : Math.max(0, 100 - rank.place) * 1000;
+  return placeBonus + Math.round((setup.quality + profitAdj + rankBonus + rrBonus) * 100) / 100;
 }
 
 /** Is the setup led by a strategy outside the LIVE top list (it then trades only on Claude's CONFIRM)? */
@@ -953,44 +965,10 @@ function rankQualityPoints(r: StrategyRecord): number[] {
   ];
 }
 
-/**
- * Empirically calibrated net-R priors combining 12-month intraday NSE history
- * with forward LIVE + PAPER trade attribution. Shrunk toward break-even (`0R`)
- * so unstudied alpha/15m strategies start neutral rather than penalised, while
- * multi-trade proven winners outrank 1-trade outliers.
- */
-export const STUDY_PRIOR: Readonly<Record<string, { readonly trades: number; readonly expectancyR: number }>> = {
-  INSIDE_BAR_15M: { trades: 100, expectancyR: 0.085 },
-  ORB_SUPERTREND_15M: { trades: 54, expectancyR: 0.122 },
-  GAP_AND_GO: { trades: 27, expectancyR: 0.185 },
-  PDH_PDL_CPR: { trades: 2, expectancyR: 0.700 },
-  BB_SQUEEZE_BREAKOUT: { trades: 2, expectancyR: 0.179 },
-  GAP_PULLBACK_15M: { trades: 12, expectancyR: 0.110 },
-  PDH_PDL_CPR_15M: { trades: 66, expectancyR: 0.060 },
-  HOLY_GRAIL_15M: { trades: 50, expectancyR: 0.035 },
-  SUPERTREND_MOMENTUM: { trades: 50, expectancyR: 0.015 },
-  SMC_STRUCTURE_15M: { trades: 30, expectancyR: 0.030 },
-  EMA_CROSS_9_21_15M: { trades: 37, expectancyR: -0.044 },
-  VWAP_PULLBACK: { trades: 108, expectancyR: -0.065 },
-  ORB_SUPERTREND: { trades: 35, expectancyR: 0.020 },
-  GMMA_TREND: { trades: 183, expectancyR: -0.095 },
-  SMC_STRUCTURE: { trades: 57, expectancyR: -0.115 },
-  FAILED_BREAKOUT_TRAP: { trades: 138, expectancyR: -0.147 },
-  RS_VWAP_PULLBACK_15M: { trades: 15, expectancyR: -0.180 },
-  EMA_CROSS_9_21: { trades: 29, expectancyR: -0.221 },
-  TECHNICAL_COMPOSITE: { trades: 29, expectancyR: -0.328 },
-};
-/** Neutral break-even baseline for shrinkage and unstudied strategies. */
-export const STUDY_POOL_R = 0;
-/** Shrinkage pseudo-count pulling thin historical samples toward break-even. */
-const STUDY_SHRINK_TRADES = 25;
-
-/** The studied expectancy of `strategyId`, shrunk toward break-even (`0R`); `0R` when unstudied. */
-export function studyPriorR(strategyId: string): number {
-  const s = STUDY_PRIOR[strategyId];
-  if (!s) return STUDY_POOL_R;
-  return (s.trades * s.expectancyR + STUDY_SHRINK_TRADES * STUDY_POOL_R) / (s.trades + STUDY_SHRINK_TRADES);
-}
+/** Break-even trades a swing or F&O strategy's own record is blended with: those have no backtest. */
+export const RANK_NEUTRAL_TRADES = 5;
+/** Trades, own and backtest together, a cash intraday strategy needs before it can take a place in the top list. */
+export const MIN_TRADES_TO_RANK = 10;
 
 /**
  * Automated ranking from deeply analysed closed PAPER + LIVE trades, ordered by
@@ -999,14 +977,20 @@ export function studyPriorR(strategyId: string): number {
  * blended net R, profit factor and total R. Losing strategies (`expectancyR <= 0` or `profitFactor < 1.0`) never qualify
  * for LIVE even in warm-up (`liveTopUnconditional`) mode, and the top `liveTopStrategies`
  * (default 8) qualified strategies promote to LIVE.
+ *
+ * With `backtest` (cash intraday; owner, 30 Dec 2026) the order is `rankR` alone: the system's own trades blended
+ * with the backtest, which counts for `rankPriorTrades` of them. The best `liveTopStrategies` of it are the top list,
+ * also those losing a little: the places set who goes first, and Claude's CONFIRM decides what trades. So without
+ * Claude in LIVE (`claudeMode`), only strategies in profit on their own trades keep a place. Too few trades
+ * (`MIN_TRADES_TO_RANK`) or a collapsed recent form: no place.
  */
 export function paperLiveRanking(
   records: ReadonlyMap<string, StrategyRecord>,
-  cfg: Pick<AutoConfig, 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'> & Partial<Pick<AutoConfig, 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveTopFill'>>
-    & { readonly priorOf?: (strategyId: string) => number },
+  cfg: Pick<AutoConfig, 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR'> & Partial<Pick<AutoConfig, 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveTopFill' | 'claudeMode' | 'offStrategies'>>,
+  backtest?: Readonly<Record<string, BacktestResult>>,
 ): PaperRank[] {
   const k = cfg.rankPriorTrades ?? 0;
-  const priorOf = cfg.priorOf ?? studyPriorR;
+  const claudeGuardsLive = cfg.claudeMode === 'LIVE' || cfg.claudeMode === 'BOTH';
   const enriched = [...records].map(([strategyId, r]) => {
     const wins = r.wins ?? Math.round((r.winRatePct ?? (r.expectancyR > 0 ? 50 : 25)) * r.trades / 100);
     const winRatePct = r.winRatePct ?? (r.trades > 0 ? Math.round((wins / r.trades) * 1000) / 10 : 0);
@@ -1015,14 +999,20 @@ export function paperLiveRanking(
     const avgMfeR = r.avgMfeR ?? 0;
     const avgCaptureRatio = r.avgCaptureRatio ?? null;
     const targetHitRatePct = r.targetHitRatePct ?? 0;
-    const priorR = priorOf(strategyId);
+    const tested = backtest?.[strategyId];
+    const priorR = backtest ? tested?.r ?? BACKTEST.avgR : 0;
     const rankR = k > 0 ? (r.trades * r.expectancyR + k * priorR) / (r.trades + k) : r.expectancyR;
     const score = strategyRankScore(r, rankR);
     const netProfitable = r.trades > 0 && r.expectancyR > 0 && profitFactor >= 1.0;
     // Recent-form safeguard (walk-forward rotation): if a strategy has >= 10 trades and its last
     // 10 trades collapsed below -0.25R avg, hold it out of LIVE until PAPER proves recovery.
     const recentFormOk = !(r.trades >= 10 && r.recentExpectancyR !== undefined && r.recentExpectancyR !== null && r.recentExpectancyR < -0.25);
-    const qualified = cfg.liveTopUnconditional
+    const enoughTrades = r.trades + (tested?.trades ?? 0) >= MIN_TRADES_TO_RANK;
+    // Its old trades still rank a strategy that was switched off; it must not take a place.
+    const switchedOff = cfg.offStrategies?.includes(strategyId) ?? false;
+    const qualified = switchedOff ? false : backtest && claudeGuardsLive
+      ? enoughTrades && recentFormOk
+      : cfg.liveTopUnconditional
       ? netProfitable && recentFormOk && r.trades >= (cfg.liveTopMinTrades ?? 0)
       : netProfitable && recentFormOk
         && r.trades >= cfg.liveMinPaperTrades
@@ -1044,6 +1034,8 @@ export function paperLiveRanking(
       topFinding: r.topFinding ?? null,
       learnedTargetR: r.learnedTargetR ?? null,
       priorR,
+      ...(tested ? { backtestTrades: tested.trades, backtestAvgR: tested.avgR } : {}),
+      heldBack: qualified ? null : switchedOff ? 'SWITCHED_OFF' as const : backtest && !enoughTrades ? 'TOO_FEW_TRADES' as const : !recentFormOk ? 'RECENT_FORM' as const : 'NOT_PROFITABLE' as const,
       rankR,
       sqn: systemQualityNumber(r),
       recentExpectancyR: r.recentExpectancyR ?? null,
@@ -1052,6 +1044,7 @@ export function paperLiveRanking(
     };
   }).sort((a, b) =>
     Number(b.qualified) - Number(a.qualified)
+    || (backtest ? b.rankR - a.rankR : 0)
     || b.score - a.score
     || b.rankR - a.rankR
     || b.profitFactor - a.profitFactor
@@ -1060,11 +1053,11 @@ export function paperLiveRanking(
   );
   let liveSlots = cfg.liveTopStrategies;
   const fillMinTrades = Math.max(1, cfg.liveTopMinTrades ?? 1);
-  return enriched.map((r) => {
+  return enriched.map((r, i) => {
     // Qualified strategies sort first; with `liveTopFill` the next best by score fill the rest.
-    const live = liveSlots > 0 && (r.qualified || (cfg.liveTopFill === true && r.trades >= fillMinTrades));
+    const live = liveSlots > 0 && (r.qualified || (!backtest && cfg.liveTopFill === true && r.heldBack !== 'SWITCHED_OFF' && r.trades >= fillMinTrades));
     if (live) liveSlots--;
-    return { ...r, live };
+    return { ...r, live, ...(backtest ? { place: i + 1 } : {}) };
   });
 }
 

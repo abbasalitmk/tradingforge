@@ -704,3 +704,9 @@ Both audits were compared first. Gemini's record and ours agree on the AUBANK an
 - **Watch:** "entered too late" `+0.21R` (240) over 28 – 30 Dec, against `-0.19R` / `-0.16R` over 115 sessions. If it stays above `+0.1R` after 10 live days, test a looser limit on trend days.
 - **Gemini's audit of 30 Dec checked:** numbers match, no change proposed. It misses the F&O pick problem, and that the morning limit was full from 10:30, not 12:05.
 - **Both changes live since 20:04 IST, 30 Dec (build 215, engine and web), no real trade open.** `offStrategies` saved for equity and F&O, other settings unchanged, 1,117 tests pass. First market use on 31 Dec.
+
+### 2026-12-31 (Pre-Market) — Top 10 for intraday from a one-year backtest; no strategy switched off (Model: Claude)
+- **Backtest:** 231 days, 330 stocks, every rule on, without Claude: 2,614 trades at `-0.14R`. Ranking, method and limits: `BACKTEST-2026.md`. The tool stays in the repo (`npm run backtest`).
+- **Change 1, ranking (owner):** cash intraday is ordered by own trades blended with the backtest (`rankPriorTrades` 5 → 50); the old 12-month study is gone. Top 10: INSIDE_BAR_15M, HOLY_GRAIL_15M, NR7_INSIDE_DAY_15M, GAP_PULLBACK_15M, SMC_STRUCTURE_15M, ORB_SUPERTREND, EMA_CROSS_9_21_15M, ORB_SUPERTREND_15M, EMA_CROSS_9_21, BB_SQUEEZE_BREAKOUT. When several setups pass at once the better place gets the money first, not the higher quality. All others still trade on Claude CONFIRM.
+- **Change 2 (owner: "no any one switch off, just sort only"):** `offStrategies: []`. VWAP_PULLBACK and VWAP_SD_REVERSION_15M trade again, although the backtest is against both (`-0.15R` over 177, `-0.37R` over 19).
+- **Hypothesis:** trades of places 1 – 5 do better than the others. Judge after 30 trades of each. **Watch:** PAPER may lose more, because it takes the two again without Claude; below `-0.2R` over 15 trades, show the owner.

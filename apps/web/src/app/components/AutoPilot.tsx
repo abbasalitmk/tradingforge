@@ -134,6 +134,9 @@ interface PaperRank {
   topFinding?: string | null;
   learnedTargetR?: number | null;
   priorR?: number;
+  backtestTrades?: number;
+  backtestAvgR?: number | null;
+  heldBack?: 'SWITCHED_OFF' | 'TOO_FEW_TRADES' | 'RECENT_FORM' | 'NOT_PROFITABLE' | null;
   rankR?: number;
   sqn?: number | null;
   recentExpectancyR?: number | null;
@@ -274,6 +277,7 @@ interface LiveAnalysisResponse {
   priceSource?: 'WEBSOCKET' | 'REST_POLL' | 'NONE';
   feedIssue?: string | null;
   breakers?: Array<{ id: string; detail: string }>;
+  backtest?: { from: string; to: string; days: number; trades: number; avgR: number };
   paperRanking?: PaperRank[];
   paperRankingSwing?: PaperRank[];
   paperRankingFno?: PaperRank[];
@@ -353,7 +357,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   liveMinPaperExpectancyR: a.liveMinPaperExpectancyR ?? 0.1,
   liveTopUnconditional: a.liveTopUnconditional ?? true,
   liveTopMinTrades: a.liveTopMinTrades ?? 1,
-  rankPriorTrades: a.rankPriorTrades ?? 5,
+  rankPriorTrades: a.rankPriorTrades ?? 50,
   liveStrongOverride: a.liveStrongOverride ?? true,
   liveStrongMinQuality: a.liveStrongMinQuality ?? 95,
   liveStrongMinAgreeing: a.liveStrongMinAgreeing ?? 1,
@@ -434,8 +438,8 @@ function RankingTable({ rows, study, styleLabel, live }: { rows: PaperRank[]; st
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                 <thead>
                   <tr>
-                    <th style={th}>#</th><th style={th}>Strategy</th><th style={th} title="Professional composite 0–100: edge 35, recent form 15, profit factor 15, consistency (SQN) 10, win rate 5, drawdown 10, tail risk 5, execution 5 — damped for short records. This orders the ranking.">Score</th><th style={th}>Rank R</th><th style={th} title="System Quality Number: average R ÷ spread × √trades">SQN</th><th style={th}>Last 10</th><th style={th}>Trades (Win%)</th>
-                    <th style={th}>Avg R</th>{study && <th style={th}>12-mo study</th>}<th style={th}>PF</th><th style={th}>Avg MFE / Hit%</th><th style={th}>Max DD</th><th style={th}>LIVE Target</th><th style={th}>Primary Finding</th><th style={th}>LIVE</th>
+                    <th style={th}>#</th><th style={th}>Strategy</th><th style={th} title={`Professional composite 0–100: edge 35, recent form 15, profit factor 15, consistency (SQN) 10, win rate 5, drawdown 10, tail risk 5, execution 5 — damped for short records.${study ? '' : ' This orders the ranking.'}`}>Score</th><th style={th} title={study ? 'Own trades and backtest together, profit per trade after charges. This orders the ranking.' : 'Profit per trade after charges, pulled toward zero on few trades'}>Rank R</th><th style={th} title="System Quality Number: average R ÷ spread × √trades">SQN</th><th style={th}>Last 10</th><th style={th}>Trades (Win%)</th>
+                    <th style={th}>Avg R</th>{study && <th style={th} title={live.backtest ? `${live.backtest.from} to ${live.backtest.to}, ${live.backtest.days} trading days: average per trade that passed every rule, after charges, without Claude (number of trades)` : undefined}>Backtest 2026</th>}<th style={th}>PF</th><th style={th}>Avg MFE / Hit%</th><th style={th}>Max DD</th><th style={th}>LIVE Target</th><th style={th}>Primary Finding</th><th style={th}>LIVE</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -452,13 +456,17 @@ function RankingTable({ rows, study, styleLabel, live }: { rows: PaperRank[]; st
                         {(r.liveTrades ?? 0) > 0 && <span style={{ fontSize: 10.5, color: 'var(--accent)', marginLeft: 4 }}>· {r.liveTrades}L</span>}
                       </td>
                       <td style={{ padding: '6px 10px', color: r.expectancyR >= 0 ? 'var(--ok)' : 'var(--danger)', fontWeight: 600 }}>{r.expectancyR >= 0 ? '+' : ''}{r.expectancyR.toFixed(2)}R</td>
-                      {study && <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.priorR != null ? fmtR(r.priorR) : '—'}</td>}
+                      {study && <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.backtestAvgR != null ? `${fmtR(r.backtestAvgR)} (${r.backtestTrades})` : 'no trades'}</td>}
                       <td style={{ padding: '6px 10px' }}>{r.profitFactor != null ? r.profitFactor.toFixed(2) : '—'}</td>
                       <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.avgMfeR != null ? `${r.avgMfeR.toFixed(2)}R` : '—'}{r.targetHitRatePct != null ? ` · ${r.targetHitRatePct.toFixed(0)}% tgt` : ''}</td>
                       <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.maxDrawdownR != null ? `${r.maxDrawdownR.toFixed(2)}R` : '—'}</td>
                       <td style={{ padding: '6px 10px', color: 'var(--muted)' }}>{r.learnedTargetR != null ? `${r.learnedTargetR.toFixed(1)}R` : live.pooledTargetR != null ? `${live.pooledTargetR.toFixed(1)}R pooled` : `${live.auto.targetR}R`}</td>
                       <td style={{ padding: '6px 10px', fontSize: 11, color: 'var(--muted)' }}>{r.topFinding ?? '—'}</td>
-                      <td style={{ padding: '6px 10px' }}>{r.live ? <Pill color="var(--ok)">TOP {live.auto.liveTopStrategies} LIVE</Pill> : r.qualified ? 'qualified (outside top)' : live.auto.liveTopUnconditional
+                      <td style={{ padding: '6px 10px' }}>{r.live ? <Pill color="var(--ok)">TOP {live.auto.liveTopStrategies} LIVE</Pill> : r.qualified ? 'qualified (outside top)'
+                        : r.heldBack === 'SWITCHED_OFF' ? 'switched off'
+                        : r.heldBack === 'RECENT_FORM' ? 'last 10 trades lost too much'
+                        : r.heldBack === 'TOO_FEW_TRADES' ? 'under 10 trades'
+                        : live.auto.liveTopUnconditional
                         ? (r.trades < (live.auto.liveTopMinTrades) ? `needs ${(live.auto.liveTopMinTrades) - r.trades} more trades` : 'not net-profitable')
                         : `needs ${Math.max(0, live.auto.liveMinPaperTrades - r.trades)} more${r.expectancyR < live.auto.liveMinPaperExpectancyR ? ` & ≥ ${live.auto.liveMinPaperExpectancyR}R` : ''}`}</td>
                     </tr>
@@ -829,11 +837,11 @@ export default function AutoPilot({
                 ['maxEntriesPerDay', 'LIVE: max entries per day', 0, 50, 1, '0 pauses LIVE entries; PAPER uses its own cap'],
                 ['maxEntriesMorning', 'LIVE: max morning entries', 0, 50, 1, '09:30–11:30 IST (no session caps in PAPER)'],
                 ['maxEntriesAfternoon', 'LIVE: max afternoon entries', 0, 50, 1, '13:30–14:45 IST (no session caps in PAPER)'],
-                ['liveTopStrategies', 'LIVE: top paper strategies', 1, 24, 1, 'how many of the best paper strategies may trade LIVE'],
+                ['liveTopStrategies', 'LIVE: top strategies', 1, 24, 1, 'how many of the best-ranked strategies get the money first; the others trade equity on Claude CONFIRM'],
                 ['liveMinPaperTrades', 'LIVE: min paper trades', 5, 500, 1, 'paper trades a strategy needs before it can trade LIVE'],
                 ['liveTopMinTrades', 'LIVE warm-up: min trades', 0, 500, 1, 'closed trades a top-ranked strategy needs in warm-up mode before it can trade LIVE'],
                 ['liveMinPaperExpectancyR', 'LIVE: min paper avg (R)', 0, 2, 0.05, 'average paper result after charges needed for LIVE'],
-                ['rankPriorTrades', 'Ranking: 12-month study weight (trades)', 0, 500, 1, 'the study counts as this many trades in the ranking, so a few lucky paper trades cannot outrank a year of evidence; 0 = paper only'],
+                ['rankPriorTrades', 'Intraday ranking: backtest weight (trades)', 0, 500, 1, 'the 2026 backtest counts as this many trades in the intraday ranking, so a few lucky trades cannot outrank a year of evidence; 0 = own trades only'],
                 ['liveStrongMinQuality', 'LIVE strong setup: min quality', 0, 100, 1, 'a setup this good, with the agreement below and none against, trades LIVE even outside the top N'],
                 ['marketExemptSize', 'Strong entry vs NIFTY: size multiple', 0.1, 1, 0.05, 'size of a strong entry that trades against the NIFTY direction (1 = full size)'],
                 ['againstNiftyMinQuality', 'Against NIFTY on AI + Claude CONFIRM: min quality', 0, 100, 1, 'setup quality needed before Claude is asked about a trade without or against the NIFTY direction, or a second trade on a stock'],
@@ -997,7 +1005,7 @@ export default function AutoPilot({
                 Claude reviews blocked setups {(draft.claudeReviewBlocked ?? true) ? 'on' : 'off'}
               </Chip>
               <Chip on={draft.liveTopFill} onClick={() => setDraft({ ...draft, liveTopFill: !draft.liveTopFill })}
-                title="On: the top list always holds the best strategies by ranking score (profitable ones first, then the next best with trades). Off: only net-profitable strategies make the list">
+                title="Swing and F&amp;O. On: the top list always holds the best strategies by ranking score (profitable ones first, then the next best with trades). Off: only net-profitable strategies make the list. The intraday list is always filled from the backtest ranking while Claude checks LIVE">
                 Fill top {draft.liveTopStrategies} by performance {draft.liveTopFill ? 'on' : 'off'}
               </Chip>
               <Chip on={draft.paperAggressive} onClick={() => setDraft({ ...draft, paperAggressive: !draft.paperAggressive })}
@@ -1409,10 +1417,10 @@ export default function AutoPilot({
         title={`${rankingTab === 'INTRADAY' ? 'Intraday' : rankingTab === 'SWING' ? 'Swing' : 'F&O'} Strategy Ranking → LIVE Top ${live.auto.liveTopStrategies}`}
         subtitle={rankingTab === 'INTRADAY'
           ? (live.auto.liveFromPaper
-            ? `Updates continuously from both PAPER and LIVE closed trades (last 50 per strategy). Strategies rank by a professional composite score — profit per trade after charges${live.auto.rankPriorTrades > 0 ? ` (blended with the empirical study as if it were ${live.auto.rankPriorTrades} extra trades)` : ''}, recent form, profit factor, consistency (SQN), win rate, drawdown, worst-trade tail risk and execution, damped for short records — counting only trades LIVE's own filters would have taken; ${live.auto.liveTopUnconditional ? `any net-profitable strategy (avg > 0R, PF ≥ 1.0) with ${live.auto.liveTopMinTrades}+ trades in the top ${live.auto.liveTopStrategies} promotes to LIVE (losing strategies never promote)` : `the top ${live.auto.liveTopStrategies} qualified strategies (${live.auto.liveMinPaperTrades}+ trades, avg ≥ ${live.auto.liveMinPaperExpectancyR}R, PF ≥ 1.0) promote to LIVE`}. Intraday, swing, and F&O rank separately; a strategy that trades multiple segments can be in multiple top lists.${live.auto.liveStrongOverride ? ` A strong setup (quality ≥ ${live.auto.liveStrongMinQuality}, none against, and ${live.auto.liveStrongMinAgreeing}+ agreeing or positive profitability) also trades LIVE outside the top ${live.auto.liveTopStrategies}, ordered by combined trade score and profitability.` : ''} LIVE targets are learned from how far each strategy's trades ran (pooled: ${live.pooledTargetR != null ? `${live.pooledTargetR.toFixed(1)}R` : `${live.auto.targetR}R until 30 trades`}).`
+            ? `Ranked by profit per trade after charges: the system's own PAPER and LIVE trades (last 50 per strategy)${live.backtest && live.auto.rankPriorTrades > 0 ? ` together with a backtest of ${live.backtest.days} trading days, which counts as ${live.auto.rankPriorTrades} trades` : ''}. When several setups pass at once, the best place gets the money first. Every other strategy can still trade when Claude confirms the entry. A place needs 10 trades, and the last 10 must not have lost too much. LIVE targets are learned from how far each strategy's trades ran (pooled: ${live.pooledTargetR != null ? `${live.pooledTargetR.toFixed(1)}R` : `${live.auto.targetR}R until 30 trades`}).`
             : 'LIVE from ranking is off — only approved strategies trade LIVE.')
           : rankingTab === 'SWING'
-            ? `Swing strategies ranked separately on their own PAPER and LIVE closed trades (${live.auto.segments.swing ? 'Swing segment on' : 'Swing segment off'}). No 12-month intraday study applied; thin records shrink toward break-even. Top ${live.auto.liveTopStrategies} lead Swing LIVE.`
+            ? `Swing strategies ranked separately on their own PAPER and LIVE closed trades (${live.auto.segments.swing ? 'Swing segment on' : 'Swing segment off'}). No backtest applied; thin records shrink toward break-even. Top ${live.auto.liveTopStrategies} lead Swing LIVE.`
             : `F&O (options / futures) strategies ranked separately on closed F&O PAPER and LIVE trades (${live.auto.enabled && live.mode === 'LIVE' ? 'LIVE F&O auto-trading active' : live.auto.enabled ? 'PAPER F&O auto-trading active' : 'F&O auto-trading paused'}). Top ${live.auto.liveTopStrategies} lead F&O LIVE when F&O is armed LIVE.`}
       >
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>

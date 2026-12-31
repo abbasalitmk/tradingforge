@@ -1,10 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { FixedClock, type Paise, type SignalId } from '@tradeforger/core';
-import { getStrategy } from '@tradeforger/strategy';
+import { STRATEGY_CATALOG, getStrategy } from '@tradeforger/strategy';
+import { BACKTEST_RESULTS } from './backtest-ranking.ts';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
-  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, studyPriorR, STUDY_POOL_R, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target, retestLevel, equityTickPaise, levelsOnTick, claudeRules, claudeStops, compareEntries,
+  staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target, retestLevel, equityTickPaise, levelsOnTick, claudeRules, claudeStops, compareEntries,
 } from './live.ts';
 import { analyzeClosedTrade, ledgerFor, type TradeLogEntry } from './memory.ts';
 
@@ -63,6 +64,8 @@ describe('autonomous entry decision', () => {
     expect(filled[0]).toBe('A');
     // A strategy with no trades never fills a slot.
     expect(filled).not.toContain('D');
+    // Neither does one that was switched off.
+    expect(paperLiveRanking(records, { ...cfg, liveTopFill: true, offStrategies: ['B'] }).filter((r) => r.live).map((r) => r.strategyId)).toEqual(['A', 'C']);
   });
 
   it('lets a strategy outside the top N through only for Claude to CONFIRM (claudeConfirmUnranked)', () => {
@@ -84,12 +87,13 @@ describe('autonomous entry decision', () => {
   });
 
   it('a switched-off strategy never trades: PAPER, LIVE, F&O, top list or Claude (offStrategies)', () => {
-    expect(DEFAULT_AUTO.offStrategies).toEqual(['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M']);
+    // Owner, 31 Dec 2026: no strategy is switched off, the ranking only sorts them.
+    expect(DEFAULT_AUTO.offStrategies).toEqual([]);
     const { offStrategies: _off, ...saved } = DEFAULT_AUTO;
-    expect(AutoConfigSchema.parse(saved).offStrategies).toEqual(['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M']);
-    expect(decide(setup({ primaryStrategyId: 'VWAP_SD_REVERSION_15M' }), equity, on, liveOk).blockers).toContain('VWAP_SD_REVERSION_15M is switched off');
+    expect(AutoConfigSchema.parse(saved).offStrategies).toEqual([]);
+    const offStrategies = ['VWAP_PULLBACK'];
     const s = setup({ primaryStrategyId: 'VWAP_PULLBACK' });
-    for (const cfg of [{ ...on, claudeConfirmUnranked: true }, { ...on, paperAggressive: true, paperRespectFilters: [] }]) {
+    for (const cfg of [{ ...on, offStrategies, claudeConfirmUnranked: true }, { ...on, offStrategies, paperAggressive: true, paperRespectFilters: [] }]) {
       for (const ctx of [paper, liveOk, { ...liveOk, paperMirror: true }, { ...liveOk, approved: () => false, paperLive: () => false }, { ...liveOk, paperLive: () => true }]) {
         const d = decide(s, equity, cfg, ctx);
         expect(d.blockers).toContain('VWAP_PULLBACK is switched off');
@@ -97,8 +101,8 @@ describe('autonomous entry decision', () => {
         expect(d.levelsBlocked).toBeUndefined();
       }
     }
-    expect(decide(s, equity, { ...on, offStrategies: [] }, liveOk).blockers).toEqual([]);
-    expect(decide(setup(), equity, on, liveOk).blockers).toEqual([]);
+    expect(decide(s, equity, on, liveOk).blockers).toEqual([]);
+    expect(decide(setup(), equity, { ...on, offStrategies }, liveOk).blockers).toEqual([]);
   });
 
   it('lets a strong setup against the NIFTY through only for Claude to CONFIRM (againstNiftyClaude)', () => {
@@ -243,7 +247,7 @@ describe('autonomous entry decision', () => {
       expect(decide(setup(), index, fno, { ...none, paperMirror: true, strategyRank: rank(5, -0.1) }).blockers.join()).toContain('not in the top');
       expect(decide(setup(), index, fno, none).blockers.join()).toContain('not in the top');
       expect(decide(setup(), index, { ...fno, fnoPaperUnranked: false }, { ...none, paperMirror: true }).blockers.join()).toContain('not in the top');
-      expect(decide(setup({ primaryStrategyId: 'VWAP_PULLBACK' }), index, fno, { ...none, paperMirror: true }).blockers).toContain('VWAP_PULLBACK is switched off');
+      expect(decide(setup({ primaryStrategyId: 'VWAP_PULLBACK' }), index, { ...fno, offStrategies: ['VWAP_PULLBACK'] }, { ...none, paperMirror: true }).blockers).toContain('VWAP_PULLBACK is switched off');
     });
     it('an approval earned on shares does not put a strategy on the F&O list', () => {
       expect(decide(setup(), index, fno, { ...none, approved: () => true }).blockers.join()).toContain('not in the top');
@@ -335,7 +339,7 @@ describe('autonomous entry decision', () => {
   });
 
   it('lets only a tradeable vote lead', () => {
-    const cfg = { ...on, offStrategies: [] };
+    const cfg = on;
     const vote = (strategyId: string, side: 'BUY' | 'SELL') =>
       ({ strategyId, name: strategyId, style: 'INTRADAY' as const, side, confidence: 80, signal: null, reasons: [] });
     expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, cfg, paper, upBias)).toBe(true);
@@ -348,7 +352,7 @@ describe('autonomous entry decision', () => {
     // A vote against the 15-minute trend cannot lead; neither can any without one.
     expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, cfg, paper, downBias)).toBe(false);
     expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, cfg, paper, null)).toBe(false);
-    expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, on, paper, upBias)).toBe(false); // switched off
+    expect(canLead(vote('VWAP_PULLBACK', 'BUY'), equity, { ...on, offStrategies: ['VWAP_PULLBACK'] }, paper, upBias)).toBe(false);
   });
 
   it('does not let a vote the minimum stop will block hide a wider-stop one', () => {
@@ -430,33 +434,58 @@ describe('autonomous entry decision', () => {
     expect(mixed[0]!.liveTrades).toBe(10);
   });
 
-  it('weighs a thin paper record against the calibrated empirical study without promoting losers', () => {
-    const cfg = { liveTopStrategies: 2, liveMinPaperTrades: 30, liveMinPaperExpectancyR: 0.1, liveTopUnconditional: true, rankPriorTrades: 15 };
-    // Proven multi-trade compounder (INSIDE_BAR_15M) outranks a 1-trade outlier on a weaker-prior strategy,
-    // while a forward loser (PDH_PDL_CPR_15M at -0.58R) is disqualified from LIVE despite its positive prior.
-    const thin = paperLiveRanking(new Map([
-      ['TECHNICAL_COMPOSITE', { trades: 1, expectancyR: 0.9 }],
-      ['INSIDE_BAR_15M', { trades: 9, expectancyR: 0.304, profitFactor: 2.12, winRatePct: 77.8 }],
-      ['PDH_PDL_CPR_15M', { trades: 3, expectancyR: -0.578, profitFactor: 0.14, winRatePct: 33.3 }],
-    ]), cfg);
-    expect(thin[0]!.strategyId).toBe('INSIDE_BAR_15M');
-    expect(thin[0]!.priorR).toBeGreaterThan(0);
-    expect(thin.filter((r) => r.live).map((r) => r.strategyId)).toEqual(['INSIDE_BAR_15M', 'TECHNICAL_COMPOSITE']);
-    expect(thin.find((r) => r.strategyId === 'PDH_PDL_CPR_15M')!.live).toBe(false);
-    // Forward record wins out once it is deep: 120 trades at +0.3R beat +0.1R regardless of prior.
-    const deep = paperLiveRanking(new Map([
-      ['TECHNICAL_COMPOSITE', { trades: 120, expectancyR: 0.3 }],
-      ['ORB_SUPERTREND_15M', { trades: 120, expectancyR: 0.1 }],
-    ]), cfg);
-    expect(deep[0]!.strategyId).toBe('TECHNICAL_COMPOSITE');
-    // Off: forward record alone.
-    expect(paperLiveRanking(new Map([
-      ['TECHNICAL_COMPOSITE', { trades: 1, expectancyR: 0.9 }],
-      ['INSIDE_BAR_15M', { trades: 9, expectancyR: 0.304 }],
-    ]), { ...cfg, rankPriorTrades: 0 })[0]!.strategyId).toBe('TECHNICAL_COMPOSITE');
-    // Unstudied strategies start neutral at 0R instead of a negative penalty.
-    expect(studyPriorR('NOT_STUDIED')).toBe(0);
-    expect(STUDY_POOL_R).toBe(0);
+  describe('cash intraday ranking on the 2026 backtest', () => {
+    const cfg = { ...DEFAULT_AUTO, claudeMode: 'LIVE' as const, liveTopStrategies: 2, rankPriorTrades: 50 };
+    const tested = {
+      GOOD: { trades: 200, avgR: 0.05, r: 0.05 },
+      FAIR: { trades: 200, avgR: -0.05, r: -0.05 },
+      POOR: { trades: 200, avgR: -0.3, r: -0.3 },
+      THIN: { trades: 3, avgR: 0.9, r: 0.2 },
+    };
+    const none = { trades: 0, expectancyR: 0 };
+    const rank = (own: Record<string, object>, over: object = {}) =>
+      paperLiveRanking(new Map(Object.entries({ GOOD: none, FAIR: none, POOR: none, THIN: none, ...own })) as never, { ...cfg, ...over }, tested);
+    const live = (own: Record<string, object>, over: object = {}) => rank(own, over).filter((r) => r.live).map((r) => r.strategyId);
+
+    it('orders by own trades and backtest together, and gives no place on fewer than 10 trades', () => {
+      expect(live({})).toEqual(['GOOD', 'FAIR']);
+      const rows = rank({});
+      expect(rows.map((r) => r.place)).toEqual([1, 2, 3, 4]);
+      expect(rows.find((r) => r.strategyId === 'THIN')).toMatchObject({ live: false, heldBack: 'TOO_FEW_TRADES', backtestTrades: 3, backtestAvgR: 0.9 });
+      // 2 lucky trades do not lift POOR; 50 real ones weigh as much as the backtest.
+      expect(live({ POOR: { trades: 2, expectancyR: 1.5 } })).toEqual(['GOOD', 'FAIR']);
+      const lifted = rank({ POOR: { trades: 50, expectancyR: 0.5, profitFactor: 2 } })[0]!;
+      expect(lifted.strategyId).toBe('POOR');
+      expect(lifted.rankR).toBeCloseTo(0.1, 5);
+    });
+
+    it('holds back a strategy that was switched off or whose last 10 trades collapsed', () => {
+      expect(live({}, { offStrategies: ['GOOD'] })).toEqual(['FAIR', 'POOR']);
+      expect(rank({}, { offStrategies: ['GOOD'] }).find((r) => r.strategyId === 'GOOD')!.heldBack).toBe('SWITCHED_OFF');
+      const faded = { GOOD: { trades: 12, expectancyR: 0.1, profitFactor: 1.2, recentExpectancyR: -0.4 } };
+      expect(live(faded)).toEqual(['FAIR', 'POOR']);
+      expect(rank(faded).find((r) => r.strategyId === 'GOOD')!.heldBack).toBe('RECENT_FORM');
+    });
+
+    it('without Claude in LIVE, only strategies in profit on their own trades keep a place', () => {
+      const own = { FAIR: { trades: 12, expectancyR: 0.2, profitFactor: 1.5 }, GOOD: { trades: 12, expectancyR: -0.1, profitFactor: 0.8 } };
+      for (const claudeMode of ['OFF', 'PAPER'] as const) expect(live(own, { claudeMode })).toEqual(['FAIR']);
+      expect(live(own, { claudeMode: 'BOTH' })).toEqual(['GOOD', 'FAIR']);
+    });
+
+    it('the better place gets the money before the higher quality', () => {
+      const [first, second] = rank({});
+      expect(tradePriorityScore(setup({ quality: 71, rewardRisk: 1.7 }), first!)).toBeGreaterThan(tradePriorityScore(setup({ quality: 99, rewardRisk: 3 }), second!));
+      expect(tradePriorityScore(setup({ quality: 90, rewardRisk: 2 }), first!)).toBeGreaterThan(tradePriorityScore(setup({ quality: 80, rewardRisk: 2 }), first!));
+    });
+
+    it('knows every cash intraday strategy, and neither swing nor F&O gets a place number', () => {
+      const ids = STRATEGY_CATALOG.filter((d) => d.style === 'INTRADAY' && !d.fnoOnly && !d.voteOnly).map((d) => d.id);
+      expect(ids.filter((id) => !BACKTEST_RESULTS[id])).toEqual([]);
+      const plain = paperLiveRanking(new Map([['A', { trades: 12, expectancyR: 0.2 }]]), DEFAULT_AUTO)[0]!;
+      expect(plain.place).toBeUndefined();
+      expect(plain.priorR).toBe(0);
+    });
   });
 
   it('learns the target that would have banked the most from paper excursions', () => {
@@ -1255,9 +1284,9 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
       ['EMA_CROSS_9_21', { trades: 2, expectancyR: 0.72, profitFactor: 2.44, winRatePct: 100, maxDrawdownR: 0, worstR: 0.47, stdR: 0.348, recentExpectancyR: 0.72 }],
       ['SUPERTREND_MOMENTUM', { trades: 12, expectancyR: 0.238, profitFactor: 1.5, winRatePct: 58.3, maxDrawdownR: 2.23, worstR: -1.25, stdR: 1.183, recentExpectancyR: 0.022, targetHitRatePct: 25 }],
       ['INSIDE_BAR_15M', { trades: 19, expectancyR: 0.121, profitFactor: 1.3, winRatePct: 68.4, maxDrawdownR: 2.28, worstR: -1.31, stdR: 0.938, recentExpectancyR: 0.061, targetHitRatePct: 10.5 }],
-    ]), DEFAULT_AUTO);
-    expect(ranked[0]!.strategyId).toBe('SUPERTREND_MOMENTUM');
-    // No minimum-trade wait: every profitable strategy still trades LIVE.
+    ]), { ...DEFAULT_AUTO, claudeMode: 'LIVE' }, BACKTEST_RESULTS);
+    expect(ranked.map((r) => r.strategyId)).toEqual(['INSIDE_BAR_15M', 'SUPERTREND_MOMENTUM', 'EMA_CROSS_9_21']);
+    // Backtest and own trades together are enough for each to keep a place.
     expect(ranked.filter((r) => r.live)).toHaveLength(3);
   });
 });

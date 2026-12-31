@@ -26,6 +26,7 @@ import {
   type FnoPlan, type FnoPlanView, type DerivativeContract, type EquityInstrument, type FnoAutoPick, type FnoQuoteSample,
 } from '@tradeforger/fno';
 import { STRATEGY_CATALOG, getStrategy, pickUniverse, sectorOf, pickBlocker, changePct, turnoverCr, type UniversePickOptions, type ScanFilters, type QuoteLite, type OptionWalls } from '@tradeforger/strategy';
+import { BACKTEST, BACKTEST_RESULTS } from './backtest-ranking.ts';
 import { loadConfig, LIVE_CONFIRMATION, MAX_RISK_PCT, type EngineConfig } from './config.ts';
 import { preflight } from './preflight.ts';
 import { NseCalendar } from './nse-calendar.ts';
@@ -39,7 +40,7 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, compareEntries, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth, claudeRules, claudeStops,
+  staleInstruments, paperLiveRanking, RANK_NEUTRAL_TRADES, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, compareEntries, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth, claudeRules, claudeStops,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
 import { checkClaudePlan, planLimits, replannedSetup, liveReplansUsed, planAskDue, planAsked, planRefusals, setupKey, PLAN_RETRY_MS, type CheckedPlan, type PlanAsk, type PlanRefusal } from './claude-plan.ts';
@@ -2300,14 +2301,16 @@ async function refreshStrategyRecords(): Promise<void> {
 
 /**
  * A category's automated ranking across PAPER and LIVE closed trades. Only cash intraday
- * uses the 12-month study prior; swing and F&O rank on live + paper performance alone.
+ * uses the 2026 backtest; swing and F&O rank on live + paper performance alone.
  */
 function rankingFor(engine: EngineUnit, style: RankCategory) {
   // Every strategy the category can trade appears, untested ones with 0 trades,
   // so a ranking never shows only the few strategies that happen to have traded.
   const records = new Map(rankingRecords[style]);
   for (const id of rankableStrategies(engine, style)) if (!records.has(id)) records.set(id, { trades: 0, expectancyR: 0 });
-  return paperLiveRanking(records, style === 'INTRADAY' ? engine.auto : { ...engine.auto, priorOf: () => 0 });
+  return style === 'INTRADAY'
+    ? paperLiveRanking(records, engine.auto, BACKTEST_RESULTS)
+    : paperLiveRanking(records, { ...engine.auto, rankPriorTrades: RANK_NEUTRAL_TRADES });
 }
 
 /**
@@ -4365,6 +4368,7 @@ function engineAnalysisView(eng: EngineUnit): Record<string, unknown> {
       record: records.get(d.id) ?? null,
       verdict: registry.activeVerdict(d.id),
     })),
+    backtest: BACKTEST,
     paperRanking: rankingFor(equity, 'INTRADAY'),
     paperRankingSwing: rankingFor(equity, 'SWING'),
     paperRankingFno: rankingFor(fno, 'FNO'),
