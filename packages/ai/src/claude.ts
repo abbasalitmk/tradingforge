@@ -84,8 +84,30 @@ export interface ClaudeEntryInput {
   readonly record?: { readonly trades: number; readonly expectancyR: number; readonly profitFactor: number | null } | null;
   /** The first trade on this stock today, already closed: this would be the second and last one. */
   readonly prior?: { readonly side: Side; readonly entry: number; readonly exit: number | null; readonly resultR: number | null; readonly minutesAgo: number } | null;
+  /** % of the scanned stocks above their session VWAP. */
+  readonly aboveVwapPct?: number | null;
+  /** Set for the second, deeper check of a setup the first check confirmed (`claudeDoubleCheck`). */
+  readonly doubleCheck?: ClaudeDoubleCheck | null;
   /** Recent 5-min bars, oldest first, closed bars only. */
   readonly bars: readonly ClaudeBar[];
+}
+
+/** Why a confirmed setup is checked again, and what is known about its strategy. */
+export interface ClaudeDoubleCheck {
+  /** The strategy is outside the engine's top list. */
+  readonly outsideTop: boolean;
+  /** The entry comes before the normal entry time (09:25). */
+  readonly early: boolean;
+  /** Its place in the ranking now, and how many places the top list has. */
+  readonly place: number | null;
+  readonly top: number;
+  /** Average R of the strategy's last 10 trades. */
+  readonly recentR: number | null;
+  readonly backtest: { readonly trades: number; readonly avgR: number | null } | null;
+  /** The reason the first check gave. */
+  readonly first: string;
+  /** The live price while the order would wait at `entry` for a pullback. */
+  readonly waitingFrom?: number | null;
 }
 
 export interface ClaudeOtherVote { readonly model: string; readonly verdict: 'CONFIRM' | 'CAUTION' | 'REJECT'; readonly why: string }
@@ -106,7 +128,7 @@ const hhmm = (min: number): string =>
  * system prompt, so each call pays only for the numbers (~350-450 tokens).
  */
 export function claudeEntryPayload(x: ClaudeEntryInput): string {
-  return JSON.stringify(entryFields(x, CLAUDE_BARS));
+  return JSON.stringify(entryFields(x, x.doubleCheck ? CLAUDE_PLAN_BARS : CLAUDE_BARS));
 }
 
 function entryFields(x: ClaudeEntryInput, bars: number): Record<string, unknown> {
@@ -141,10 +163,27 @@ function entryFields(x: ClaudeEntryInput, bars: number): Record<string, unknown>
     ov: x.votes?.length ? x.votes.map((v) => [v.model, v.verdict, short(v.why, 120)]) : null,
     rec: x.record ? [x.record.trades, r2(x.record.expectancyR), x.record.profitFactor != null ? r2(x.record.profitFactor) : null] : null,
     pt: x.prior ? { d: x.prior.side, e: r2(x.prior.entry), ...(x.prior.exit !== null ? { x: r2(x.prior.exit) } : {}), ...(x.prior.resultR !== null ? { r: r2(x.prior.resultR) } : {}), ago: x.prior.minutesAgo } : null,
+    sc: x.doubleCheck ? doubleCheckFields(x, x.doubleCheck) : null,
     b: x.bars.slice(-bars).map((b) => [r2(b.open), r2(b.high), r2(b.low), r2(b.close), Math.round(b.volume / 100) / 10]),
   };
   for (const k of Object.keys(out)) if (out[k] === null) delete out[k];
   return out;
+}
+
+function doubleCheckFields(x: ClaudeEntryInput, c: ClaudeDoubleCheck): Record<string, unknown> {
+  const da = x.dailyAtr != null && x.dailyAtr > 0 ? x.dailyAtr : null;
+  const past = x.day ? (x.side === 'BUY' ? x.target - x.day.high : x.day.low - x.target) : null;
+  return {
+    why: [...(c.outsideTop ? [`strategy outside the top ${c.top}`] : []), ...(c.early ? ['entry before 09:25'] : [])],
+    ...(c.place !== null ? { place: c.place } : {}),
+    ...(c.recentR !== null ? { last10: r2(c.recentR) } : {}),
+    ...(c.backtest && c.backtest.avgR !== null ? { bt: [c.backtest.trades, r2(c.backtest.avgR)] } : {}),
+    ...(c.waitingFrom ? { now: r2(c.waitingFrom) } : {}),
+    // Arithmetic the engine does, so Claude need not.
+    ...(x.day && da ? { used: r2((x.day.high - x.day.low) / da), past: r2(past! / da) } : {}),
+    ...(x.aboveVwapPct != null ? { up: Math.round(x.aboveVwapPct) } : {}),
+    first: short(c.first, 200),
+  };
 }
 
 /** A setup whose levels fail the engine's rules, sent to Claude for a better plan. */
@@ -287,6 +326,22 @@ Judge this stock's own levels and bars. CONFIRM when the levels are sound and it
 export const CLAUDE_EVIDENCE_PROMPT = `Two more input keys. sr: what the strategy that found this setup saw, in its own words. ov: the other models' votes on it, [model, verdict, reason]; missing when they were not asked.
 The strategy and the engine's rules found this setup and the other models have voted. They inform you, you alone decide: after your answer none of them can stop the trade, and none of them can save it. Check what sr claims and each objection in ov against the levels and bars. When the bars bear an objection out, treat it as your own finding. When they do not, set it aside: an objection, or a majority of them, is never by itself a reason to refuse, and their agreement is never by itself a reason to CONFIRM. When you plan new levels, objections to the old entry, stop or target no longer count if your plan solves them.`;
 
+/**
+ * Sent after the verify prompt only for the second check of a setup the first check confirmed (owner, 31 Dec 2026):
+ * its strategy is outside the engine's top list, or the entry comes before 09:25. Never per-call data.
+ */
+export const CLAUDE_DOUBLE_CHECK_PROMPT = `This is a second, deeper check. A first check of this same setup has answered CONFIRM, and the engine trades only if you CONFIRM as well. Do not repeat the first answer: test it. b holds two hours of bars here.
+sc: why the setup is checked twice (why) and what the engine knows. "strategy outside the top 10" means this strategy is not among the engine's ten best intraday strategies now; place is its place in the ranking; last10 the average R of its last 10 trades; bt [trades, average R] what it made in a one-year backtest with every rule applied; rec is its own record here; used today's range / daily ATR; past how far the target lies beyond today's extreme, in daily ATR (negative: inside today's range); up % of all scanned stocks above their session VWAP; first the reason the first check gave; now, when present, the live price: the order would wait at e for a pullback from there.
+A weak record tells you to look harder. It is never by itself a reason to refuse, and a good record is never by itself a reason to CONFIRM.
+Test four things, each against the numbers in b and dy:
+1. The trigger: did the break, bounce or turn that sr names really happen in the bars, at that level and with that volume?
+2. The move: in the last three closed bars price should close in the trade's direction or hold the level it broke, not hand it back.
+3. The way to the target: is there a level between e and tg at which the bars have turned back more than once today?
+4. The strongest case against this trade, from the bars or from an objection in ov: do the bars bear it out?
+The stop is not part of this check. In a year of this engine's trades a stop inside the last swing, the last hour's extreme or the day's extreme did no worse than one outside it, so where the stop lies is never a reason to refuse here, also when first or ov says something wrong about it.
+CONFIRM when the trigger is real, the move is alive and nothing concrete speaks against the trade; that is the normal result for a sound setup. CAUTION when the trigger is not in the bars, when the move is being handed back, or when a level the bars have rejected more than once stands before the target. REJECT when the bars show the move has failed. CAUTION and REJECT both mean no trade, so why must name the bar or level that decided it.
+When sc says "entry before 09:25", only the opening bars of today exist. CONFIRM only when today's bars show one clear direction with clearly more volume than the bars before, and mkt is on the trade's side.`;
+
 /** Cached like the verify prompt: never put per-call data here. */
 export const CLAUDE_PLAN_PROMPT = `You plan intraday equity trades for an automated NSE trading engine. A strategy found a setup, but its price levels fail the engine's rules (listed in pr). Decide whether the same trade idea, same stock and same side, is worth taking with better levels. If it is, give the entry, stop and target. If it is not, REJECT. Answer in the required JSON only.
 
@@ -396,15 +451,18 @@ const PRICE = { input: 0.10e-6, output: 0.50e-6, cacheRead: 0.01e-6, cacheWrite:
  */
 export const CLAUDE_REUSE_MS = 5 * 60_000;
 
+/** The second, deeper check may take this long: 50 replayed ones took 9.4 s in the middle and 17.3 s at most (31 Dec 2026). */
+export const CLAUDE_DOUBLE_CHECK_TIMEOUT_MS = 20_000;
+
 /** Stops up to this % of price are the engine's normal stop (floor 0.85%), never too wide. */
 export const NORMAL_STOP_MAX_PCT = 1.2;
 
 const setupPrefix = (x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId'>): string => `${x.symbol}|${x.side}|${x.strategyId}|`;
 
 /** One answer per setup: same symbol, side, strategy, stop and target, entry within ~0.25%; a second trade on the stock is its own question. */
-export function claudeSetupKey(x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId' | 'entry' | 'stop' | 'target' | 'prior' | 'strongWithoutNifty'>): string {
+export function claudeSetupKey(x: Pick<ClaudeEntryInput, 'symbol' | 'side' | 'strategyId' | 'entry' | 'stop' | 'target' | 'prior' | 'strongWithoutNifty' | 'doubleCheck'>): string {
   const bucket = x.entry > 0 ? Math.round(Math.log(x.entry) / Math.log(1.0025)) : 0;
-  return `${setupPrefix(x)}${r2(x.stop)}|${r2(x.target)}|${bucket}${x.prior ? '|2nd' : ''}${x.strongWithoutNifty ? '|strong' : ''}`;
+  return `${setupPrefix(x)}${r2(x.stop)}|${r2(x.target)}|${bucket}${x.prior ? '|2nd' : ''}${x.strongWithoutNifty ? '|strong' : ''}${x.doubleCheck ? '|double' : ''}`;
 }
 
 /**
@@ -591,8 +649,13 @@ export class ClaudeVerifier {
       ...evidence(input),
       ...(input.strongWithoutNifty ? [CLAUDE_STRONG_ENTRY_PROMPT] : []),
       ...(input.prior ? [CLAUDE_SECOND_ENTRY_PROMPT] : []),
+      ...(input.doubleCheck ? [CLAUDE_DOUBLE_CHECK_PROMPT] : []),
     ];
-    const r = await this.request(cfg, client, CLAUDE_SYSTEM_PROMPT, claudeEntryPayload(input), OUTPUT_SCHEMA, 2048, extra);
+    // The deeper check may think longer; the engine looks at the live price again after it.
+    const deeper: ClaudeVerifierConfig = input.doubleCheck
+      ? { ...cfg, effort: cfg.effort === 'low' ? 'medium' : cfg.effort, timeoutMs: Math.max(cfg.timeoutMs, CLAUDE_DOUBLE_CHECK_TIMEOUT_MS) }
+      : cfg;
+    const r = await this.request(deeper, client, CLAUDE_SYSTEM_PROMPT, claudeEntryPayload(input), OUTPUT_SCHEMA, input.doubleCheck ? 4096 : 2048, extra);
     if (!r.ok) return r.failure;
     const parsed = replySchema.safeParse(r.raw);
     if (!parsed.success) return this.fail('schema mismatch', r.latencyMs);

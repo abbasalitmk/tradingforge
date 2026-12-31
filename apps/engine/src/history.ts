@@ -18,7 +18,7 @@ export type HistoryStatus = 'BRIEF' | 'BLOCKED' | 'PASSED' | 'REFUSED' | 'ORDERE
 export type HistoryKind =
   | 'STOCK_ADDED' | 'STOCK_REMOVED' | 'STOCK_LEFT_OUT' | 'SCAN_FAILED'
   | 'FOUND' | 'BLOCKED' | 'PASSED' | 'HELD'
-  | 'AI' | 'CLAUDE' | 'CLAUDE_PLAN' | 'REFUSED' | 'PLACED'
+  | 'AI' | 'CLAUDE' | 'CLAUDE_CHECK_2' | 'CLAUDE_PLAN' | 'REFUSED' | 'PLACED'
   | 'ORDER' | 'FILLED' | 'EXIT' | 'RESULT' | 'GRADED';
 
 /** Which setup a step belongs to. */

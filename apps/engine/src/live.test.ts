@@ -4,7 +4,7 @@ import { STRATEGY_CATALOG, getStrategy } from '@tradeforger/strategy';
 import { BACKTEST_RESULTS } from './backtest-ranking.ts';
 import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
-  LiveAnalyzer, decide, canLead, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
+  LiveAnalyzer, decide, canLead, needsDoubleCheck, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
   staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target, retestLevel, equityTickPaise, levelsOnTick, claudeRules, claudeStops, compareEntries,
 } from './live.ts';
 import { analyzeClosedTrade, ledgerFor, type TradeLogEntry } from './memory.ts';
@@ -24,7 +24,7 @@ const equity: Target = { instrumentKey: 'NSE_EQ|X', symbol: 'X', fnoUnderlying: 
 const index: Target = { instrumentKey: 'NSE_FO|1', symbol: 'NIFTY', fnoUnderlying: true, cashTradeable: false };
 /** Aggressive PAPER off, so PAPER cases see every filter LIVE does. */
 // The pre-21-Dec-2026 caps and strict top-N, which most decision tests were written against.
-const LEGACY = { againstNiftyClaude: false, liveStrongOverride: true, claudeConfirmUnranked: false, paperMaxEntriesPerDay: 100, paperMaxOpenPositions: 40, paperMaxPerStrategy: 3, paperMaxSameSide: 20, paperMaxPerSector: 8 };
+const LEGACY = { offStrategies: [], againstNiftyClaude: false, liveStrongOverride: true, claudeConfirmUnranked: false, paperMaxEntriesPerDay: 100, paperMaxOpenPositions: 40, paperMaxPerStrategy: 3, paperMaxSameSide: 20, paperMaxPerSector: 8 };
 const on: AutoConfig = { ...DEFAULT_AUTO, ...LEGACY, enabled: true, paperAggressive: false };
 const paper = { mode: 'PAPER' as const, approved: () => false, entriesToday: 0 };
 /** LIVE with the approval gate satisfied, for the LIVE-only caps. */
@@ -87,10 +87,11 @@ describe('autonomous entry decision', () => {
   });
 
   it('a switched-off strategy never trades: PAPER, LIVE, F&O, top list or Claude (offStrategies)', () => {
-    // Owner, 31 Dec 2026: no strategy is switched off, the ranking only sorts them.
-    expect(DEFAULT_AUTO.offStrategies).toEqual([]);
+    // Owner, 31 Dec 2026: off when the evidence shows a strategy loses.
+    expect(DEFAULT_AUTO.offStrategies).toEqual(['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M']);
     const { offStrategies: _off, ...saved } = DEFAULT_AUTO;
-    expect(AutoConfigSchema.parse(saved).offStrategies).toEqual([]);
+    expect(AutoConfigSchema.parse(saved).offStrategies).toEqual(DEFAULT_AUTO.offStrategies);
+    expect(DEFAULT_AUTO.offStrategies.every((id) => getStrategy(id))).toBe(true);
     const offStrategies = ['VWAP_PULLBACK'];
     const s = setup({ primaryStrategyId: 'VWAP_PULLBACK' });
     for (const cfg of [{ ...on, offStrategies, claudeConfirmUnranked: true }, { ...on, offStrategies, paperAggressive: true, paperRespectFilters: [] }]) {
@@ -732,6 +733,38 @@ describe('portfolio limits and strategy gating', () => {
     // Cash equity intraday entries before 09:25 IST are blocked in both PAPER and LIVE; 09:25+ is allowed.
     expect(decide(setup(), equity, on, { ...paper, minutesIst: 560 }).blockers.join()).toMatch(/opening whip window \(09:15–09:24 IST\)/);
     expect(decide(setup(), equity, on, { ...paper, minutesIst: 565 }).blockers).toEqual([]);
+  });
+
+  it('takes a strong setup with the NIFTY from 09:20, only on Claude CONFIRM (earlyStrongEntries)', () => {
+    const cfg = { ...on, claudeMode: 'LIVE' as const, flatNiftyClaude: true, againstNiftyClaude: true };
+    const at = (minutesIst: number) => ({ ...liveOk, session: null, minutesIst });
+    expect(DEFAULT_AUTO.earlyStrongEntries).toBe(true);
+    expect(decide(setup(), equity, cfg, at(560))).toMatchObject({ blockers: [], needsClaudeConfirm: true, confirmFor: ['EARLY'] });
+    // No candle of the day has closed before 09:20; from 09:25 nothing extra is needed.
+    expect(decide(setup(), equity, cfg, at(559)).blockers.join()).toMatch(/opening whip window/);
+    expect(decide(setup(), equity, cfg, at(565))).toEqual({ route: 'EQ_INTRADAY', blockers: [] });
+    // Not strong, or without the NIFTY, also where Claude may otherwise decide.
+    for (const s of [{ quality: 74 }, { conflicting: ['GMMA_TREND'] }, { marketSide: null }, { marketSide: 'SELL' as const }]) {
+      expect(decide(setup(s), equity, cfg, at(560)).blockers.join()).toMatch(/before 09:25 only a strong setup with the NIFTY/);
+    }
+    // Every other rule still binds, and the switch turns it off.
+    expect(decide(setup({ rewardRisk: 1.4 }), equity, cfg, at(560)).blockers).toEqual(['R:R 1.40 < 1.7']);
+    expect(decide(setup(), equity, { ...cfg, earlyStrongEntries: false }, at(560)).blockers.join()).toMatch(/opening whip window/);
+    // PAPER without Claude takes it on the rules, tagged, so it cannot earn a LIVE place.
+    const p = decide(setup(), equity, cfg, { ...at(560), paperMirror: true });
+    expect(p).toMatchObject({ blockers: [], confirmFor: ['EARLY'], paperSkipped: ['EARLY_ENTRY'] });
+    expect(p.needsClaudeConfirm).toBeUndefined();
+    expect(rankEligible(p.paperSkipped, { ...cfg, rankLiveEligibleOnly: true })).toBe(false);
+  });
+
+  it('has Claude check twice where the strategy is outside the top list, or before 09:25 (claudeDoubleCheck)', () => {
+    expect(DEFAULT_AUTO.claudeDoubleCheck).toBe(true);
+    expect((['UNRANKED', 'EARLY', 'FLAT_NIFTY', 'AGAINST_NIFTY', 'SECOND_ENTRY'] as const).map((c) => needsDoubleCheck({ confirmFor: [c] }, DEFAULT_AUTO))).toEqual([true, true, false, false, false]);
+    expect(needsDoubleCheck({}, DEFAULT_AUTO)).toBe(false);
+    expect(needsDoubleCheck({ confirmFor: ['UNRANKED'] }, { claudeDoubleCheck: false })).toBe(false);
+  });
+
+  it('keeps the aggressive PAPER defaults and retests breakouts only', () => {
     // Default aggressive PAPER respects HTF_BIAS, DAILY_TREND, ENTRY_LOCATION, LATE_ENTRY and STOP_FLOOR while staying aggressive across all 36 strategies.
     expect(DEFAULT_AUTO.paperRespectFilters).toEqual(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY', 'STOP_FLOOR']);
     // Breakout-only retest entry: breakout strategies rest for a retest, pullback strategies fill immediately.
@@ -1099,7 +1132,7 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
 
   it('ranks strategies for LIVE only on trades LIVE\'s own filters would have taken', () => {
     const cfg = { ...DEFAULT_AUTO, marketFilter: false, relativeStrength: true, htfBias: true, entryLocationFilter: true, blockMiddayChop: true };
-    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'BREADTH_AGAINST', 'DAILY_TREND', 'ENTRY_LOCATION', 'HTF_BIAS', 'JUMPY_DAY', 'LATE_ENTRY', 'LOW_RR', 'MIDDAY_CHOP', 'OPTION_BIAS', 'OPTION_COST', 'REENTRY', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH', 'WEAK_SLOT']);
+    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'BREADTH_AGAINST', 'DAILY_TREND', 'EARLY_ENTRY', 'ENTRY_LOCATION', 'HTF_BIAS', 'JUMPY_DAY', 'LATE_ENTRY', 'LOW_RR', 'MIDDAY_CHOP', 'OPTION_BIAS', 'OPTION_COST', 'REENTRY', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH', 'WEAK_SLOT']);
     expect(liveEnforcedSkips({ ...cfg, claudeMode: 'BOTH' }).has('CLAUDE_REJECT')).toBe(true);
     expect(liveEnforcedSkips({ ...cfg, claudeMode: 'PAPER' }).has('CLAUDE_REJECT')).toBe(false);
     expect(rankEligible(['MIDDAY_CHOP'], cfg)).toBe(false);

@@ -40,11 +40,11 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, RANK_NEUTRAL_TRADES, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, compareEntries, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth, claudeRules, claudeStops,
+  staleInstruments, paperLiveRanking, RANK_NEUTRAL_TRADES, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, compareEntries, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth, claudeRules, claudeStops, needsDoubleCheck, NORMAL_ENTRY_MIN,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
 import { checkClaudePlan, planEntryBlocker, planLimits, planMarketBlocker, replannedSetup, liveReplansUsed, planAskDue, planAsked, planRefusals, setupKey, PLAN_RETRY_MS, type CheckedPlan, type PlanAsk, type PlanRefusal } from './claude-plan.ts';
-import { MarketScanner, finderEveryMs, finderTrouble } from './scan.ts';
+import { MarketScanner, finderEveryMs, finderTrouble, nextPicks, FINDER_FROM, PREOPEN_MIN_TURNOVER_CR } from './scan.ts';
 import { ResearchLab } from './research.ts';
 import {
   EngineUnit, EngineLimitsSchema, FnoEngineConfigSchema, entryOrderStatus,
@@ -655,13 +655,17 @@ function applyTick(t: Tick): void {
     eng.trader.onTick(t.instrumentKey, rupeesToPaise(t.ltp));
   }
 
+  const inSession = isSessionTick(t.ts, nowMs);
   const stock = watchlist.get(t.instrumentKey);
   if (stock) {
     stock.ltp = t.ltp;
     stock.volume = t.volume ?? stock.volume;
-    if (stock.open === 0) stock.open = t.ltp;
-    if (stock.high === 0 || t.ltp > stock.high) stock.high = t.ltp;
-    if (stock.low === 0 || t.ltp < stock.low) stock.low = t.ltp;
+    // Not from pre-open quotes: until about 09:08 they show yesterday's close, which would widen today's range.
+    if (inSession) {
+      if (stock.open === 0) stock.open = t.ltp;
+      if (stock.high === 0 || t.ltp > stock.high) stock.high = t.ltp;
+      if (stock.low === 0 || t.ltp < stock.low) stock.low = t.ltp;
+    }
     if (t.close && t.close > 0) {
       stock.close = t.close;
       stock.changePct = ((t.ltp - t.close) / t.close) * 100;
@@ -672,7 +676,7 @@ function applyTick(t: Tick): void {
   }
 
   // Pre-open and post-close quotes still update prices above, but never build session candles.
-  const closed = isSessionTick(t.ts, nowMs) ? aggregator5m.push(t) : null;
+  const closed = inSession ? aggregator5m.push(t) : null;
   if (closed) {
     const arr = withClosedBar(intradayCandlesCache.get(t.instrumentKey) ?? [], closed);
     if (arr.length > 120) arr.shift();
@@ -1940,8 +1944,8 @@ const autoUniverseView = () => ({
   trouble: finderTroubleNow(),
 });
 
-/** When the finder runs: from the open (09:15) in both, so 09:15–09:24 is watched before the first entries at 09:25; until 14:45 in LIVE, 15:05 in PAPER. */
-const finderWindow = (): readonly [number, number] => [SESSION.OPEN, equity.isLive() ? SESSION.ENTRY_END : SESSION.SQUARE_OFF];
+/** When the finder runs: from 09:00 (owner, 31 Dec 2026), so the stocks and their candles are ready at the open; until 14:45 in LIVE, 15:05 in PAPER. */
+const finderWindow = (): readonly [number, number] => [FINDER_FROM, equity.isLive() ? SESSION.ENTRY_END : SESSION.SQUARE_OFF];
 
 function finderTroubleNow(): string | null {
   if (!equity) return null;
@@ -2057,8 +2061,9 @@ async function refreshAutoUniverse(): Promise<void> {
       }
     }
 
+    const preOpen = istMinutes(clock.now()) < SESSION.OPEN;
     // Refresh live NSE sector peer breadth for zero extra API calls from the 2,440+ quotes just fetched.
-    sectorBreadthMap = computeSectorBreadth(quotes, sectorOf);
+    if (!preOpen) sectorBreadthMap = computeSectorBreadth(quotes, sectorOf);
 
     // A stock whose one share the per-trade ceiling (or the budget) cannot buy is not a candidate; PAPER has no spend cap.
     const affordable = equity.isLive()
@@ -2067,12 +2072,13 @@ async function refreshAutoUniverse(): Promise<void> {
     const size = equity.auto.autoUniverseSize;
     const rules: UniversePickOptions = {
       size: size * 2,
-      minTurnoverCr: equity.auto.autoUniverseMinTurnoverCr,
+      // Before 09:15 a quote holds the pre-open auction (or, before it, yesterday): its few trades show who is active.
+      minTurnoverCr: preOpen ? PREOPEN_MIN_TURNOVER_CR : equity.auto.autoUniverseMinTurnoverCr,
       minPrice: equity.auto.minPrice,
       maxPrice: equity.auto.maxPrice > 0 && equity.auto.maxPrice < 500000 ? Math.min(equity.auto.maxPrice, affordable) : affordable,
       side: equity.auto.tradeSide,
       sessionMinutes: istMinutes(clock.now()),
-      maxSpreadPct: equity.auto.maxSpreadPct,
+      maxSpreadPct: preOpen ? 0 : equity.auto.maxSpreadPct,
       multiBucket: true,
       // Big movers (CUPID, SWIGGY, SJVN on 15 Dec) come in too: PAPER trades them to
       // learn, LIVE still refuses a jumpy day (JUMPY_DAY). Circuit-hugging stocks stay out.
@@ -2081,19 +2087,24 @@ async function refreshAutoUniverse(): Promise<void> {
       fillLiquid: true,
     };
     const ranked = pickUniverse(quotes, rules);
-    const stay = ranked.filter((q) => autoPicks.has(q.instrumentKey)).slice(0, size);
-    const picks = [...stay, ...ranked.filter((q) => !autoPicks.has(q.instrumentKey)).slice(0, size - stay.length)];
-
-    const next = new Set(picks.map((q) => q.instrumentKey));
-    for (const key of [...autoPicks.keys()]) if (!next.has(key)) dropAutoPick(key);
+    const { picks, drop } = nextPicks(ranked, new Set(autoPicks.keys()), size, preOpen);
+    for (const key of drop) dropAutoPick(key);
     const fresh: string[] = [];
     for (const q of picks) {
       const item = { instrumentKey: q.instrumentKey, symbol: q.symbol, name: q.name };
       autoPicks.set(q.instrumentKey, item);
-      if (watchlist.has(q.instrumentKey)) continue;
+      const known = watchlist.get(q.instrumentKey);
+      if (known) {
+        // Watched since before the open, or while ticks were missed: the exchange's own open and range are the right ones.
+        if (!preOpen && q.open > 0) known.open = q.open;
+        if (!preOpen && q.high > 0) known.high = Math.max(known.high, q.high);
+        if (!preOpen && q.low > 0) known.low = known.low > 0 ? Math.min(known.low, q.low) : q.low;
+        continue;
+      }
       addWatch(item);
       Object.assign(watchlist.get(q.instrumentKey)!, {
-        ltp: q.ltp, open: q.open, high: q.high, low: q.low, close: q.prevClose, volume: q.volume,
+        // Before 09:15 the range is not today's: it starts at 0 and the session's ticks build it.
+        ltp: q.ltp, ...(preOpen ? { open: 0, high: 0, low: 0 } : { open: q.open, high: q.high, low: q.low }), close: q.prevClose, volume: q.volume,
         changePct: q.prevClose > 0 ? ((q.ltp - q.prevClose) / q.prevClose) * 100 : 0,
         lastUpdated: clock.ms(),
       });
@@ -2104,7 +2115,7 @@ async function refreshAutoUniverse(): Promise<void> {
     if (fresh.length > 0 && feed.isConnected) feed.subscribe(fresh, 'full');
     void warmMissingCandles();
 
-    history.leftOut('equity', quotes.filter((q) => Math.abs(changePct(q)) >= BIG_MOVE_PCT && !next.has(q.instrumentKey) && !watchlist.has(q.instrumentKey)).map((q) => ({
+    if (!preOpen) history.leftOut('equity', quotes.filter((q) => Math.abs(changePct(q)) >= BIG_MOVE_PCT && !autoPicks.has(q.instrumentKey) && !watchlist.has(q.instrumentKey)).map((q) => ({
       symbol: q.symbol,
       reason: pickBlocker(q, rules) ?? `the list is full (${size} stocks)`,
       data: { changePct: Math.round(changePct(q) * 100) / 100, price: q.ltp, turnoverCr: Math.round(turnoverCr(q) * 10) / 10, volume: q.volume, bid: q.bid ?? null, ask: q.ask ?? null, upperCircuit: q.upperCircuit ?? null, lowerCircuit: q.lowerCircuit ?? null },
@@ -2433,9 +2444,44 @@ function claudeInputFor(engine: EngineUnit, broker: BrokerId, s: LiveSetup, othe
     votes: others ? others.votes.map((v) => ({ model: voterName(v.model), verdict: v.verdict, why: v.rationale })) : null,
     strongWithoutNifty: s.confirmFor?.some((c) => c === 'FLAT_NIFTY' || c === 'AGAINST_NIFTY') === true,
     record: rank && rank.trades > 0 ? { trades: rank.trades, expectancyR: rank.expectancyR, profitFactor: Number.isFinite(rank.profitFactor) ? rank.profitFactor : null } : null,
+    aboveVwapPct: s.aboveVwapPct ?? null,
     prior: first ? { side: first.side, entry: first.entry, exit: first.exit, resultR: first.resultR, minutesAgo: Math.round((clock.ms() - first.at) / 60_000) } : null,
     bars: closedBars,
   };
+}
+
+/**
+ * The second, deeper check of a setup Claude confirmed (`claudeDoubleCheck`): its strategy is outside the top list, or
+ * it is before 09:25. Claude is told so, with the strategy's record and the first answer. Anything but a second CONFIRM
+ * is no trade; a refusal stands for this setup for the day, as a refused plan does. `levels`: Claude's re-planned ones.
+ */
+async function doubleCheck(
+  engine: EngineUnit, broker: BrokerId, s: LiveSetup, others: ConsensusDecision | null, first: ClaudeLogEntry, levels?: CheckedPlan,
+): Promise<{ ok: true; confidence: number } | { ok: false; why: string }> {
+  const rank = rankingFor(engine, s.style).find((r) => r.strategyId === s.primaryStrategyId);
+  const outsideTop = s.confirmFor?.includes('UNRANKED') === true;
+  const early = s.confirmFor?.includes('EARLY') === true;
+  const input: ClaudeEntryInput = {
+    ...claudeInputFor(engine, broker, s, others),
+    ...(levels ? { entry: levels.entry, stop: levels.stop, target: levels.target, rewardRisk: levels.rewardRisk } : {}),
+    doubleCheck: {
+      outsideTop, early, place: rank?.place ?? null, top: engine.auto.liveTopStrategies, recentR: rank?.recentExpectancyR ?? null,
+      backtest: rank?.backtestTrades ? { trades: rank.backtestTrades, avgR: rank.backtestAvgR ?? null } : null,
+      first: first.why, waitingFrom: levels?.kind === 'PULLBACK' ? lastLtp.get(s.instrumentKey) ?? null : null,
+    },
+  };
+  const cd = await claudeVerifier.verify(input);
+  const verdict = cd.ok ? cd.verdict : null;
+  first.second = { at: clock.ms(), verdict, why: cd.why, codes: cd.codes, confidence: cd.confidence, latencyMs: cd.latencyMs, input: claudeEntryPayload(input) };
+  const asked = [...(outsideTop ? [`${s.primaryStrategyId} is outside the LIVE top ${engine.auto.liveTopStrategies}`] : []), ...(early ? ['it is before 09:25'] : [])].join(' and ');
+  history.step(historyRef(engine, broker, s), 'CLAUDE_CHECK_2', `${verdict ?? 'No answer'} on the second check (${asked}): ${cd.why}`, JSON.parse(JSON.stringify(first.second)) as JsonObject);
+  if (verdict === 'CONFIRM') return { ok: true, confidence: cd.confidence };
+  if (verdict) {
+    const no = claudeNoToday(engine);
+    const id = setupKey({ symbol: s.symbol, side: s.side, strategyId: s.primaryStrategyId });
+    if (!no.has(id)) no.set(id, { at: clock.ms(), why: cd.why });
+  }
+  return { ok: false, why: `${asked}: needs Claude CONFIRM twice, the second check got ${verdict ? `${verdict} — ${cd.why}` : `no answer (${cd.why})`}` };
 }
 
 /** A setup carrying Claude's levels into `act`: already confirmed by Claude and by every rule. */
@@ -2673,6 +2719,7 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   };
   const againstNifty = s.confirmFor?.includes('AGAINST_NIFTY') === true;
   const secondEntry = s.confirmFor?.includes('SECOND_ENTRY') === true;
+  const early = s.confirmFor?.includes('EARLY') === true;
   const postAi = postAiBlocker('post-AI');
   if (postAi) return log('REJECTED', postAi);
 
@@ -2685,13 +2732,17 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   // in LIVE whatever `claudeMode` says, in PAPER only when `claudeMode` includes PAPER (`decide` tags it otherwise).
   const mustConfirm = engine.id === 'equity' && s.needsClaudeConfirm === true;
   if (plan) {
-    // Claude wrote these levels and confirmed them; asking again would only re-buy the answer.
+    // Claude wrote these levels and confirmed them: only a strategy outside the top list is checked once more.
     const c = plan.entry;
-    const claude = { verdict: 'CONFIRM' as const, entry: null, stop: null, target: null, codes: c.codes, confidence: c.confidence, enforced: true, replanned: plan.checked.kind, ...(s.confirmFor?.includes('UNRANKED') ? { unranked: true } : {}), ...(s.confirmFor?.includes('FLAT_NIFTY') ? { flatNifty: true } : {}), ...(againstNifty ? { againstNifty: true } : {}), ...(secondEntry ? { secondEntry: true } : {}) };
+    const twice = needsDoubleCheck(s, engine.auto) ? await doubleCheck(engine, broker, s, others, c, plan.checked) : null;
+    if (twice && !twice.ok) return log('AI_BLOCKED', twice.why);
+    const stale = twice ? postAiBlocker('post-Claude') : null;
+    if (stale) return log('REJECTED', stale);
+    const claude = { verdict: 'CONFIRM' as const, entry: null, stop: null, target: null, codes: c.codes, confidence: c.confidence, enforced: true, replanned: plan.checked.kind, ...(s.confirmFor?.includes('UNRANKED') ? { unranked: true } : {}), ...(s.confirmFor?.includes('FLAT_NIFTY') ? { flatNifty: true } : {}), ...(againstNifty ? { againstNifty: true } : {}), ...(secondEntry ? { secondEntry: true } : {}), ...(twice?.ok ? { doubleChecked: { confidence: twice.confidence } } : {}) };
     aiMeta = aiMeta
       ? { ...aiMeta, models: { ...(aiMeta.models ?? {}), [CLAUDE_MODEL]: 'CONFIRM' }, claude }
       : { verdict: 'CONFIRM', grade: null, confidence: c.confidence, enforced: true, models: { [CLAUDE_MODEL]: 'CONFIRM' }, claude };
-    claudeTag = ` · Claude re-planned (${plan.checked.kind === 'PULLBACK' ? 'waits for a pullback' : 'enter now'})`;
+    claudeTag = ` · Claude re-planned (${plan.checked.kind === 'PULLBACK' ? 'waits for a pullback' : 'enter now'}${twice ? ', confirmed twice' : ''})`;
   } else if (engine.id === 'equity' && (mustConfirm || claudeRules(engine.auto, orderMode).ask)) {
     const checked = claudeInputFor(engine, broker, s, others);
     const cd = await claudeVerifier.verify(checked);
@@ -2729,18 +2780,21 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
       ...(s.confirmFor?.includes('FLAT_NIFTY') ? ['NIFTY has no clear direction'] : []),
       ...(againstNifty ? ['the trade is against the NIFTY'] : []),
       ...(secondEntry ? [`it is the second trade on ${a.symbol} today`] : []),
+      ...(early ? ['it is before 09:25'] : []),
     ].join(' and ');
     const stops = cd.ok && claudeStops(cd.verdict, enforced, mustConfirm, engine.auto);
     if (stops) noteClaudeRefused(broker, s, `Claude ${cd.verdict}: ${cd.why}`);
     if (mustConfirm && (!cd.ok || cd.verdict !== 'CONFIRM')) {
       return log('AI_BLOCKED', `${outside}: needs Claude CONFIRM, got ${cd.ok ? `${cd.verdict} — ${cd.why}` : `no answer (${cd.why})`}`);
     }
+    const twice = cd.ok && cd.verdict === 'CONFIRM' && needsDoubleCheck(s, engine.auto) ? await doubleCheck(engine, broker, s, others, claudeEntry) : null;
+    if (twice && !twice.ok) return log('AI_BLOCKED', twice.why);
     if (!cd.ok) {
       if (enforced && engine.auto.claudeOnError === 'BLOCK') return log('AI_BLOCKED', `${cd.why} — no Claude verification, no trade`);
       claudeTag = ' · Claude n/a';
     } else {
       const levels = `entry ${cd.entry} · SL ${cd.stop} · target ${cd.target}`;
-      const claude = { verdict: cd.verdict, entry: cd.entry, stop: cd.stop, target: cd.target, codes: cd.codes, confidence: cd.confidence, enforced, ...(s.confirmFor?.includes('UNRANKED') ? { unranked: true } : {}), ...(s.confirmFor?.includes('FLAT_NIFTY') ? { flatNifty: true } : {}), ...(againstNifty ? { againstNifty: true } : {}), ...(secondEntry ? { secondEntry: true } : {}), ...(cd.contradicted?.length ? { contradicted: cd.contradicted } : {}) };
+      const claude = { verdict: cd.verdict, entry: cd.entry, stop: cd.stop, target: cd.target, codes: cd.codes, confidence: cd.confidence, enforced, ...(s.confirmFor?.includes('UNRANKED') ? { unranked: true } : {}), ...(s.confirmFor?.includes('FLAT_NIFTY') ? { flatNifty: true } : {}), ...(againstNifty ? { againstNifty: true } : {}), ...(secondEntry ? { secondEntry: true } : {}), ...(early ? { early: true } : {}), ...(twice?.ok ? { doubleChecked: { confidence: twice.confidence } } : {}), ...(cd.contradicted?.length ? { contradicted: cd.contradicted } : {}) };
       aiMeta = aiMeta
         ? { ...aiMeta, models: { ...(aiMeta.models ?? {}), [CLAUDE_MODEL]: cd.verdict }, claude }
         : { verdict: cd.verdict, grade: null, confidence: cd.confidence, enforced, models: { [CLAUDE_MODEL]: cd.verdict }, claude };
@@ -2751,9 +2805,9 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
         claudeSkippedReject = true;
         claudeEntry.tagged = true;
       }
-      claudeTag = ` · Claude ${cd.verdict}${mustConfirm ? ` (${outside}, traded on CONFIRM)` : ''}`;
+      claudeTag = ` · Claude ${cd.verdict}${mustConfirm ? ` (${outside}, traded on ${twice ? 'two CONFIRMs' : 'CONFIRM'})` : ''}`;
     }
-    if (!cd.reused && cd.latencyMs > 0) {
+    if (twice || (!cd.reused && cd.latencyMs > 0)) {
       const postClaude = postAiBlocker('post-Claude');
       if (postClaude) return log('REJECTED', postClaude);
     }
@@ -3059,7 +3113,7 @@ async function replanWithClaude(engine: EngineUnit, broker: BrokerId, results: r
   const now = clock.ms();
   const minutes = istMinutes(clock.now());
   const today = istDateKey(clock.now());
-  if (minutes < 565 || (auto.lastIntradayEntryMin > 0 && minutes >= auto.lastIntradayEntryMin)) return;
+  if (minutes < NORMAL_ENTRY_MIN || (auto.lastIntradayEntryMin > 0 && minutes >= auto.lastIntradayEntryMin)) return;
   if (claudePlans.day !== today) {
     claudePlans.day = today;
     claudePlans.total = 0;
@@ -3241,11 +3295,11 @@ async function runEngineCycle(engine: EngineUnit): Promise<void> {
 let liveCycleRunning = false;
 let lastOffHoursCycleMs = 0;
 
-/** True during NSE weekday session window (09:10–15:35 IST on trading days). */
+/** True during NSE weekday session window (09:00–15:35 IST on trading days). */
 function isMarketAnalysisWindow(): boolean {
   if (nse.closedReason()) return false;
   const mins = istMinutes(clock.now());
-  return mins >= SESSION.OPEN - 5 && mins <= SESSION.CLOSE + 5;
+  return mins >= FINDER_FROM && mins <= SESSION.CLOSE + 5;
 }
 
 /** Run Equity (Intraday & Swing) and F&O engines concurrently, with overlap guard and off-hours throttle. */
@@ -3576,7 +3630,7 @@ async function pollQuotesOnce(onlyKeys?: readonly string[]): Promise<void> {
           source: 'HTTP_POLLING',
         });
         const s = watchlist.get(q.instrument_token);
-        if (s && q.ohlc) {
+        if (s && q.ohlc && istMinutes(clock.now()) >= SESSION.OPEN) {
           if (q.ohlc.open && q.ohlc.open > 0) s.open = q.ohlc.open;
           if (q.ohlc.high && q.ohlc.high > 0) s.high = Math.max(s.high, q.ohlc.high);
           if (q.ohlc.low && q.ohlc.low > 0) s.low = s.low === 0 ? q.ohlc.low : Math.min(s.low, q.ohlc.low);
@@ -3690,7 +3744,8 @@ function startLoops(): void {
     const mins = istMinutes(clock.now());
     const due = clock.ms() - autoUniverse.attemptedAt >= finderEveryMs(mins);
     const [from, to] = finderWindow();
-    const inWin = mins >= from && mins < to;
+    // Before the open the day's own caches must be started first (`seedWarmupCandles`).
+    const inWin = mins >= from && mins < to && (mins >= SESSION.OPEN || warmupDay === istDateKey(clock.now()));
     if (!equity.auto.autoUniverse || (due && inWin)) {
       void refreshAutoUniverse();
     } else if (inWin) {
@@ -3773,9 +3828,11 @@ function startLoops(): void {
     const mins = istMinutes(clock.now());
     const today = istDateKey(clock.now());
     const needsNifty = (historyCache.get(MARKET_KEY)?.length ?? 0) === 0 || pricesIncomplete(MARKET_KEY);
-    if (mins < SESSION.OPEN - 10 || mins > SESSION.CLOSE) return;
+    if (mins < FINDER_FROM || mins > SESSION.CLOSE) return;
     if (indianEnginesIdle() || nse.closedReason()) return;
     if (warmupDay !== today && !seedingWarmup) {
+      // A new day, a new list: yesterday's picks would use up the candle budget before the open.
+      if (mins < SESSION.OPEN) for (const key of [...autoPicks.keys()]) dropAutoPick(key);
       void seedWarmupCandles().catch((e) => console.error('[warmup] daily reseed', e));
     } else if (needsNifty && !seedingWarmup) {
       void loadCandles(MARKET_KEY, { onlyMissing: true }).catch((e) => console.error('[warmup] nifty retry', e));

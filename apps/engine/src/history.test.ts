@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Candle, Clock } from '@tradeforger/core';
 import { HistoryLog, historyKey, ruleName, type HistoryEvent, type HistoryRow, type HistoryStore, type SetupSeen, type TradeSeen } from './history.ts';
 import { historyFilter } from './history-store.ts';
-import { FINDER_LATE_MS, finderEveryMs, finderTrouble } from './scan.ts';
+import { FINDER_FROM, FINDER_LATE_MS, PREOPEN_PICKS, finderEveryMs, finderTrouble, nextPicks } from './scan.ts';
 
 const DAY = '2026-12-28';
 const at = (hhmm: string): number => new Date(`${DAY}T${hhmm}:00+05:30`).getTime();
@@ -263,6 +263,25 @@ describe('finderTrouble', () => {
   it('says how long it has been, and why', () => {
     expect(f({ refreshedAt: null })).toBe('The stock finder has not updated for 45 minutes');
     expect(f({ refreshedAt: at('09:48'), error: 'quotes: timeout' })).toBe('The stock finder has not updated for 12 minutes (quotes: timeout)');
+  });
+});
+
+describe('nextPicks', () => {
+  const q = (n: number, from = 0) => Array.from({ length: n }, (_, i) => ({ instrumentKey: `S${from + i}` }));
+  const keys = (l: readonly { instrumentKey: string }[]) => l.map((x) => x.instrumentKey);
+  it('starts at 09:00 and before the open only adds stocks, up to its own limit', () => {
+    expect(FINDER_FROM).toBe(540);
+    expect(nextPicks(q(300), new Set(), 350, true).picks).toHaveLength(PREOPEN_PICKS);
+    const later = nextPicks(q(300, 50), new Set(keys(q(60))), 350, true);
+    expect(later.drop).toEqual([]);
+    expect(later.picks).toHaveLength(10 + PREOPEN_PICKS - 60);
+    expect(nextPicks([], new Set(['A']), 350, true)).toEqual({ picks: [], drop: [] });
+    expect(nextPicks(q(300), new Set(keys(q(200, 400))), 350, true).picks).toEqual([]);
+  });
+  it('in session keeps the followed ones first and drops what no longer ranks', () => {
+    const r = nextPicks(q(6), new Set(['S4', 'S9']), 3, false);
+    expect(keys(r.picks)).toEqual(['S4', 'S0', 'S1']);
+    expect(r.drop).toEqual(['S9']);
   });
 });
 

@@ -60,6 +60,8 @@ export interface ClaudeLogEntry {
   tagged: boolean;
   input?: string;
   contradicted?: string[];
+  /** The second, deeper check of a confirmed setup; only two CONFIRMs trade. */
+  second?: { verdict: 'CONFIRM' | 'CAUTION' | 'REJECT' | null; why: string; codes: string[]; confidence: number; latencyMs: number; input: string };
   /** Claude was asked for new levels; `was` is the setup's own. */
   plan?: { kind: 'NOW' | 'PULLBACK'; waitMin: number; problems: string[]; was: { entry: number; stop: number; target: number; rewardRisk: number } };
 }
@@ -133,7 +135,7 @@ function Result({ e }: { e: ClaudeLogEntry }) {
     : e.outcome === 'PLACED'
       ? placedLabel(e)
       : e.outcome === 'AI_BLOCKED'
-        ? (e.verdict === null ? ['Blocked · no answer', 'var(--danger)'] : ['Blocked by Claude', 'var(--danger)'])
+        ? (e.verdict === null || e.second?.verdict === null ? ['Blocked · no answer', 'var(--danger)'] : [e.second ? 'Blocked by the second check' : 'Blocked by Claude', 'var(--danger)'])
         : e.outcome === 'REVIEW'
           ? [e.plan ? (e.verdict === null ? 'No answer · not traded' : 'No better plan · not traded') : 'Opinion only · a rule had already blocked it', 'var(--muted)']
           : [e.plan ? 'Plan not traded' : 'Rejected by a later check', 'var(--warn)'];
@@ -371,6 +373,14 @@ export default function ClaudePanel({
                       </div>
                     )}
                     {e.why}
+                    {e.second && (
+                      <div style={{ marginTop: 4 }}>
+                        <span style={{ fontWeight: 700, color: e.second.verdict ? VERDICT_COLOR[e.second.verdict] : 'var(--muted)' }}>
+                          Second check: {e.second.verdict ?? 'NO ANSWER'}{e.second.verdict ? ` ${e.second.confidence}%` : ''}
+                        </span>{' '}
+                        {e.second.why}
+                      </div>
+                    )}
                     {e.contradicted && e.contradicted.length > 0 && (
                       <div style={{ fontSize: 10.5, color: 'var(--warn)', marginTop: 2 }}>
                         Dropped {e.contradicted.join(', ')}: Claude's own input said otherwise

@@ -103,6 +103,10 @@ export interface ClaudeEntryMeta {
   readonly enforced: boolean;
   /** Claude set the entry, stop and target itself (`claudeReplan`). */
   readonly replanned?: 'NOW' | 'PULLBACK';
+  /** A second, deeper check confirmed it too (`claudeDoubleCheck`). */
+  readonly doubleChecked?: { readonly confidence: number };
+  /** Entered before 09:25 (`earlyStrongEntries`). */
+  readonly early?: boolean;
 }
 
 export interface ManagedPosition extends PositionRecord {

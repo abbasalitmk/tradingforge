@@ -157,7 +157,7 @@ export class BbSqueezeProfile implements StrategyProfile {
       },
       {
         name: 'vwapRoom', passed: Math.abs(price - vwNow) <= 2.5 * stopAtrBasis, weight: 2,
-        detail: `Breakout near VWAP (not over-extended)`,
+        detail: `Breakout ${(Math.abs(price - vwNow) / atrNow).toFixed(1)} ATR from VWAP`,
       },
     ];
 

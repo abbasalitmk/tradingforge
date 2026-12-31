@@ -59,6 +59,12 @@ describe('buildSetups: Claude\'s decisions', () => {
     expect(v.claude).toEqual({ asked: 3, limit: 600, yes: 1, unsure: 0, no: 1 });
   });
 
+  it('says when the second check stopped a confirmed setup', () => {
+    const v = build({ claudeLog: [answer({ outcome: 'AI_BLOCKED', second: { verdict: 'CAUTION', why: 'The break was handed back.' } })] });
+    expect(v.decisions[0]!.why).toMatch(/Second check: CAUTION\. The break was handed back/);
+    expect(v.decisions[0]!.outcomes[0]!.text).toBe('The second check stopped it');
+  });
+
   it('keeps a second question to the same account as its own line', () => {
     expect(build({ claudeLog: [answer(), answer({ at: NOW - 30_000 })] }).decisions).toHaveLength(2);
   });

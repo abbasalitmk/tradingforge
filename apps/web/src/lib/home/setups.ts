@@ -79,6 +79,7 @@ interface RawLive {
   needsClaudeConfirm?: boolean; confirmFor?: string[]; stableSince?: number; generatedAt?: number; relVolume?: number | null;
 }
 type RawDecision = RawClaudeEntry & {
+  second?: { verdict: 'CONFIRM' | 'CAUTION' | 'REJECT' | null; why: string };
   rewardRisk?: number; codes?: string[]; reused?: boolean; input?: string; tagged?: boolean;
   entryGrade?: string | null; stopGrade?: string | null; targetGrade?: string | null;
   plan?: { kind: 'NOW' | 'PULLBACK'; waitMin: number; problems: string[]; was: { entry: number; stop: number; target: number; rewardRisk: number } };
@@ -93,7 +94,7 @@ const LIVE_STATES = new Set(['ENTRY_FILLED', 'BRACKET_ARMED', 'MANAGING', 'EXIT_
 
 const CONFIRM_WORDS: Record<string, string> = {
   UNRANKED: 'its strategy is not in the top list', FLAT_NIFTY: 'the NIFTY has no direction', AGAINST_NIFTY: 'it goes against the NIFTY',
-  SECOND_ENTRY: 'the stock was already traded once today',
+  SECOND_ENTRY: 'the stock was already traded once today', EARLY: 'it is before 09:25',
 };
 const CODE_WORDS: Record<string, string> = {
   LATE_CHASE: 'Entered too late', EXHAUSTED_MOVE: 'The move is used up', STOP_IN_NOISE: 'Stop too close', STOP_TOO_WIDE: 'Stop too far', STOP_WRONG_SIDE: 'Stop on the wrong side',
@@ -130,7 +131,7 @@ function outcomeOf(e: RawDecision): DecisionOutcome {
   const say = (text: string, tone: DecisionOutcome['tone']): DecisionOutcome => ({ ledger: e.mode, text, tone });
   if (e.outcome === null) return say('Checking now', 'wait');
   if (e.outcome === 'REVIEW') return { ledger: null, text: e.plan ? 'No better price found, no trade' : 'Only an opinion, no trade', tone: 'flat' };
-  if (e.outcome === 'AI_BLOCKED') return say(e.verdict === null ? 'No answer, no trade' : e.verdict === 'CONFIRM' ? 'The other AI models said no' : 'Claude stopped it', 'down');
+  if (e.outcome === 'AI_BLOCKED') return say(e.verdict === null || e.second?.verdict === null ? 'No answer, no trade' : e.second && e.second.verdict !== 'CONFIRM' ? 'The second check stopped it' : e.verdict === 'CONFIRM' ? 'The other AI models said no' : 'Claude stopped it', 'down');
   if (e.outcome === 'REJECTED') return say(`Not traded: ${rulesInWords((e.detail ?? '').replace(/^(Plan dropped( by the rules)?: |post-(AI|Claude) )/, '').split('; ')).join('. ') || 'a last check stopped it'}`, 'down');
   switch (e.order?.status) {
     case 'FILLED': return say(e.side === 'BUY' ? 'Bought' : 'Sold', 'up');
@@ -164,11 +165,12 @@ function decisionsOf(log: readonly RawDecision[], nameOf: (id: string) => string
   for (const e of [...log].filter((x) => istDay(x.at) === today).sort((a, b) => a.at - b.at)) {
     const setup = setupId(e, e.strategyId);
     const kind = e.plan ? 'plan' as const : e.outcome === 'REVIEW' ? 'opinion' as const : 'entry' as const;
-    const twin = out.findLast((d) => d.setup === setup && d.kind === kind && d.verdict === e.verdict && d.why === e.why
+    const why = e.second ? `${e.why} Second check: ${e.second.verdict ?? 'no answer'}. ${e.second.why}` : e.why;
+    const twin = out.findLast((d) => d.setup === setup && d.kind === kind && d.verdict === e.verdict && d.why === why
       && e.at - d.at < SAME_ANSWER_MS && !d.outcomes.some((o) => o.ledger === e.mode));
     if (twin) { twin.outcomes.push(outcomeOf(e)); continue; }
     out.push({
-      id: `${e.at}-${e.mode}-${e.symbol}`, setup, at: e.at, symbol: e.symbol, side: e.side, strategy: nameOf(e.strategyId), verdict: e.verdict, why: e.why,
+      id: `${e.at}-${e.mode}-${e.symbol}`, setup, at: e.at, symbol: e.symbol, side: e.side, strategy: nameOf(e.strategyId), verdict: e.verdict, why,
       confidence: e.confidence, seconds: e.reused ? 0 : Math.round(e.latencyMs / 100) / 10, kind,
       entry: e.entry, stop: e.stop, target: e.target, rewardRisk: e.rewardRisk ?? 0,
       grades: e.entryGrade || e.stopGrade || e.targetGrade ? { entry: e.entryGrade ?? null, stop: e.stopGrade ?? null, target: e.targetGrade ?? null } : null,

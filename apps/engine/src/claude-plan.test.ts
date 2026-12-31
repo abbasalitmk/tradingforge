@@ -152,6 +152,15 @@ describe('planRefusals: Claude\'s no to a setup stands for the day', () => {
   });
 });
 
+describe('planRefusals: the second check', () => {
+  const second = (verdict: 'CONFIRM' | 'CAUTION' | 'REJECT' | null) => ({ at: 120, verdict, why: 'handed back', codes: [], confidence: 60, latencyMs: 1, input: '' });
+  const row = (verdict: Parameters<typeof second>[0]) => ({ at: 100, symbol: 'LODHA', side: 'SELL' as const, strategyId: 'GMMA_TREND', verdict: 'CONFIRM' as const, why: 'clean', second: second(verdict) });
+  it('that does not confirm stands for the day; a second CONFIRM or no answer does not', () => {
+    for (const v of ['CAUTION', 'REJECT'] as const) expect(planRefusals([row(v)], 50).get(setupKey(row(v)))).toEqual({ at: 120, why: 'handed back' });
+    expect(planRefusals([row('CONFIRM'), row(null)], 50).size).toBe(0);
+  });
+});
+
 describe('a plan must be alive at its own entry price', () => {
   const setup = (over: object, indicators: object) => ({
     symbol: 'X', side: 'SELL', style: 'INTRADAY', primaryStrategyId: 'ORB_SUPERTREND', entry: 1690, barCloseEntry: 1690, signalEntry: 1690,

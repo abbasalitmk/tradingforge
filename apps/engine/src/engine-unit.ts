@@ -135,6 +135,8 @@ export interface ClaudeLogEntry {
   readonly input?: string;
   /** "Against" codes Claude gave that its own input contradicted (dropped from `codes`). */
   readonly contradicted?: readonly string[];
+  /** The second, deeper check after a CONFIRM (`claudeDoubleCheck`); `verdict: null` is no answer. Only two CONFIRMs trade. */
+  second?: { readonly at: number; readonly verdict: 'CONFIRM' | 'CAUTION' | 'REJECT' | null; readonly why: string; readonly codes: readonly string[]; readonly confidence: number; readonly latencyMs: number; readonly input: string };
   /** Set when Claude was asked for new levels: `entry`/`stop`/`target` above are its plan, `was` the setup's own. */
   readonly plan?: {
     readonly kind: 'NOW' | 'PULLBACK';

@@ -1,7 +1,7 @@
 # Backtest of the intraday strategies, 2026
 
-**Period:** 22 January – 30 December 2026, 231 trading days. **Stocks:** the 330 most traded of the Nifty 500. **Prices:** Upstox history.
-**Result:** 76,360 signals, 2,614 trades that passed every rule. After charges they lost `0.14R` a trade on average (all signals `-0.27R`).
+**Period:** 22 January – 31 December 2026, 232 trading days. **Stocks:** the 330 most traded of the Nifty 500. **Prices:** Upstox history.
+**Result:** 76,697 signals, 2,622 trades that passed every rule. After charges they lost `0.14R` a trade on average (all signals `-0.27R`).
 
 `1R` is the money risked on a trade. With ₹300 at risk, `-0.14R` is a loss of ₹42.
 

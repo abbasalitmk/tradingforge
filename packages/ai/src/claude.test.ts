@@ -3,7 +3,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { FixedClock } from '@tradeforger/core';
 import {
   ClaudeVerifier, claudeAppliesTo, claudeEntryPayload, claudeSetupKey, decisionOf,
-  CLAUDE_MODEL, contradictedCodes, withoutContradicted, CLAUDE_REUSE_MS, CLAUDE_SECOND_ENTRY_PROMPT, CLAUDE_STRONG_ENTRY_PROMPT, CLAUDE_EVIDENCE_PROMPT, CLAUDE_SYSTEM_PROMPT, CLAUDE_PLAN_PROMPT, CLAUDE_PLAN_REUSE_MS, claudePlanPayload, type ClaudeEntryInput, type ClaudePlanInput, type ClaudeMessagesClient,
+  CLAUDE_MODEL, CLAUDE_DOUBLE_CHECK_PROMPT, contradictedCodes, withoutContradicted, CLAUDE_REUSE_MS, CLAUDE_SECOND_ENTRY_PROMPT, CLAUDE_STRONG_ENTRY_PROMPT, CLAUDE_EVIDENCE_PROMPT, CLAUDE_SYSTEM_PROMPT, CLAUDE_PLAN_PROMPT, CLAUDE_PLAN_REUSE_MS, claudePlanPayload, type ClaudeEntryInput, type ClaudePlanInput, type ClaudeMessagesClient,
 } from './claude.ts';
 
 const bar = (c: number) => ({ open: c - 1, high: c + 1, low: c - 2, close: c, volume: 12_345 });
@@ -201,6 +201,28 @@ describe('ClaudeVerifier', () => {
     await v.plan({ ...input, ...more, problems: ['R:R 1.4 < 1.7'], limits });
     expect(texts(1)).toEqual([CLAUDE_PLAN_PROMPT, CLAUDE_EVIDENCE_PROMPT]);
     expect(body(1)).toMatchObject({ sr: body(0).sr, ov: body(0).ov });
+  });
+
+  it('asks a confirmed setup a second time as a question of its own: more bars, more thought, the strategy\'s place', async () => {
+    const seen: Array<{ timeout?: number } | undefined> = [];
+    const sent: Anthropic.MessageCreateParamsNonStreaming[] = [];
+    const v = new ClaudeVerifier(cfg, { clock: clockAt(), client: { messages: { create: async (body, o) => { sent.push(body); seen.push(o); return reply(OK); } } } });
+    const more = { ...input, bars: Array.from({ length: 40 }, (_, i) => bar(990 + i)) };
+    await v.verify(more);
+    const doubleCheck = { outsideTop: true, early: false, place: 14, top: 10, recentR: -0.314, backtest: { trades: 361, avgR: -0.179 }, first: 'Clean break' };
+    const day = { open: 1000, high: 1009, low: 987 };
+    expect((await v.verify({ ...more, day, aboveVwapPct: 42.4, doubleCheck })).reused).toBe(false);
+    expect((sent[1]!.system as Anthropic.TextBlockParam[]).map((b) => b.text)).toEqual([CLAUDE_SYSTEM_PROMPT, CLAUDE_DOUBLE_CHECK_PROMPT]);
+    const body = JSON.parse(sent[1]!.messages[0]!.content as string);
+    expect(body.b).toHaveLength(24);
+    expect(body.sc).toEqual({ why: ['strategy outside the top 10'], place: 14, last10: -0.31, bt: [361, -0.18], used: 1, past: 0.5, up: 42, first: 'Clean break' });
+    expect(sent.map((b) => b.output_config?.effort)).toEqual(['low', 'medium']);
+    expect(seen.map((o) => o?.timeout)).toEqual([5000, 20000]);
+    expect(JSON.parse(sent[0]!.messages[0]!.content as string)).not.toHaveProperty('sc');
+    // The second answer is never taken for a first one, and forgetting the setup drops both.
+    expect((await v.verify(more)).reused).toBe(true);
+    v.forget(more);
+    expect((await v.verify({ ...more, doubleCheck })).reused).toBe(false);
   });
 
   it('28 Dec 2026, AUBANK: a CONFIRM is not reused after Claude refused to re-plan the setup', async () => {

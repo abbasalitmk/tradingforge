@@ -55,10 +55,10 @@ export const AutoConfigSchema = z.object({
   strategies: z.array(z.string()).max(50),
   /**
    * Strategy ids that never lead an entry, PAPER and LIVE, not even on Claude's CONFIRM. They still vote.
-   * Empty since 31 Dec 2026 (owner: "no any one switch off, just sort only"). `VWAP_PULLBACK` was on it from 28 Dec and
-   * `VWAP_SD_REVERSION_15M` from 30 Dec; the ranking puts both low instead.
+   * `VWAP_PULLBACK` and `VWAP_SD_REVERSION_15M` since 31 Dec 2026 (owner: off if the evidence shows they lose). Both lose
+   * in the 2026 backtest and on their own trades; together `-0.18R` (197 backtest trades, 95% range `-0.31R` to `-0.04R`).
    */
-  offStrategies: z.array(z.string()).max(50).default([]),
+  offStrategies: z.array(z.string()).max(50).default(['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M']),
   maxEntriesPerDay: z.number().int().min(0).max(50),
   /** Entries allowed in each entry session (09:30–11:30, 13:30–14:45), inside the daily cap. */
   maxEntriesMorning: z.number().int().min(0).max(50).default(5),
@@ -462,6 +462,20 @@ export const AutoConfigSchema = z.object({
    */
   secondEntryClaude: z.boolean().default(true),
   /**
+   * An equity entry that a strategy outside the LIVE top N leads, or that comes before 09:25, is checked by Claude
+   * twice: after a CONFIRM a second, deeper check is told why it is asked and what the strategy's record is, and only
+   * a CONFIRM from both trades (owner, 31 Dec 2026). CONFIRMs since 28 Dec: `+0.56R` (15) where the strategy's own
+   * record was positive, `-0.13R` (24) where it was negative.
+   */
+  claudeDoubleCheck: z.boolean().default(true),
+  /**
+   * Cash intraday entries from 09:20 instead of 09:25 (owner, 31 Dec 2026), only as a strong setup (quality ≥
+   * `againstNiftyMinQuality`, no strategy against it) with the NIFTY that passes every other rule, and only on
+   * Claude's CONFIRM. Before 09:20 no candle of the day has closed. Year test: 09:20 entries `-0.25R` (22), the strong
+   * ones with the NIFTY `+0.00R` (5). Judge it on `ai.claude.early` trades.
+   */
+  earlyStrongEntries: z.boolean().default(true),
+  /**
    * Size LIVE cash entries by how much evidence the strategy has (see
    * `evidenceSizeMultiplier`): any profitable strategy may trade LIVE from its
    * first trade, but a thin record trades small. market-lab found that picking
@@ -614,7 +628,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   minNetRewardRisk: 1.15,
   confirmSeconds: 6,
   strategies: [],
-  offStrategies: [],
+  // 31 Dec 2026, owner on evidence: year -0.16R (178) and -0.37R (19), own trades -0.28R (63) and -0.60R (10).
+  offStrategies: ['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M'],
   maxEntriesPerDay: 5,
   maxEntriesMorning: 5,
   maxEntriesAfternoon: 3,
@@ -702,6 +717,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   slotFilter: true,
   onePerSymbolDay: true,
   secondEntryClaude: true,
+  claudeDoubleCheck: true,
+  earlyStrongEntries: true,
   liveEvidenceSizing: false,
   offWindowMinQuality: 70,
   offWindowMinAgreeing: 0,
@@ -1140,6 +1157,7 @@ export function liveEnforcedSkips(
   if (cfg.chopFilter) on.add('TWO_SIDED_CHOP');
   if (cfg.sectorBreadthFilter) on.add('SECTOR_AGAINST');
   if (cfg.sellBreadthFilter) on.add('BREADTH_AGAINST');
+  on.add('EARLY_ENTRY');
   // The option planner always enforces these in LIVE.
   on.add('OPTION_BIAS');
   on.add('OPTION_COST');
@@ -1219,7 +1237,7 @@ export function filterStudy(
 ): FilterStudyRow[] {
   const avg = (rs: number[]): number | null =>
     rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
-  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'CLAUDE_REJECT', 'JUMPY_DAY', 'NARROW_MORNING', 'TWO_SIDED_CHOP', 'SECTOR_AGAINST', 'BREADTH_AGAINST'];
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'CLAUDE_REJECT', 'JUMPY_DAY', 'NARROW_MORNING', 'TWO_SIDED_CHOP', 'SECTOR_AGAINST', 'BREADTH_AGAINST', 'EARLY_ENTRY'];
   return filters.map((filter) => {
     const blocked: number[] = [];
     const passed: number[] = [];
@@ -1376,7 +1394,14 @@ export function modeForSegments(s: AutoConfig['segments']): 'INTRADAY' | 'SWING'
 export type Route = 'EQ_INTRADAY' | 'EQ_SWING' | 'FNO';
 
 /** Why a setup trades only on Claude's CONFIRM. */
-export type ConfirmFor = 'UNRANKED' | 'FLAT_NIFTY' | 'AGAINST_NIFTY' | 'SECOND_ENTRY';
+export type ConfirmFor = 'UNRANKED' | 'FLAT_NIFTY' | 'AGAINST_NIFTY' | 'SECOND_ENTRY' | 'EARLY';
+
+/** From this minute (09:25 IST) cash intraday entries follow the normal rules. */
+export const NORMAL_ENTRY_MIN = 565;
+
+/** Whether Claude's CONFIRM on this setup is tested by a second, deeper check (`claudeDoubleCheck`). */
+export const needsDoubleCheck = (s: Pick<LiveSetup, 'confirmFor'>, cfg: Pick<AutoConfig, 'claudeDoubleCheck'>): boolean =>
+  cfg.claudeDoubleCheck && s.confirmFor?.some((c) => c === 'UNRANKED' || c === 'EARLY') === true;
 
 export interface LiveSetup extends HybridSetup {
   /** Since when this side + lead strategy has held continuously. */
@@ -1456,6 +1481,8 @@ export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'DAILY_TREND' |
   | 'SECTOR_AGAINST'
   /** Trend sell while more than `sellBreadthMaxPct`% of the scanned stocks are above their session VWAP. */
   | 'BREADTH_AGAINST'
+  /** Cash intraday entry before 09:25 that PAPER took without Claude; LIVE takes it only on Claude's CONFIRM. */
+  | 'EARLY_ENTRY'
   /** F&O option-planner vetoes aggressive PAPER records instead of obeying: chain bias against, IV/theta ceilings. */
   | 'OPTION_BIAS' | 'OPTION_COST';
 
@@ -2107,16 +2134,23 @@ export function decide(
   const learning = stratBlocks.length > 0 && fnoPaperLearns(setup.primaryStrategyId, route, cfg, ctx)
     && strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, strong, true).length === 0;
   if (!unranked && !learning) blockers.push(...stratBlocks);
-  const confirmFor: ConfirmFor[] = [...(unranked ? ['UNRANKED' as const] : []), ...(flatNifty ? ['FLAT_NIFTY' as const] : []), ...(againstNifty ? ['AGAINST_NIFTY' as const] : []), ...(secondEntry ? ['SECOND_ENTRY' as const] : [])];
+  const beforeNormal = setup.style === 'INTRADAY' && route !== 'FNO' && ctx.minutesIst !== undefined && ctx.minutesIst < NORMAL_ENTRY_MIN;
+  // The first candle closes at 09:20: from then a strong setup with the NIFTY may go before 09:25, on Claude's CONFIRM.
+  const early = beforeNormal && cfg.earlyStrongEntries && ctx.minutesIst! >= SESSION.ENTRY_START && ctx.mode === 'LIVE' && route === 'EQ_INTRADAY'
+    && setup.quality >= cfg.againstNiftyMinQuality && setup.conflicting.length === 0 && setup.marketSide === setup.side;
+  const confirmFor: ConfirmFor[] = [...(unranked ? ['UNRANKED' as const] : []), ...(flatNifty ? ['FLAT_NIFTY' as const] : []), ...(againstNifty ? ['AGAINST_NIFTY' as const] : []), ...(secondEntry ? ['SECOND_ENTRY' as const] : []), ...(early ? ['EARLY' as const] : [])];
   // PAPER with Claude switched off for it trades these without the CONFIRM. LIVE would not on the rules alone, so the
   // NIFTY and second-entry ones are tagged and stay out of LIVE's ranking; an unranked strategy earns its place this way.
   const withoutClaude = ctx.paperMirror === true && !claudeRules(cfg, 'PAPER').ask;
   if (withoutClaude && (flatNifty || againstNifty)) skipped.push('MARKET');
   if (withoutClaude && secondEntry) skipped.push('REENTRY');
+  if (withoutClaude && early) skipped.push('EARLY_ENTRY');
   const dailyCap = paperCaps ? cfg.paperMaxEntriesPerDay : cfg.maxEntriesPerDay;
   if (ctx.entriesToday >= dailyCap) blockers.push(`daily entry cap ${dailyCap} reached`);
-  if (setup.style === 'INTRADAY' && route !== 'FNO' && ctx.minutesIst !== undefined && ctx.minutesIst < 565) {
-    blockers.push('opening whip window (09:15–09:24 IST) — waiting for 09:25 opening range liquidity');
+  if (beforeNormal && !early) {
+    blockers.push(cfg.earlyStrongEntries && ctx.mode === 'LIVE' && ctx.minutesIst! >= SESSION.ENTRY_START
+      ? `before 09:25 only a strong setup with the NIFTY trades (quality ${cfg.againstNiftyMinQuality} or more, no strategy against it)`
+      : 'opening whip window (09:15–09:24 IST) — waiting for 09:25 opening range liquidity');
   }
   if (setup.style === 'INTRADAY' && route !== 'FNO' && filterCfg.blockMiddayChop && ctx.minutesIst !== undefined && ctx.minutesIst >= 690 && ctx.minutesIst < 810) {
     context('MIDDAY_CHOP', ['midday chop window (11:30–13:30 IST) — LIVE entries paused until 13:30 afternoon session']);

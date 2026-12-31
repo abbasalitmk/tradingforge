@@ -50,17 +50,21 @@ export const setupKey = (s: { readonly symbol: string; readonly side: string; re
  * Setups Claude looked at today and would not re-plan, from the saved review log.
  * That "no" stands for the day: asked again until it said yes, Claude approved
  * MEESHO 4 minutes and UPL 10 minutes after refusing them, and both hit their stop
- * (24 Dec 2026). The tests behind `claudeReplan` asked once per setup.
+ * (24 Dec 2026). The tests behind `claudeReplan` asked once per setup. The second, deeper check
+ * (`claudeDoubleCheck`) that does not confirm stands for the day in the same way.
  */
 export function planRefusals(
-  log: Iterable<Pick<ClaudeLogEntry, 'at' | 'symbol' | 'side' | 'strategyId' | 'verdict' | 'why' | 'plan'>>, since: number,
+  log: Iterable<Pick<ClaudeLogEntry, 'at' | 'symbol' | 'side' | 'strategyId' | 'verdict' | 'why' | 'plan' | 'second'>>, since: number,
 ): Map<string, PlanRefusal> {
   const out = new Map<string, PlanRefusal>();
   for (const e of log) {
-    if (!e.plan || e.verdict !== 'REJECT' || e.at < since) continue;
+    if (e.at < since) continue;
+    const no = e.plan && e.verdict === 'REJECT' ? { at: e.at, why: e.why }
+      : e.second?.verdict && e.second.verdict !== 'CONFIRM' ? { at: e.second.at, why: e.second.why } : null;
+    if (!no) continue;
     const key = setupKey(e);
     const known = out.get(key);
-    if (!known || e.at < known.at) out.set(key, { at: e.at, why: e.why });
+    if (!known || no.at < known.at) out.set(key, no);
   }
   return out;
 }

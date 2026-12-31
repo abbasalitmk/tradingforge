@@ -84,6 +84,8 @@ interface AutoConfig {
   claudeReviewBlocked: boolean;
   flatNiftyClaude: boolean;
   secondEntryClaude: boolean;
+  claudeDoubleCheck: boolean;
+  earlyStrongEntries: boolean;
   claudeReplan: boolean;
   againstNiftyClaude: boolean;
   againstNiftyMinQuality: number;
@@ -173,7 +175,7 @@ const FILTER_LABEL: Record<string, string> = {
   DAILY_TREND: 'Daily trend (EMA20/50)',
   VWAP_STRETCH: 'VWAP stretch', PRICE_RANGE: 'Price range', ENTRY_LOCATION: 'Entry vs VWAP / day range',
   STOP_FLOOR: 'Min stop (% / daily ATR)', LOW_RR: 'Min R:R floor', MIDDAY_CHOP: 'Midday chop (11:30–13:30)', WEAK_SLOT: 'Losing time of day (learned)', REENTRY: 'Second entry on a stock today', LATE_ENTRY: 'Late afternoon cutoff',
-  AI_REJECT: 'AI consensus reject', JUMPY_DAY: 'Jumpy day (±5% / 7.5% range)', NARROW_MORNING: 'Quiet first hour (< 0.6× ATR)', TWO_SIDED_CHOP: 'Two-sided chop (VWAP/ORB whip)', SECTOR_AGAINST: 'Sector breadth against', BREADTH_AGAINST: 'Sell while most stocks rise',
+  AI_REJECT: 'AI consensus reject', JUMPY_DAY: 'Jumpy day (±5% / 7.5% range)', NARROW_MORNING: 'Quiet first hour (< 0.6× ATR)', TWO_SIDED_CHOP: 'Two-sided chop (VWAP/ORB whip)', SECTOR_AGAINST: 'Sector breadth against', BREADTH_AGAINST: 'Sell while most stocks rise', EARLY_ENTRY: 'Entry before 09:25',
 };
 
 interface ClosedTradeAnalysisView {
@@ -313,7 +315,7 @@ type Draft = Pick<AutoConfig,
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'equalShares' | 'giveUpWaitingMin' | 'fnoPaperUnranked' | 'fnoClaudeOpinion' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketTrend' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'sellBreadthFilter' | 'sellBreadthMaxPct' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
   | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
-  | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'claudeReviewBlocked' | 'flatNiftyClaude' | 'secondEntryClaude' | 'claudeReplan' | 'againstNiftyClaude' | 'againstNiftyMinQuality' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
+  | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'claudeReviewBlocked' | 'flatNiftyClaude' | 'secondEntryClaude' | 'claudeDoubleCheck' | 'earlyStrongEntries' | 'claudeReplan' | 'againstNiftyClaude' | 'againstNiftyMinQuality' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
 
 const draftOf = (a: AutoConfig): Draft => ({
@@ -348,6 +350,8 @@ const draftOf = (a: AutoConfig): Draft => ({
   claudeReviewBlocked: a.claudeReviewBlocked ?? true,
   flatNiftyClaude: a.flatNiftyClaude ?? true,
   secondEntryClaude: a.secondEntryClaude ?? true,
+  claudeDoubleCheck: a.claudeDoubleCheck ?? true,
+  earlyStrongEntries: a.earlyStrongEntries ?? true,
   claudeReplan: a.claudeReplan ?? true,
   againstNiftyClaude: a.againstNiftyClaude ?? true, againstNiftyMinQuality: a.againstNiftyMinQuality ?? 75,
   liveTopFill: a.liveTopFill ?? true,
@@ -632,6 +636,8 @@ export default function AutoPilot({
       claudeReviewBlocked: draft.claudeReviewBlocked,
       flatNiftyClaude: draft.flatNiftyClaude,
       secondEntryClaude: draft.secondEntryClaude,
+      claudeDoubleCheck: draft.claudeDoubleCheck,
+      earlyStrongEntries: draft.earlyStrongEntries,
       claudeReplan: draft.claudeReplan,
       againstNiftyClaude: draft.againstNiftyClaude,
       againstNiftyMinQuality: draft.againstNiftyMinQuality,
@@ -996,6 +1002,14 @@ export default function AutoPilot({
               <Chip on={draft.claudeConfirmUnranked ?? true} onClick={() => setDraft({ ...draft, claudeConfirmUnranked: !(draft.claudeConfirmUnranked ?? true) })}
                 title="The LIVE top N strategies trade first. A strategy outside it may still trade an equity entry when Claude answers CONFIRM (in LIVE also when Claude is off). PAPER needs no Claude when Claude is off for PAPER">
                 Outside top {draft.liveTopStrategies}: Claude CONFIRM {(draft.claudeConfirmUnranked ?? true) ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.claudeDoubleCheck} onClick={() => setDraft({ ...draft, claudeDoubleCheck: !draft.claudeDoubleCheck })}
+                title={`When Claude confirms an equity entry whose strategy is outside the top ${draft.liveTopStrategies}, or that comes before 09:25, it is asked a second time with more price bars, the strategy's rank, its record and its one-year test. Only two CONFIRMs trade`}>
+                Claude checks these twice {draft.claudeDoubleCheck ? 'on' : 'off'}
+              </Chip>
+              <Chip on={draft.earlyStrongEntries} onClick={() => setDraft({ ...draft, earlyStrongEntries: !draft.earlyStrongEntries })}
+                title={`Normal entries start at 09:25. On: from 09:20, when the first 5-minute candle has closed, a strong setup (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) in the NIFTY's direction may trade, only on Claude CONFIRM. PAPER needs no Claude when Claude is off for PAPER. One-year test: such entries made no profit and no loss (5 trades)`}>
+                Strong entries from 09:20: {draft.earlyStrongEntries ? 'on Claude CONFIRM' : 'blocked'}
               </Chip>
               <Chip on={draft.flatNiftyClaude ?? false} onClick={() => setDraft({ ...draft, flatNiftyClaude: !(draft.flatNiftyClaude ?? false) })}
                 title={`When the NIFTY has no clear direction, a strong equity setup (quality ${draft.againstNiftyMinQuality ?? 75} or more, no strategy against it) that passes every other rule trades only if Claude answers CONFIRM. PAPER needs no Claude when Claude is off for PAPER. Off: a flat NIFTY blocks all trend entries`}>

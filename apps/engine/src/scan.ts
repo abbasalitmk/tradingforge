@@ -190,7 +190,28 @@ export class MarketScanner {
   }
 }
 
-/** A full look at the market: every minute from 09:15 to 09:24, while the day's movers show themselves, then every 5 minutes. */
+/** The first look at the market: 09:00, when the exchange's pre-open session starts. */
+export const FINDER_FROM = SESSION.OPEN - 15;
+/** Most stocks taken before 09:15: their candles must be in without using up the budget the open needs. */
+export const PREOPEN_PICKS = 120;
+/** Turnover a stock needs in the pre-open session to be worth loading early, ₹ crore. */
+export const PREOPEN_MIN_TURNOVER_CR = 0.25;
+
+/**
+ * The scan list after one look at the market. In session: the ranked stocks, those already followed first; the
+ * others leave. Before 09:15 the auction's few trades cannot say who will not trade, so stocks are only added.
+ */
+export function nextPicks<T extends { readonly instrumentKey: string }>(
+  ranked: readonly T[], followed: ReadonlySet<string>, size: number, preOpen: boolean,
+): { picks: T[]; drop: string[] } {
+  const stay = ranked.filter((q) => followed.has(q.instrumentKey)).slice(0, size);
+  const room = Math.max(0, preOpen ? Math.min(size, PREOPEN_PICKS) - followed.size : size - stay.length);
+  const picks = [...stay, ...ranked.filter((q) => !followed.has(q.instrumentKey)).slice(0, room)];
+  const next = new Set(picks.map((q) => q.instrumentKey));
+  return { picks, drop: preOpen ? [] : [...followed].filter((k) => !next.has(k)) };
+}
+
+/** A full look at the market: every 5 minutes from 09:00, every minute from 09:15 to 09:24, while the day's movers show themselves, then every 5 minutes. */
 export const finderEveryMs = (minutesIst: number): number =>
   (minutesIst >= SESSION.OPEN && minutesIst < SESSION.OPEN + 10 ? 60_000 : 5 * 60_000);
 
