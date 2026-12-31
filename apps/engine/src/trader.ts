@@ -1,6 +1,6 @@
 import {
   type Clock, type Paise, type Product, type Side, type PositionId, type TradingStyle,
-  newPositionId, istDateKey, istMinutes, SESSION, rupeesToPaise, isTerminal,
+  newPositionId, istDateKey, istMinutes, SESSION, rupeesToPaise, paiseToRupees, computeIndianCharges, isTerminal,
 } from '@tradeforger/core';
 import type { BrokerPort, BrokerEvent, BrokerId, ExitLeg } from '@tradeforger/broker';
 import { PositionMachine, type PositionRecord } from '@tradeforger/execution';
@@ -363,6 +363,26 @@ export class Trader {
     if (p.filledQuantity <= 0 || p.avgEntry === null || ltp === null || ltp <= 0) return 0 as Paise;
     const px = rupeesToPaise(ltp);
     return ((p.side === 'BUY' ? px - p.avgEntry : p.avgEntry - px) * p.filledQuantity) as Paise;
+  }
+
+  /**
+   * What this position loses from the present price if its stop is hit, charges included. A waiting order counts
+   * as if it fills; a stop that has moved into profit still risks the open profit above it.
+   */
+  openRisk(p: ManagedPosition, ltp: number | null): Paise {
+    const dir = p.side === 'BUY' ? 1 : -1;
+    const stop = p.virtualStopPaise ?? p.stopLoss;
+    const held = p.avgEntry === null ? 0 : Math.max(0, p.filledQuantity - (p.exitedQuantity ?? 0));
+    const waiting = p.state === 'ENTRY_SENT' || p.state === 'ENTRY_ACKED' ? Math.max(0, p.quantity - p.filledQuantity) : 0;
+    const qty = held + waiting;
+    if (qty === 0) return 0 as Paise;
+    const from = ltp !== null && ltp > 0 ? rupeesToPaise(ltp) : p.avgEntry ?? p.entry;
+    const loss = Math.max(0, dir * (from - stop)) * held + Math.max(0, dir * (p.entry - stop)) * waiting;
+    const [entryRs, stopRs] = [paiseToRupees(p.avgEntry ?? p.entry), paiseToRupees(stop)];
+    const charges = computeIndianCharges({
+      style: 'INTRADAY', qty, buyPrice: dir === 1 ? entryRs : stopRs, sellPrice: dir === 1 ? stopRs : entryRs,
+    }).totalCharges;
+    return Math.round(loss + charges * 100) as Paise;
   }
 
   open(

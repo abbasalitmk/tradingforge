@@ -684,6 +684,10 @@ export class EngineUnit {
       manualHalt: this.manualHalt,
       marketClosed: inputs.marketClosed ?? null,
       worstOpenLossPaise: Math.abs(worst) as Paise,
+      // Equity LIVE, intraday trades: a stop of a delivery trade is not a loss of today.
+      ...(this.id === 'equity' && !isPaper
+        ? { openRiskPaise: liveOpen.filter((p) => p.product === 'I').reduce((s, p) => s + this.trader.openRisk(p, inputs.ltpOf(p.instrumentKey)), 0) as Paise }
+        : {}),
     };
   }
 

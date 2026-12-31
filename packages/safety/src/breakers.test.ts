@@ -67,6 +67,20 @@ describe('daily loss', () => {
     expect(ids(v)).toContain('DAILY_LOSS');
   });
 
+  it('stops new trades when the stops of the open ones would reach the limit (OPEN_RISK)', () => {
+    // ₹2,000 limit: ₹900 lost, the open trades can lose ₹1,100 more.
+    const at = (over: Partial<RiskSnapshot>) => evaluate(snapshot({ realisedPnlPaise: -90_000 as Paise, ...over }), DEFAULT_LIMITS, midSession());
+    const v = at({ openRiskPaise: 110_000 as Paise });
+    expect(ids(v)).toEqual(['OPEN_RISK']);
+    expect(v).toMatchObject({ allowEntries: false, allowExits: true });
+    expect(v.trips[0]!.detail).toBe('today -₹900, open trades can still lose ₹1100: together the daily loss limit of ₹2000');
+    expect(ids(at({ openRiskPaise: 109_999 as Paise }))).toEqual([]);
+    expect(ids(at({}))).toEqual([]);
+    // Profit of the day gives room, and a limit already reached is named once.
+    expect(ids(at({ realisedPnlPaise: 50_000 as Paise, openRiskPaise: 200_000 as Paise }))).toEqual([]);
+    expect(ids(at({ realisedPnlPaise: -200_000 as Paise, openRiskPaise: 110_000 as Paise }))).toEqual(['DAILY_LOSS']);
+  });
+
   it('ignores profit — a good day never trips the loss breaker', () => {
     const v = evaluate(
       snapshot({ realisedPnlPaise: 500_000 as Paise }),
