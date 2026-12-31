@@ -37,7 +37,7 @@ NIFTY: open 25,113, low 25,045, close about 25,260. It changed direction three t
 
 **Why were rising stocks sold?** At the time of entry they were falling: price under the day's average, 15-minute trend down. The turn came afterwards (PPLPHARMA, LODHA). Only two could have been known before: OBEROIRLTY (most stocks were already rising) and URBANCO (the NIFTY was already rising).
 
-**The daily loss limit** is 3%, about ₹1,540. The day ended at about 3.8%, because the limit looks at closed trades only, not at what the open ones can still lose.
+**The daily loss limit** is 3%, about ₹1,540. The day ended at about 3.8%, because the limit looks at the present loss of open trades, not at what they can still lose at their stops, and leaves out the charges of closed trades. (Corrected the same evening.)
 
 ## Claude's decisions
 
