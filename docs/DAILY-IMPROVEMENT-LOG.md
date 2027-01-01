@@ -844,3 +844,4 @@ Both audits were compared first. Gemini's record and ours agree on the AUBANK an
   - The 30-minute candle budget stays under 85%, and the share engine's entries are not delayed.
   - Trades in followed stocks average above `-0.2R` over 20.
 - **To watch, not a rule:** options whose stop is 25% of the premium or more made `+0.18R` (215) in the model, positive in each year, mostly close to expiry. Found by looking at all years together.
+- **Live since 23:25 IST, 1 Jan (build 223, engine and web), no real trade open.** Saved on the server (F&O): `wideUniverse: true`; every other setting unchanged. 1,169 tests pass, no errors in the logs, audit chain intact. Tried on the server: chains of followed stocks (ITC, LT, TMPV) load when asked for. On 1 January the share scan followed 268 stocks over the day, 135 of them with F&O. The engine is in PAPER after the restart. First session: Monday 4 January.
