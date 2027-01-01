@@ -822,3 +822,4 @@ Both audits were compared first. Gemini's record and ours agree on the AUBANK an
   - **E, candle close for the second check: no change,** the data says the opposite (registry).
 - **Found on the way and fixed:** the second check told Claude "one-year backtest" while the figures have been the three-year ones since build 221.
 - **For later:** the 75-minute time stop of F&O PAPER (EICHERMOT left at `-0.18R`, the stock then rose ₹277). One trade; study it when there are 20.
+- **Live since 23:03 IST, 1 Jan (build 222, engine), no real trade open.** No setting changed; 1,167 tests pass; engine routes answer, no errors in the logs, audit chain intact. The engine is in PAPER after the restart.
