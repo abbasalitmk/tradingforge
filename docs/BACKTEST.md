@@ -80,7 +80,7 @@ Order: the system's own trades blended with this backtest, which counts for 50 t
 
 **The place says little.** Placed on earlier months and judged on the month after, places 1 – 5 made `-0.14R`, 6 – 10 `-0.14R`, the rest `-0.13R`. It decides who gets the money first, not who wins. Places 1, 8 and 10 rest on very few trades.
 
-The two strategies that are switched off still lose: VWAP_PULLBACK `-0.14R` (722), VWAP_SD_REVERSION_15M `-0.24R` (155), both ranges below zero.
+The strategies that are switched off lose: VWAP_PULLBACK `-0.14R` (722), VWAP_SD_REVERSION_15M `-0.24R` (155) and, since this test, GMMA_TREND `-0.16R` (202), all three ranges below zero. GMMA_TREND is still in the results above.
 
 ## How it was done
 

@@ -57,8 +57,9 @@ export const AutoConfigSchema = z.object({
    * Strategy ids that never lead an entry, PAPER and LIVE, not even on Claude's CONFIRM. They still vote.
    * `VWAP_PULLBACK` and `VWAP_SD_REVERSION_15M` since 31 Dec 2026 (owner: off if the evidence shows they lose). Both lose
    * in the three-year backtest (`-0.14R`, 722 trades, and `-0.24R`, 155; both 95% ranges below zero) and on their own trades.
+   * `GMMA_TREND` since 1 Jan 2027, on the owner's word: backtest `-0.16R` (202), own trades `-0.38R` (29).
    */
-  offStrategies: z.array(z.string()).max(50).default(['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M']),
+  offStrategies: z.array(z.string()).max(50).default(['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M', 'GMMA_TREND']),
   maxEntriesPerDay: z.number().int().min(0).max(50),
   /** Entries allowed in each entry session (09:30–11:30, 13:30–14:45), inside the daily cap. */
   maxEntriesMorning: z.number().int().min(0).max(50).default(5),
@@ -664,7 +665,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   confirmSeconds: 6,
   strategies: [],
   // 31 Dec 2026, owner on evidence: year -0.16R (178) and -0.37R (19), own trades -0.28R (63) and -0.60R (10).
-  offStrategies: ['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M'],
+  offStrategies: ['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M', 'GMMA_TREND'],
   maxEntriesPerDay: 5,
   maxEntriesMorning: 5,
   maxEntriesAfternoon: 3,

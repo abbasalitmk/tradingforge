@@ -88,7 +88,7 @@ describe('autonomous entry decision', () => {
 
   it('a switched-off strategy never trades: PAPER, LIVE, F&O, top list or Claude (offStrategies)', () => {
     // Owner, 31 Dec 2026: off when the evidence shows a strategy loses.
-    expect(DEFAULT_AUTO.offStrategies).toEqual(['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M']);
+    expect(DEFAULT_AUTO.offStrategies).toEqual(['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M', 'GMMA_TREND']);
     const { offStrategies: _off, ...saved } = DEFAULT_AUTO;
     expect(AutoConfigSchema.parse(saved).offStrategies).toEqual(DEFAULT_AUTO.offStrategies);
     expect(DEFAULT_AUTO.offStrategies.every((id) => getStrategy(id))).toBe(true);
