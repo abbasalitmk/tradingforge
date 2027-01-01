@@ -90,11 +90,12 @@ export interface ClaudeOrderStatus {
 
 /** An accepted order is not a trade: what the position says about its entry order. */
 export function entryOrderStatus(p: {
-  readonly state: string; readonly filledQuantity: number; readonly exitReason: string | null; readonly exitWanted?: string | null;
+  readonly state: string; readonly filledQuantity: number; readonly exitReason: string | null; readonly exitWanted?: string | null; readonly cancelNote?: string;
 }): ClaudeOrderStatus {
   if (p.filledQuantity > 0) return { status: 'FILLED', reason: null };
   if (p.state !== 'CANCELLED' && p.state !== 'REJECTED') return { status: 'WAITING', reason: null };
   if (p.exitWanted === 'ENTRY_EXPIRED' || p.exitWanted === 'EOD_CANCEL') return { status: 'EXPIRED', reason: null };
+  if (p.exitWanted === 'SETUP_GONE') return { status: 'EXPIRED', reason: `cancelled before it filled: ${p.cancelNote ?? 'the setup no longer passed the rules'}` };
   return { status: 'FAILED', reason: p.exitWanted ?? p.exitReason };
 }
 

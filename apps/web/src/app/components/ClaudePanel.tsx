@@ -122,7 +122,7 @@ function placedLabel(e: ClaudeLogEntry): [string, string] {
   switch (e.order?.status) {
     case 'FILLED': return [`${e.side === 'BUY' ? 'Bought' : 'Sold'}${tag}`, e.tagged ? 'var(--warn)' : 'var(--ok)'];
     case 'WAITING': return [`Waiting for the price · not filled yet${tag}`, 'var(--warn)'];
-    case 'EXPIRED': return ['Expired · the price never came', 'var(--muted)'];
+    case 'EXPIRED': return [e.order.reason ? 'Cancelled · the setup was gone' : 'Expired · the price never came', 'var(--muted)'];
     case 'FAILED': return ['Not filled · refused or cancelled', 'var(--danger)'];
     default: return e.plan?.kind === 'PULLBACK' ? ['Order waiting for the pullback', 'var(--ok)'] : [`Order sent${tag}`, e.tagged ? 'var(--warn)' : 'var(--ok)'];
   }

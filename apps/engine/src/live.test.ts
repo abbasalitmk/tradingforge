@@ -435,7 +435,7 @@ describe('autonomous entry decision', () => {
     expect(mixed[0]!.liveTrades).toBe(10);
   });
 
-  describe('cash intraday ranking on the 2026 backtest', () => {
+  describe('cash intraday ranking on the backtest', () => {
     const cfg = { ...DEFAULT_AUTO, claudeMode: 'LIVE' as const, liveTopStrategies: 2, rankPriorTrades: 50 };
     const tested = {
       GOOD: { trades: 200, avgR: 0.05, r: 0.05 },
@@ -1132,7 +1132,7 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
 
   it('ranks strategies for LIVE only on trades LIVE\'s own filters would have taken', () => {
     const cfg = { ...DEFAULT_AUTO, marketFilter: false, relativeStrength: true, htfBias: true, entryLocationFilter: true, blockMiddayChop: true };
-    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'BREADTH_AGAINST', 'DAILY_TREND', 'EARLY_ENTRY', 'ENTRY_LOCATION', 'HTF_BIAS', 'JUMPY_DAY', 'LATE_ENTRY', 'LOW_RR', 'MIDDAY_CHOP', 'OPTION_BIAS', 'OPTION_COST', 'REENTRY', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH', 'WEAK_SLOT']);
+    expect([...liveEnforcedSkips(cfg)].sort()).toEqual(['AI_REJECT', 'BREADTH_AGAINST', 'DAILY_TREND', 'EARLY_ENTRY', 'ENTRY_LOCATION', 'HTF_BIAS', 'JUMPY_DAY', 'LATE_ENTRY', 'LOW_RR', 'MIDDAY_CHOP', 'MOVE_GONE', 'OPTION_BIAS', 'OPTION_COST', 'REENTRY', 'REL_STRENGTH', 'STOP_FLOOR', 'VWAP_STRETCH', 'WEAK_SLOT']);
     expect(liveEnforcedSkips({ ...cfg, claudeMode: 'BOTH' }).has('CLAUDE_REJECT')).toBe(true);
     expect(liveEnforcedSkips({ ...cfg, claudeMode: 'PAPER' }).has('CLAUDE_REJECT')).toBe(false);
     expect(rankEligible(['MIDDAY_CHOP'], cfg)).toBe(false);
@@ -1318,7 +1318,7 @@ describe('trade study rules (20 Nov – 3 Dec 2026)', () => {
       ['SUPERTREND_MOMENTUM', { trades: 12, expectancyR: 0.238, profitFactor: 1.5, winRatePct: 58.3, maxDrawdownR: 2.23, worstR: -1.25, stdR: 1.183, recentExpectancyR: 0.022, targetHitRatePct: 25 }],
       ['INSIDE_BAR_15M', { trades: 19, expectancyR: 0.121, profitFactor: 1.3, winRatePct: 68.4, maxDrawdownR: 2.28, worstR: -1.31, stdR: 0.938, recentExpectancyR: 0.061, targetHitRatePct: 10.5 }],
     ]), { ...DEFAULT_AUTO, claudeMode: 'LIVE' }, BACKTEST_RESULTS);
-    expect(ranked.map((r) => r.strategyId)).toEqual(['INSIDE_BAR_15M', 'SUPERTREND_MOMENTUM', 'EMA_CROSS_9_21']);
+    expect(ranked.map((r) => r.strategyId)).toEqual(['SUPERTREND_MOMENTUM', 'INSIDE_BAR_15M', 'EMA_CROSS_9_21']);
     // Backtest and own trades together are enough for each to keep a place.
     expect(ranked.filter((r) => r.live)).toHaveLength(3);
   });

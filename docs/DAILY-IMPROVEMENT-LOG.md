@@ -121,7 +121,10 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
 | Opening-range breakout of the busiest stocks (first 30 min, stop at the other end, engine trail) | 2026-12-28 | Rule fixed on 46 sessions (19 Oct – 28 Dec): 10 busiest by volume against their own usual `+0.10R` (327). Unseen 19 Jun – 25 Sep: `-0.03R` (533), 5 busiest `+0.01R` (258). | Not a strategy. Only the order held: busy stocks do better than quiet ones. |
 | Following or fading a big move late in the day | 2026-12-28 | Following it: about `-0.1R` from 12:00 (recent), `-0.15R` to `-0.18R` from 11:00 (June – Sep). Fading it: `-0.15R` to `-0.23R`. | Keep the late-entry and used-up-move rules. |
 | Loosening any one entry rule because of the day's missed winners | 2026-12-29 | Setups stopped by one rule alone, 115 sessions, net of charges, June – Sep / Oct – Dec: stop `-0.28R` (2,431) / `-0.23R` (1,554), R:R `-0.14R` (2,463) / `-0.09R` (1,914), daily trend `0.00R` (125) / `-0.35R` (50), quality `-0.03R` (36) / `-0.38R` (42), 15-min trend `-0.37R` (60) / `+0.01R` (39). None is positive in both. | Keep the rules; look for better strategies instead. |
-| ~~Cancelling every retest order after 15 minutes~~ (overturned 2027-01-01) | 2026-12-29 | Replay: later fills of 15-minute strategies `-0.21R` (34) to `-0.34R` (98); but the 4 real PAPER ones all won (`+1.09R`). The two disagree. | `retestMaxMin: 15` since 2027-01-01: a year of data agrees with the replay (after 15 minutes `-0.42R`, 34; at once `-0.11R`, 2,158). |
+| ~~Cancelling every retest order after 15 minutes~~ (overturned 2027-01-01) | 2026-12-29 | Replay: later fills of 15-minute strategies `-0.21R` (34) to `-0.34R` (98); but the 4 real PAPER ones all won (`+1.09R`). The two disagree. | `retestMaxMin: 15`, then 10, since 2027-01-01: a year of data agrees with the replay (after 15 minutes `-0.42R`, 34; at once `-0.11R`, 2,158). |
+| Waiting for a candle in our direction before a breakout order fills | 2027-01-01 | Three years: `-0.25R` against `-0.21R` for the resting order; entering at once `-0.21R`. | Keep the resting order. |
+| Other exits: no moving stop, other moving stops, other targets, wider stops | 2027-01-01 | Three years: all about `-0.19%` of the trade value, as now. | Keep the present exits; costs and entries decide. |
+| ~~No mirror of the sell rule for buys~~ (overturned 2027-01-01) | 2026-12-31 | One year showed no effect. Three years do: buys while under 50% of the stocks are above their VWAP `-0.28R` (2,298) against `-0.15R`, worse in all 6 half-years. | `buyBreadthFilter: true`. |
 | A new entry built from what big movers had in common beforehand | 2026-12-29 | 28,342 stock-days, 115 sessions, 23 signs (volume, gap, ranges, trend, sector, market), linear model and trees, trained on one period and tested on the other, 09:30 – 12:00, 4 exits: 48 combinations, one above zero in both periods (best 3 a day at 10:15, `+0.10R` / `+0.02R`, within chance). The signs tell which stocks will move, not the direction. | No new strategy from price and volume signs alone. |
 | Wider stops on setups that pass every rule | 2026-12-29 | Stop ×1.5 / ×2 / ×3 looks better in R (`-0.09R` / `-0.03R` at ×2) only because R grows; per rupee traded nothing changes (`-0.18%` / `-0.05%` now, `-0.19%` / `-0.04%` at ×2). | Compare stop sizes in % of the trade value, not in R. |
 | Breakout of the first 30 or 45 minutes on likely movers (usual range × volume) | 2026-12-29 | Top 5, first 30 min: `-0.10R` (274, June – Sep) / `+0.09R` (164, Oct – Dec); top 15 `-0.08R` / `-0.01R`. | As the opening-range row above. |
@@ -789,3 +792,20 @@ Both audits were compared first. Gemini's record and ours agree on the AUBANK an
   - No order refused as "not allowed on this scrip".
   - Candle budget at 09:20 stays under 70%; no scan falls behind with 350 stocks.
 - **Live since 20:02 IST, 1 Jan (build 220, engine and web), no real trade open.** Saved on the server (equity): `equalShares: 4`, `retestMaxMin: 15`, `strategyFromMin`; every other setting unchanged, risk 1.5%, limit 3%. 1,147 tests pass. First turnover day kept: 370 stocks traded ₹30 crore or more; the list holds 350, so the last ones wait for a place. Upstox's list allows 1,421 stocks. The engine is in PAPER after the restart.
+
+### 2027-01-01 (Night) — Three-year backtest; no entry after the move; waiting orders are checked (Model: Claude)
+- **Owner's request:** a proper backtest without Claude, as on a professional platform; analyse a setup before its order fills and do not wait long; no sell after the fall, no buy after the rise; then deploy.
+- **Backtest:** 740 days, 2024 – 2026, the 300 most traded stocks of each month known at that time, the engine's own code, orders that fill only when the price trades through them, charges, slippage and the real money rules. Method, tables and limits: `BACKTEST.md`. No AI calls.
+- **Result: the rules alone lose.** Before `-0.19R` (7,407), now `-0.14R` (4,610); before costs `+0.02R`. With ₹49,397: -₹2,82,777 before, -₹1,78,113 now, over three years.
+- **Changes, PAPER and LIVE alike:**
+  1. `lateEntryFilter` (`MOVE_GONE`): passed on 2024, which was not used to find it: `-0.30R` (384) against `-0.18R`.
+  2. `buyBreadthFilter` (`BREADTH_AGAINST`): passed on 2024: `-0.25R` (1,077) against `-0.16R`.
+  3. `retestMaxMin: 10` and `recheckWaiting`: on the owner's word, **not proven** (2024 showed no difference for the first and the opposite for the second).
+  4. The intraday ranking uses the three years. On earlier months it does not separate winners from losers: places 1 – 5 `-0.14R`, the rest `-0.13R`.
+- **Own trades, 20 Nov – 31 Dec:** the two rules would have refused PAPER `-0.33R` (217) and LIVE `-0.45R` (8), and kept PAPER `-0.08R` (149) and LIVE `+0.10R` (13).
+- **Engine against backtest, three days:** same setups (34 of 34), same verdict on waiting orders (34 of 34).
+- **Hypotheses:**
+  - About 35 – 40% fewer setups pass the rules; LIVE still gets setups on most days.
+  - Setups blocked by `MOVE_GONE` alone average below `-0.1R` over 20; those blocked by `BREADTH_AGAINST` alone do worse than the other buys.
+  - Setups of orders cancelled as `SETUP_GONE` average below `+0.1R` over 20.
+  - No waiting order is cancelled for missing data, and none that Claude planned.

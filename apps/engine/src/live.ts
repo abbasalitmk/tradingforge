@@ -56,7 +56,7 @@ export const AutoConfigSchema = z.object({
   /**
    * Strategy ids that never lead an entry, PAPER and LIVE, not even on Claude's CONFIRM. They still vote.
    * `VWAP_PULLBACK` and `VWAP_SD_REVERSION_15M` since 31 Dec 2026 (owner: off if the evidence shows they lose). Both lose
-   * in the 2026 backtest and on their own trades; together `-0.18R` (197 backtest trades, 95% range `-0.31R` to `-0.04R`).
+   * in the three-year backtest (`-0.14R`, 722 trades, and `-0.24R`, 155; both 95% ranges below zero) and on their own trades.
    */
   offStrategies: z.array(z.string()).max(50).default(['VWAP_PULLBACK', 'VWAP_SD_REVERSION_15M']),
   maxEntriesPerDay: z.number().int().min(0).max(50),
@@ -299,9 +299,17 @@ export const AutoConfigSchema = z.object({
   /**
    * Longest wait of a retest order in minutes, whatever the timeframe; 0 = `retestBars` alone. Three 15-minute bars
    * were 45 minutes: SAIL (1 Jan 2027) filled after 24, when the break had already gone and come back and the stock
-   * moved sideways. Year: filled at once -0.11R (2,158), after 10 minutes -0.29R (58), after 15 -0.42R (34).
+   * moved sideways. 10 since 2 Jan 2027 (owner: no long wait). Three years: filled after 10 to 15 minutes -0.33R (133),
+   * others -0.19R; not proven (95% range of the difference -0.33R to +0.01R, and no difference in 2024).
    */
-  retestMaxMin: z.number().int().min(0).max(120).default(15),
+  retestMaxMin: z.number().int().min(0).max(120).default(10),
+  /**
+   * At each closed 5-minute bar a waiting breakout order is judged again on closed bars; when its strategy no longer
+   * sees the setup, or a rule now refuses it, the order is cancelled (owner, 1 Jan 2027: analyse before the fill).
+   * Missing data never cancels, and orders planned by Claude are left alone. Three years: fills it would have cancelled
+   * -0.26R (349), the average trade -0.19R; not proven, 2024 alone said the opposite. See docs/BACKTEST.md.
+   */
+  recheckWaiting: z.boolean().default(true),
   /**
    * Strategies that enter equity intraday only from this minute of the day (600 = 10:00), PAPER and LIVE.
    * SUPERTREND_MOMENTUM before 10:00: -0.33R (190), negative in all 12 months of 2026; from 10:00 -0.01R (171).
@@ -397,7 +405,7 @@ export const AutoConfigSchema = z.object({
    * 3–4× more clean LIVE-eligible ranking trades. `HTF_BIAS` re-added 15 Dec 2026:
    * EQ −0.31R a trade (43) vs −0.07R (217) after the other guards, F&O −0.36R (15).
    */
-  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING', 'TWO_SIDED_CHOP', 'SECTOR_AGAINST', 'BREADTH_AGAINST'])).default(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY', 'STOP_FLOOR']),
+  paperRespectFilters: z.array(z.enum(['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'JUMPY_DAY', 'NARROW_MORNING', 'TWO_SIDED_CHOP', 'SECTOR_AGAINST', 'BREADTH_AGAINST', 'MOVE_GONE'])).default(['HTF_BIAS', 'DAILY_TREND', 'ENTRY_LOCATION', 'LATE_ENTRY', 'STOP_FLOOR']),
   paperMaxOpenPositions: z.number().int().min(1).max(1000).default(1000),
   /** Per-strategy, per-side, and per-sector concurrent position ceilings in PAPER; unlimited by default (owner, 21 Dec 2026). */
   paperMaxPerStrategy: z.number().int().min(1).max(1000).default(1000),
@@ -423,7 +431,7 @@ export const AutoConfigSchema = z.object({
    */
   liveTopMinTrades: z.number().int().min(0).max(500).default(1),
   /**
-   * How many trades the 2026 backtest (`BACKTEST_RESULTS`) counts for in the cash intraday
+   * How many trades the backtest (`BACKTEST_RESULTS`) counts for in the cash intraday
    * ranking: with 50, a strategy's own 50 trades weigh as much as the backtest. 0 = own trades
    * only. Swing and F&O have no backtest and use `RANK_NEUTRAL_TRADES`.
    */
@@ -583,10 +591,26 @@ export const AutoConfigSchema = z.object({
    * No cash intraday trend SELL while more than `sellBreadthMaxPct`% of the scanned
    * stocks trade above their session VWAP. Year test (31 Dec 2026, 231 days): such
    * sells -0.33R (270) against -0.10R (1,023), worse in 10 of 12 months and in every
-   * third; buys show no such effect, so the rule is for sells only. Fades are exempt.
+   * third. Fades are exempt. Buys: `buyBreadthFilter`.
    */
   sellBreadthFilter: z.boolean().default(true),
   sellBreadthMaxPct: z.number().min(0).max(100).default(50),
+  /**
+   * The same for buys: no cash intraday trend BUY while fewer than `buyBreadthMinPct`% of the scanned stocks are above
+   * their session VWAP. Three years: such buys -0.28R (2,298), other entries -0.15R, worse in all 6 half-years; 2024,
+   * which was not used to find the rule, -0.25R (1,077) against -0.16R. One year alone (31 Dec 2026) had not shown it.
+   */
+  buyBreadthFilter: z.boolean().default(true),
+  buyBreadthMinPct: z.number().min(0).max(100).default(50),
+  /**
+   * No cash intraday trend entry after the move it wants to join: the stock already ran `maxRunAtr` ATRs (5-minute) the
+   * entry's way in the last 30 minutes, or its high-to-low range of the day already equals `maxDayRangeAtr` daily ATRs.
+   * Three years: such entries -0.32R (932), others -0.17R, worse in all 6 half-years; 2024 alone -0.30R (384) against
+   * -0.18R. 0 switches one of the two limits off. Fades and F&O are exempt.
+   */
+  lateEntryFilter: z.boolean().default(true),
+  maxRunAtr: z.number().min(0).max(20).default(3),
+  maxDayRangeAtr: z.number().min(0).max(5).default(1),
   /**
    * Rank strategies for LIVE only on trades LIVE could have taken: a PAPER
    * trade tagged with a filter LIVE enforces (see `liveEnforcedSkips`) is left
@@ -690,7 +714,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   retestEntry: true,
   retestAtr: 0.2,
   retestBars: 3,
-  retestMaxMin: 15,
+  retestMaxMin: 10,
+  recheckWaiting: true,
   strategyFromMin: { SUPERTREND_MOMENTUM: 600 },
   retestBreakoutsOnly: true,
   liveFromPaper: true,
@@ -757,6 +782,11 @@ export const DEFAULT_AUTO: AutoConfig = {
   minSectorBreadthPct: 35,
   sellBreadthFilter: true,
   sellBreadthMaxPct: 50,
+  buyBreadthFilter: true,
+  buyBreadthMinPct: 50,
+  lateEntryFilter: true,
+  maxRunAtr: 3,
+  maxDayRangeAtr: 1,
   rankLiveEligibleOnly: true,
   marketStrongExempt: false,
   marketExemptSize: 0.5,
@@ -1147,7 +1177,7 @@ export interface FilterStudyRow {
 
 /** The PAPER-skip tags whose filter LIVE enforces under `cfg`: a trade carrying one LIVE would have refused. */
 export function liveEnforcedSkips(
-  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'dailyTrendFilter' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'sellBreadthFilter' | 'claudeMode'>>,
+  cfg: Pick<AutoConfig, 'marketFilter' | 'relativeStrength' | 'htfBias' | 'maxVwapStretchAtr' | 'minPrice' | 'maxPrice' | 'entryLocationFilter'> & Partial<Pick<AutoConfig, 'dailyTrendFilter' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'aiReview' | 'minStopPct' | 'minStopDailyAtr' | 'minRewardRisk' | 'lastIntradayEntryMin' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'sellBreadthFilter' | 'buyBreadthFilter' | 'lateEntryFilter' | 'claudeMode'>>,
 ): Set<PaperSkip> {
   const on = new Set<PaperSkip>();
   if (cfg.marketFilter) on.add('MARKET');
@@ -1169,7 +1199,8 @@ export function liveEnforcedSkips(
   if (cfg.narrowMorningFilter) on.add('NARROW_MORNING');
   if (cfg.chopFilter) on.add('TWO_SIDED_CHOP');
   if (cfg.sectorBreadthFilter) on.add('SECTOR_AGAINST');
-  if (cfg.sellBreadthFilter) on.add('BREADTH_AGAINST');
+  if (cfg.sellBreadthFilter || cfg.buyBreadthFilter) on.add('BREADTH_AGAINST');
+  if (cfg.lateEntryFilter) on.add('MOVE_GONE');
   on.add('EARLY_ENTRY');
   // The option planner always enforces these in LIVE.
   on.add('OPTION_BIAS');
@@ -1250,7 +1281,7 @@ export function filterStudy(
 ): FilterStudyRow[] {
   const avg = (rs: number[]): number | null =>
     rs.length ? Math.round((rs.reduce((a, r) => a + r, 0) / rs.length) * 1000) / 1000 : null;
-  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'CLAUDE_REJECT', 'JUMPY_DAY', 'NARROW_MORNING', 'TWO_SIDED_CHOP', 'SECTOR_AGAINST', 'BREADTH_AGAINST', 'EARLY_ENTRY'];
+  const filters: PaperSkip[] = ['MARKET', 'REL_STRENGTH', 'HTF_BIAS', 'DAILY_TREND', 'VWAP_STRETCH', 'PRICE_RANGE', 'ENTRY_LOCATION', 'STOP_FLOOR', 'LOW_RR', 'MIDDAY_CHOP', 'WEAK_SLOT', 'REENTRY', 'LATE_ENTRY', 'AI_REJECT', 'CLAUDE_REJECT', 'JUMPY_DAY', 'NARROW_MORNING', 'TWO_SIDED_CHOP', 'SECTOR_AGAINST', 'BREADTH_AGAINST', 'MOVE_GONE', 'EARLY_ENTRY'];
   return filters.map((filter) => {
     const blocked: number[] = [];
     const passed: number[] = [];
@@ -1444,6 +1475,10 @@ export interface LiveSetup extends HybridSetup {
   readonly sectorGreenPct?: number | null;
   /** % of the scanned stocks above their own session VWAP now (0–100); null when too few have a fresh bar. */
   readonly aboveVwapPct?: number | null;
+  /** Close of the 5-min bar that ended 30 minutes before the last closed one, and today's high and low so far. */
+  readonly closeBefore30?: number | null;
+  readonly dayHigh?: number | null;
+  readonly dayLow?: number | null;
   /** Average daily range (ATR-14 of prior sessions), rupees. */
   readonly dailyAtr?: number | null;
   /** Set when the live price has already made the setup untradeable. */
@@ -1492,8 +1527,10 @@ export type PaperSkip = 'MARKET' | 'REL_STRENGTH' | 'HTF_BIAS' | 'DAILY_TREND' |
   | 'TWO_SIDED_CHOP'
   /** Trend entry opposing same-sector peer breadth (< minSectorBreadthPct% green for BUY, > 100-min for SELL). */
   | 'SECTOR_AGAINST'
-  /** Trend sell while more than `sellBreadthMaxPct`% of the scanned stocks are above their session VWAP. */
+  /** Trend sell while most scanned stocks are above their session VWAP (`sellBreadthMaxPct`), or trend buy while most are below it (`buyBreadthMinPct`). */
   | 'BREADTH_AGAINST'
+  /** Trend entry after the move: a long run in the last 30 minutes, or a day that has used its usual range (`lateEntryFilter`). */
+  | 'MOVE_GONE'
   /** Cash intraday entry before 09:25 that PAPER took without Claude; LIVE takes it only on Claude's CONFIRM. */
   | 'EARLY_ENTRY'
   /** F&O option-planner vetoes aggressive PAPER records instead of obeying: chain bias against, IV/theta ceilings. */
@@ -1849,18 +1886,46 @@ export function sectorBreadthBlocker(
   return null;
 }
 
-/** Why a cash intraday trend sell fights a market where most stocks are rising, or null. Buys, fades and F&O are exempt. */
-export function sellBreadthBlocker(
+/** Why a cash intraday trend entry fights the market's own stocks: a sell while most rise, a buy while most fall. Fades and F&O are exempt. */
+export function breadthBlocker(
   setup: Pick<LiveSetup, 'style' | 'side' | 'primaryStrategyId' | 'aboveVwapPct'>,
   route: Route | null,
-  cfg: Pick<AutoConfig, 'sellBreadthFilter' | 'sellBreadthMaxPct'>,
+  cfg: Pick<AutoConfig, 'sellBreadthFilter' | 'sellBreadthMaxPct' | 'buyBreadthFilter' | 'buyBreadthMinPct'>,
 ): string | null {
-  if (!cfg.sellBreadthFilter || setup.style !== 'INTRADAY' || setup.side !== 'SELL' || route === 'FNO') return null;
-  if (getStrategy(setup.primaryStrategyId)?.counterTrend) return null;
   const above = setup.aboveVwapPct ?? null;
-  return above !== null && above > cfg.sellBreadthMaxPct
-    ? `most stocks are rising: ${Math.round(above)}% are above their average price of the day (max ${cfg.sellBreadthMaxPct}% for a sell)`
+  if (above === null || setup.style !== 'INTRADAY' || route === 'FNO' || getStrategy(setup.primaryStrategyId)?.counterTrend) return null;
+  if (setup.side === 'SELL') {
+    return cfg.sellBreadthFilter && above > cfg.sellBreadthMaxPct
+      ? `most stocks are rising: ${Math.round(above)}% are above their average price of the day (max ${cfg.sellBreadthMaxPct}% for a sell)`
+      : null;
+  }
+  return cfg.buyBreadthFilter && above < cfg.buyBreadthMinPct
+    ? `most stocks are falling: only ${Math.round(above)}% are above their average price of the day (min ${cfg.buyBreadthMinPct}% for a buy)`
     : null;
+}
+
+/** Bars of 5 minutes `lateEntryBlocker` looks back over: 30 minutes. */
+const RUN_BARS = 6;
+/** Why a cash intraday trend entry comes after the move it wants to join, or null. Fades and F&O are exempt. */
+export function lateEntryBlocker(
+  setup: Pick<LiveSetup, 'style' | 'side' | 'primaryStrategyId' | 'entry' | 'atr' | 'dailyAtr' | 'closeBefore30' | 'dayHigh' | 'dayLow'>,
+  route: Route | null,
+  cfg: Pick<AutoConfig, 'lateEntryFilter' | 'maxRunAtr' | 'maxDayRangeAtr'>,
+): string | null {
+  if (!cfg.lateEntryFilter || setup.style !== 'INTRADAY' || route === 'FNO' || getStrategy(setup.primaryStrategyId)?.counterTrend) return null;
+  const buy = setup.side === 'BUY';
+  const before = setup.closeBefore30 ?? null;
+  const atrNow = setup.atr ?? 0;
+  if (cfg.maxRunAtr > 0 && before !== null && atrNow > 0) {
+    const run = ((setup.entry - before) * (buy ? 1 : -1)) / atrNow;
+    if (run >= cfg.maxRunAtr) return `the move has already happened: ${buy ? 'up' : 'down'} ${run.toFixed(1)} ATR in the last 30 minutes (max ${cfg.maxRunAtr})`;
+  }
+  const [hi, lo, daily] = [setup.dayHigh ?? null, setup.dayLow ?? null, setup.dailyAtr ?? null];
+  if (cfg.maxDayRangeAtr > 0 && hi !== null && lo !== null && daily !== null && daily > 0) {
+    const range = (hi - lo) / daily;
+    if (range >= cfg.maxDayRangeAtr) return `the day has used its range: high to low is already ${range.toFixed(2)}× a usual day (max ${cfg.maxDayRangeAtr}×)`;
+  }
+  return null;
 }
 
 /** Blockers that belong to the strategy itself, whatever the instrument. */
@@ -2029,7 +2094,7 @@ export function decide(
   // filter study measures each one even while it is switched off for LIVE.
   const study = paper && cfg.paperAggressive;
   const filterCfg: AutoConfig = study
-    ? { ...cfg, htfBias: true, dailyTrendFilter: true, blockMiddayChop: true, slotFilter: true, onePerSymbolDay: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true, narrowMorningFilter: true, chopFilter: true, sectorBreadthFilter: true, sellBreadthFilter: true }
+    ? { ...cfg, htfBias: true, dailyTrendFilter: true, blockMiddayChop: true, slotFilter: true, onePerSymbolDay: true, marketFilter: true, relativeStrength: true, entryLocationFilter: true, narrowMorningFilter: true, chopFilter: true, sectorBreadthFilter: true, sellBreadthFilter: true, buyBreadthFilter: true, lateEntryFilter: true }
     : cfg;
   const liveEnforced = study ? liveEnforcedSkips(cfg) : null;
   /**
@@ -2087,7 +2152,8 @@ export function decide(
   context('NARROW_MORNING', [narrowMorningBlocker(setup, route, filterCfg)]);
   context('TWO_SIDED_CHOP', [twoSidedChopBlocker(setup, route, filterCfg)]);
   context('SECTOR_AGAINST', [sectorBreadthBlocker(setup, route, filterCfg)]);
-  context('BREADTH_AGAINST', [sellBreadthBlocker(setup, route, filterCfg)]);
+  context('BREADTH_AGAINST', [breadthBlocker(setup, route, filterCfg)]);
+  context('MOVE_GONE', [lateEntryBlocker(setup, route, filterCfg)]);
 
   // PAPER under LIVE's rules still notes the switched-off filters whose record is too short to judge,
   // or their study would never reach a verdict. A note only: it blocks nothing.
@@ -2095,7 +2161,8 @@ export function decide(
     if (!cfg.narrowMorningFilter && narrowMorningBlocker(setup, route, { ...cfg, narrowMorningFilter: true })) skipped.push('NARROW_MORNING');
     if (!cfg.chopFilter && twoSidedChopBlocker(setup, route, { ...cfg, chopFilter: true })) skipped.push('TWO_SIDED_CHOP');
     if (!cfg.sectorBreadthFilter && sectorBreadthBlocker(setup, route, { ...cfg, sectorBreadthFilter: true })) skipped.push('SECTOR_AGAINST');
-    if (!cfg.sellBreadthFilter && sellBreadthBlocker(setup, route, { ...cfg, sellBreadthFilter: true })) skipped.push('BREADTH_AGAINST');
+    if (breadthBlocker(setup, route, { ...cfg, sellBreadthFilter: !cfg.sellBreadthFilter, buyBreadthFilter: !cfg.buyBreadthFilter })) skipped.push('BREADTH_AGAINST');
+    if (!cfg.lateEntryFilter && lateEntryBlocker(setup, route, { ...cfg, lateEntryFilter: true })) skipped.push('MOVE_GONE');
   }
 
   if (setup.invalidReason) blockers.push(setup.invalidReason);
@@ -2889,6 +2956,7 @@ export class LiveAnalyzer {
           twoSidedChopReason: s.style === 'INTRADAY' ? twoSidedChopReason(closed, todayKey) : null,
           sectorGreenPct: s.style === 'INTRADAY' && t.sector ? (this.src.sectorBreadth?.(t.sector)?.greenPct ?? null) : null,
           aboveVwapPct: s.style === 'INTRADAY' ? this.aboveVwapNow() : null,
+          ...(s.style === 'INTRADAY' ? { closeBefore30: closed[closed.length - 1 - RUN_BARS]?.close ?? null, dayHigh: todayHi, dayLow: todayLo } : {}),
           dailyAtr: dAtr,
           dailyTrend: s.style === 'INTRADAY' ? dailyTrend : null,
           relStrengthPct,

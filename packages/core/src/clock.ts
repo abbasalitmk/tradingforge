@@ -51,10 +51,20 @@ export function istHHMM(d: Date): string {
   return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 }
 
+/** Days already written out. Asked for once per candle and strategy, this was over half of the engine's work. */
+const dateKeys = new Map<number, string>();
+
 /** IST calendar date as YYYY-MM-DD — the key every daily limit resets on. */
 export function istDateKey(d: Date): string {
-  const shifted = new Date(d.getTime() + IST_OFFSET_MIN * 60_000);
-  return shifted.toISOString().slice(0, 10);
+  const shifted = d.getTime() + IST_OFFSET_MIN * 60_000;
+  const day = Math.floor(shifted / 86_400_000);
+  let key = dateKeys.get(day);
+  if (key === undefined) {
+    key = new Date(shifted).toISOString().slice(0, 10);
+    if (dateKeys.size > 5_000) dateKeys.clear();
+    dateKeys.set(day, key);
+  }
+  return key;
 }
 
 export const HHMM = (h: number, m: number): number => h * 60 + m;

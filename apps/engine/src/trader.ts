@@ -135,6 +135,8 @@ export interface ManagedPosition extends PositionRecord {
   cancelRequested?: boolean;
   /** An exit that was decided but could not be carried out yet; `manage` keeps trying. */
   exitWanted?: string | null;
+  /** Why a waiting order was given up before its time (`SETUP_GONE`), in plain words. */
+  cancelNote?: string;
   /** Filled by earlier part-fills of the exit, and their value (paise × quantity). */
   exitedQuantity?: number;
   exitedValue?: number;
@@ -512,7 +514,8 @@ export class Trader {
       }
       case 'ENTRY_FAILED': {
         if (p.state !== 'ENTRY_ACKED' && p.state !== 'ENTRY_SENT') return;
-        p.exitReason = p.exitWanted === 'ENTRY_EXPIRED' ? 'expired: the price did not reach the order in time' : e.reason;
+        p.exitReason = p.exitWanted === 'ENTRY_EXPIRED' ? 'expired: the price did not reach the order in time'
+          : p.exitWanted === 'SETUP_GONE' ? `cancelled before it filled: ${p.cancelNote ?? 'the setup no longer passed the rules'}` : e.reason;
         await m.transition(p, 'CANCELLED');
         if (!p.cancelRequested) this.ledger(p.broker).rejectTimes.push(e.at);
         return;
@@ -588,7 +591,7 @@ export class Trader {
    * that is gone means nothing protects the position, so it is sold at market;
    * anything else stays under management and is tried again (`exitWanted`).
    */
-  async exit(positionId: string, reason: string): Promise<{ ok: boolean; detail: string }> {
+  async exit(positionId: string, reason: string, note?: string): Promise<{ ok: boolean; detail: string }> {
     // A resting entry may just have filled: apply that before deciding what to cancel.
     const before = this.positions.get(positionId);
     const wasPending = before?.state === 'ENTRY_ACKED';
@@ -602,6 +605,7 @@ export class Trader {
 
       if (p.state === 'ENTRY_ACKED' && p.gttOrderId) {
         p.cancelRequested = true;
+        if (note) p.cancelNote = note;
         const c = await broker.cancelBracket(p.gttOrderId);
         if (c.ok) {
           // If the entry filled in the same moment, its stop went with the bracket: `manage` then sells at once.
@@ -615,7 +619,7 @@ export class Trader {
         return c.ok ? { ok: true, detail: 'pending entry cancelled' } : { ok: false, detail: c.error.message };
       }
       if (p.state !== 'MANAGING') return { ok: false, detail: `cannot exit from ${p.state}` };
-      if (wasPending && !p.bracketCancelled && (reason === 'ENTRY_EXPIRED' || reason === 'EOD_CANCEL')) {
+      if (wasPending && !p.bracketCancelled && (reason === 'ENTRY_EXPIRED' || reason === 'EOD_CANCEL' || reason === 'SETUP_GONE')) {
         return { ok: false, detail: 'the entry filled meanwhile — its stop and target stay in place' };
       }
 

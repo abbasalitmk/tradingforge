@@ -136,7 +136,7 @@ function outcomeOf(e: RawDecision): DecisionOutcome {
   switch (e.order?.status) {
     case 'FILLED': return say(e.side === 'BUY' ? 'Bought' : 'Sold', 'up');
     case 'WAITING': return say('Order waits for the price', 'wait');
-    case 'EXPIRED': return say('The price never came', 'flat');
+    case 'EXPIRED': return say(e.order.reason ? 'Cancelled: the setup was gone before it filled' : 'The price never came', 'flat');
     case 'FAILED': return say(e.order.reason ?? 'The broker refused it', 'down');
     default: return say('Order sent', 'up');
   }

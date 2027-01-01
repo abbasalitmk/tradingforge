@@ -113,7 +113,7 @@ interface RawPosition {
   id: string; symbol: string; side: 'BUY' | 'SELL'; state: string; quantity: number; filledQuantity: number;
   entry: number; avgEntry: number | null; stopLoss: number; target: number; plannedTarget?: number; trailingStop?: number; trailStartsAt?: number;
   ltp: number; pnlRupees: number; openedAt: number; filledAt?: number | null; closedAt?: number | null; exitPrice?: number | null; exitReason?: string | null;
-  broker?: 'PAPER' | 'UPSTOX'; strategyId?: string | null; contract?: { tradingSymbol: string };
+  broker?: 'PAPER' | 'UPSTOX'; strategyId?: string | null; contract?: { tradingSymbol: string }; cancelNote?: string;
 }
 interface RawEngine {
   mode: string; autoTrading: boolean; manualHalt: boolean; powerStatus?: 'ON' | 'DRAINING' | 'OFF';
@@ -255,7 +255,7 @@ function storiesOf(state: RawState, analysis: RawAnalysis, closed: readonly RawT
       },
       order: {
         step,
-        note: step === 'BLOCKED' ? blockedWords(e) : step === 'FAILED' ? e.order?.reason ?? null : null,
+        note: step === 'BLOCKED' ? blockedWords(e) : step === 'FAILED' || step === 'EXPIRED' ? e.order?.reason ?? null : null,
         quantity: t?.quantity ?? (p ? p.filledQuantity || p.quantity : null),
         price: t?.entryPrice ?? p?.avgEntry ?? null,
       },
@@ -275,7 +275,7 @@ function storiesOf(state: RawState, analysis: RawAnalysis, closed: readonly RawT
       id: p.id, at: p.openedAt, engine, ledger: ledgerOf(p.broker), symbol: p.contract?.tradingSymbol ?? p.symbol, side: p.side,
       strategy: nameOf(p.strategyId), entry: p.entry, stop: p.stopLoss, target: p.plannedTarget ?? p.target, review: null,
       order: {
-        step: p.filledQuantity > 0 ? 'FILLED' : waiting ? 'WAITING' : p.state === 'REJECTED' ? 'FAILED' : 'EXPIRED', note: null,
+        step: p.filledQuantity > 0 ? 'FILLED' : waiting ? 'WAITING' : p.state === 'REJECTED' ? 'FAILED' : 'EXPIRED', note: p.cancelNote ? 'The setup was gone before the price came' : null,
         quantity: p.filledQuantity || p.quantity, price: p.avgEntry,
       },
       trade: tradeOf(p.id, positions, trades),

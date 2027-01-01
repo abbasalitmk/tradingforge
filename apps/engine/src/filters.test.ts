@@ -352,7 +352,7 @@ describe('1 Jan 2027: start times, followed stocks, waiting orders', () => {
     expect(blockers({}, { minutesIst: 600, stockBlock })).toEqual([]);
   });
   it('a retest order waits 15 minutes at most, whatever the timeframe', () => {
-    expect([5, 15].map((tf) => retestWaitMin(tf, DEFAULT_AUTO))).toEqual([15, 15]);
+    expect([5, 15].map((tf) => retestWaitMin(tf, DEFAULT_AUTO))).toEqual([10, 10]);
     expect(retestWaitMin(5, { retestBars: 2, retestMaxMin: 15 })).toBe(10);
     expect(retestWaitMin(15, { retestBars: 3, retestMaxMin: 0 })).toBe(45);
   });
@@ -373,7 +373,7 @@ describe('no sells while most stocks rise (BREADTH_AGAINST)', () => {
   });
   it('leaves buys, fades and a switched-off rule alone', () => {
     expect(blockers({ aboveVwapPct: 90 }, {}, both)).toEqual([]);
-    expect(blockers({ aboveVwapPct: 5 }, {}, both)).toEqual([]);
+    expect(blockers({ aboveVwapPct: 5 }, {}, { ...both, buyBreadthFilter: false })).toEqual([]);
     expect(blockers({ ...sell, aboveVwapPct: 90 }, {}, { ...both, sellBreadthFilter: false })).toEqual([]);
     expect(blockers({ ...sell, aboveVwapPct: 90, primaryStrategyId: 'VWAP_SD_REVERSION_15M' }, {}, both).join()).not.toMatch(/most stocks/);
   });
@@ -399,5 +399,39 @@ describe('no sells while most stocks rise (BREADTH_AGAINST)', () => {
     expect(shareAboveVwap(many(100), now)).toBe(75);
     expect(shareAboveVwap(many(100, 3), now)).toBe(75);
     expect(shareAboveVwap(many(100, 200), now)).toBeNull();
+  });
+});
+
+describe('no buys while most stocks fall, and no entry after the move (2 Jan 2027)', () => {
+  const live = { mode: 'LIVE' as const, paperLive: () => true };
+  const down = { ...up, side: 'SELL' as const, vwapSide: 'SELL' as const, emaSide: 'SELL' as const };
+  const sell: Partial<Setup> = { side: 'SELL', stopLoss: 505, target: 487.5, marketSide: 'SELL', relStrengthPct: -1, vwapStretchAtr: -1, bias: down };
+
+  it('blocks a trend buy under the limit only', () => {
+    expect(blockers({ aboveVwapPct: 41 }, live).join()).toMatch(/most stocks are falling: only 41% .*min 50% for a buy/);
+    expect(blockers({ aboveVwapPct: 50 }, live)).toEqual([]);
+    expect(blockers({ aboveVwapPct: null }, live)).toEqual([]);
+    expect(blockers({ aboveVwapPct: 41 }, live, { buyBreadthFilter: false })).toEqual([]);
+    expect(blockers({ ...sell, aboveVwapPct: 41 }, live, { tradeSide: 'BOTH' })).toEqual([]);
+  });
+
+  it('blocks an entry after a run of 3 ATR its own way in 30 minutes, buys and sells', () => {
+    // ATR 2, entry 500.
+    expect(blockers({ closeBefore30: 494 }, live).join()).toMatch(/move has already happened: up 3\.0 ATR/);
+    expect(blockers({ closeBefore30: 494.2 }, live)).toEqual([]);
+    expect(blockers({ closeBefore30: 506 }, live)).toEqual([]);
+    expect(blockers({ ...sell, closeBefore30: 507 }, live, { tradeSide: 'BOTH' }).join()).toMatch(/down 3\.5 ATR/);
+    expect(blockers({ closeBefore30: null }, live)).toEqual([]);
+  });
+
+  it('blocks an entry once the day has used its usual range', () => {
+    expect(blockers({ dayHigh: 501, dayLow: 481, dailyAtr: 20 }, live).join()).toMatch(/day has used its range: high to low is already 1\.00×/);
+    expect(blockers({ dayHigh: 501, dayLow: 482, dailyAtr: 20 }, live)).toEqual([]);
+    expect(blockers({ dayHigh: 501, dayLow: 481, dailyAtr: null }, live)).toEqual([]);
+  });
+
+  it('leaves fades alone', () => {
+    const fade = { primaryStrategyId: 'VWAP_SD_REVERSION_15M', aboveVwapPct: 20, closeBefore30: 480, dayHigh: 520, dayLow: 480, dailyAtr: 20 };
+    expect(blockers(fade, live).join()).not.toMatch(/already|most stocks/);
   });
 });

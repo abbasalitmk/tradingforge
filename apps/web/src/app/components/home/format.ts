@@ -51,7 +51,7 @@ export function captionOf(s: Story, phase: Phase, told: boolean): { title: strin
     switch (step) {
       case 'FILLED': return { title: `${doneWord(s)} ${quantity?.toLocaleString('en-IN') ?? ''} at ${price(at ?? s.entry)}`, line: `Stop ${price(s.stop)}. Target ${price(s.target)}.` };
       case 'WAITING': return { title: `Waiting for ${price(s.entry)}`, line: 'The order is placed. It fills only at this price.' };
-      case 'EXPIRED': return { title: 'Order cancelled', line: `The price never came to ${price(s.entry)}.` };
+      case 'EXPIRED': return { title: 'Order cancelled', line: note ? 'The setup was gone before the price came.' : `The price never came to ${price(s.entry)}.` };
       case 'FAILED': return { title: 'Order not accepted', line: note ?? 'The broker refused or cancelled it.' };
       default: return { title: 'Order sent', line: 'What became of it was not recorded.' };
     }

@@ -34,6 +34,7 @@ import { WARM_BUDGET_PCT, heavyBudgetPct, needsTodayBars, savedBarsGoodUntil, to
 import { type PriorBars, loadPriorBars, loadTodayBars, savePriorBars, saveTodayBars } from './bar-cache.ts';
 import { isOperatorExit, type ManagedPosition } from './trader.ts';
 import { noMoneyReason, orderToGiveUp } from './money.ts';
+import { WaitingOrders, isWaitingRetest } from './waiting.ts';
 import { PositionStore, EngineStateStore } from './journal.ts';
 import { planRecovery, type UpstoxView } from './recovery.ts';
 import { StrategyRegistry } from './registry.ts';
@@ -367,6 +368,7 @@ function historyTrade(p: ManagedPosition): Omit<TradeSeen, 'state'> {
       ...(p.paperSkipped?.length ? { tags: [...p.paperSkipped] } : {}),
       ...(p.virtualStopPaise ? { stopNow: paiseToRupees(p.virtualStopPaise) } : {}),
       ...(p.exitWanted ? { exitWanted: p.exitWanted } : {}),
+      ...(p.cancelNote ? { cancelledWhy: p.cancelNote } : {}),
       ...(p.exitReason ? { exitReason: p.exitReason } : {}),
       ...(p.exitPrice !== null ? { exit: paiseToRupees(p.exitPrice) } : {}),
       ...(p.realisedPnl !== null ? { pnl: paiseToRupees(p.realisedPnl) } : {}),
@@ -1442,6 +1444,7 @@ const shadowAnalyzers: Record<EngineId, LiveAnalyzer> = {
   equity: new LiveAnalyzer(clock, equityCandleSource, equityClosedVoteCache),
   fno: new LiveAnalyzer(clock, candleSource, fnoClosedVoteCache),
 };
+const waitingOrders = new WaitingOrders(clock, equityCandleSource, equityClosedVoteCache);
 const analyzerFor = (id: EngineId): LiveAnalyzer => (id === 'fno' ? fnoAnalyzer : equityAnalyzer);
 
 /**
@@ -2380,7 +2383,7 @@ async function refreshStrategyRecords(): Promise<void> {
 
 /**
  * A category's automated ranking across PAPER and LIVE closed trades. Only cash intraday
- * uses the 2026 backtest; swing and F&O rank on live + paper performance alone.
+ * uses the backtest (docs/BACKTEST.md); swing and F&O rank on live + paper performance alone.
  */
 function rankingFor(engine: EngineUnit, style: RankCategory) {
   // Every strategy the category can trade appears, untested ones with 0 trades,
@@ -3321,6 +3324,20 @@ const replanInBackground = (engine: EngineUnit, broker: BrokerId, results: reado
   void replanWithClaude(engine, broker, results).catch((e) => console.warn('[claude] plan failed:', e instanceof Error ? e.message : e));
 };
 
+/** A waiting order whose setup has died is cancelled at the next closed bar, PAPER and LIVE alike (`recheckWaiting`). */
+function recheckWaitingOrders(engine: EngineUnit, batch: readonly Target[]): void {
+  if (!engine.auto.recheckWaiting) return;
+  for (const p of engine.trader.live()) {
+    if (!isWaitingRetest(p)) continue;
+    const target = batch.find((t) => t.instrumentKey === p.instrumentKey);
+    const why = target ? waitingOrders.why(p, target, engine.auto, registry.activeParams()) : null;
+    if (why === null) continue;
+    void engine.trader.exit(p.id, 'SETUP_GONE', why)
+      .then((r) => console.log(`[waiting] ${p.symbol} ${p.broker}: ${r.ok ? 'cancelled' : `not cancelled (${r.detail})`}, ${why}`))
+      .catch((e) => console.warn(`[waiting] ${p.symbol} not cancelled:`, e instanceof Error ? e.message : e));
+  }
+}
+
 async function runEngineCycle(engine: EngineUnit): Promise<void> {
   if (engine.reconcileArmExpiry()) {
     console.log(`[mode:${engine.id}] LIVE arm expired at session end — switched back to PAPER`);
@@ -3341,6 +3358,7 @@ async function runEngineCycle(engine: EngineUnit): Promise<void> {
   historyStocks(engine);
   historySetups(engine, activeBroker, results);
 
+  if (engine.id === 'equity') recheckWaitingOrders(engine, batch);
   await maybeActOnRanked(engine, activeBroker, results, ctx);
   // Not awaited: a plan or a review must never hold up an entry.
   replanInBackground(engine, activeBroker, results);
