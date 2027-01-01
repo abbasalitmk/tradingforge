@@ -810,6 +810,10 @@ describe('Two-Engine Concurrency & Isolation (Equity + F&O)', () => {
     restored.hydratePersisted(saved);
     expect(restored.fnoConfig.autoUniverse).toBe(true);
     expect(restored.fnoConfig.autoUniverseSize).toBe(10);
+    // Settings saved before 1 Jan 2027 do not know the wider list: it is on.
+    const { wideUniverse: _, ...older } = saved.fnoConfig!;
+    restored.hydratePersisted({ ...saved, fnoConfig: older as never });
+    expect(restored.fnoConfig.wideUniverse).toBe(true);
   });
 
   it('persists engine power and reports DRAINING only while positions are open', () => {

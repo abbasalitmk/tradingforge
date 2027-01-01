@@ -71,6 +71,11 @@ export type DeskPlan = { ok: true; plan: FnoPlan; volume: number } | { ok: false
 export class FnoDesk {
   universe: FnoUniverse | null = null;
   readonly states = new Map<string, UnderlyingState>();
+  /**
+   * More F&O stocks to look for setups in (`setWide`). Something else streams their shares, and their option chain is
+   * fetched only when a setup wants one: they are in no feed list and no chain sweep.
+   */
+  readonly wide = new Map<string, UnderlyingState>();
   readonly plans: FnoPlanView[] = [];
   /** Rolling 35-min ring buffer of chain snapshots per symbol for intraday ΔOI / ΔPCR / ΔStraddle. */
   private readonly history = new Map<string, Array<{ chain: OptionChain; analytics: ChainAnalytics }>>();
@@ -132,6 +137,13 @@ export class FnoDesk {
 
     if (this.universe) {
       const keep = new Set(this.settings.symbols);
+      // A followed stock that joins the desk brings its chain along.
+      for (const sym of keep) {
+        const w = this.wide.get(sym);
+        if (w && !this.states.has(sym)) this.states.set(sym, w);
+        this.wide.delete(sym);
+      }
+      if (prevMinDte !== this.settings.minDte) for (const sym of this.wide.keys()) this.wide.set(sym, this.stateOf(sym, this.wide.get(sym)));
       for (const sym of [...this.states.keys()]) {
         if (!keep.has(sym)) {
           this.states.delete(sym);
@@ -147,6 +159,24 @@ export class FnoDesk {
     return this.settings;
   }
 
+  /** Follow exactly these stocks besides the desk's own; a name already on the desk is left out. Returns the signal keys dropped. */
+  setWide(symbols: readonly string[]): string[] {
+    const next = new Set(this.universe ? symbols.filter((s) => !this.states.has(s)) : []);
+    const dropped: string[] = [];
+    for (const [sym, s] of [...this.wide]) {
+      if (next.has(sym)) continue;
+      this.wide.delete(sym);
+      this.history.delete(sym);
+      if (s.signalKey) dropped.push(s.signalKey);
+    }
+    for (const sym of next) {
+      if (this.wide.has(sym)) continue;
+      const s = this.stateOf(sym, undefined);
+      if (!s.error) this.wide.set(sym, s);
+    }
+    return dropped;
+  }
+
   private today(): string {
     return istDateKey(this.clock.now());
   }
@@ -156,6 +186,9 @@ export class FnoDesk {
     this.universe = new FnoUniverse(contracts ?? await fetchMaster());
     this.loadedDay = this.today();
     for (const symbol of this.settings.symbols) this.resolve(symbol);
+    const followed = [...this.wide.keys()];
+    this.wide.clear();
+    this.setWide(followed);
   }
 
   needsReload(): boolean {
@@ -163,18 +196,20 @@ export class FnoDesk {
   }
 
   private resolve(symbol: string): void {
+    this.states.set(symbol, this.stateOf(symbol, this.states.get(symbol)));
+  }
+
+  private stateOf(symbol: string, prev: UnderlyingState | undefined): UnderlyingState {
     const u = this.universe!;
     const today = this.today();
-    const prev = this.states.get(symbol);
     const underlyingKey = u.underlyingKey(symbol);
     const future = u.nearFuture(symbol, today);
     if (!underlyingKey || !future) {
-      this.states.set(symbol, {
+      return {
         symbol, underlyingKey: underlyingKey ?? '', signalKey: '', future: null,
         expiry: null, lotSize: null, chain: null, analytics: null,
         error: `${symbol} has no tradeable F&O contracts in today's master`,
-      });
-      return;
+      };
     }
     // Stock F&O enters physical delivery margin escalation during expiry week: enforce >= 5 DTE.
     const effectiveMinDte = future.underlyingType === 'EQUITY'
@@ -183,7 +218,7 @@ export class FnoDesk {
     const expiry = pickExpiry(u.expiries(symbol, 'OPTION', today), today, effectiveMinDte);
     const sameExpiry = prev?.expiry === expiry && expiry !== null;
     if (!sameExpiry) this.history.delete(symbol);
-    this.states.set(symbol, {
+    return {
       symbol,
       underlyingKey,
       signalKey: underlyingKey.startsWith('NSE_INDEX|') ? future.instrumentKey : underlyingKey,
@@ -194,7 +229,7 @@ export class FnoDesk {
       analytics: sameExpiry ? (prev?.analytics ?? null) : null,
       delta15m: sameExpiry ? (prev?.delta15m ?? null) : null,
       error: expiry ? null : `no option expiry with ≥${effectiveMinDte} days left`,
-    });
+    };
   }
 
   /** Every key the market feed must carry for the desk to work. */
@@ -214,7 +249,7 @@ export class FnoDesk {
   }
 
   async refresh(symbol: string, maxAgeMs = this.settings.refreshMs): Promise<UnderlyingState | null> {
-    const s = this.states.get(symbol);
+    const s = this.states.get(symbol) ?? this.wide.get(symbol);
     if (!s || !s.expiry || !s.underlyingKey) return s ?? null;
     if (s.chain && this.clock.ms() - s.chain.fetchedAt < maxAgeMs) return s;
 

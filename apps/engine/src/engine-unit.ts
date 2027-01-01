@@ -207,6 +207,8 @@ export const FnoEngineConfigSchema = z.object({
   autoUniverse: z.boolean().default(true),
   /** How many trending F&O stocks to auto-pick (total pinned + auto capped at 25 to protect Upstox REST budget). */
   autoUniverseSize: z.number().int().min(0).max(15).default(6),
+  /** PAPER also looks for setups in every F&O stock the share scan follows, not only the pinned and picked ones (owner, 1 Jan 2027). */
+  wideUniverse: z.boolean().default(true),
   chainRefreshSec: z.number().int().min(15).max(300).default(60),
   trail: z.boolean().default(false),
   /**
@@ -404,6 +406,7 @@ export class EngineUnit {
       timeStopMin: deps.cfg.TF_FNO_TIME_STOP_MIN,
       autoUniverse: true,
       autoUniverseSize: 6,
+      wideUniverse: true,
       chainRefreshSec: deps.cfg.TF_FNO_CHAIN_REFRESH_SEC,
       trail: false,
       optionTrailStartR: 1.2,

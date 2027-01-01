@@ -1151,22 +1151,9 @@ async function sizeFno(
     maxQuantity: Math.min(c.freezeQuantity, maxLots * c.lotSize),
   };
   let sized = sizePosition(baseInput, limits);
-  // PAPER builds the F&O ranking even when 1 lot exceeds 1% risk, but enforces a
-  // risk-parity ceiling (<= 2% of paper capital at the stop and <= 20% premium outlay)
-  // so oversized single-lot stock options (e.g. ₹53k spend / ₹6.3k risk) never skew P&L.
+  // The amount never stops a PAPER F&O trade (owner, 1 Jan 2027): a lot dearer than the risk allows still trades as one lot.
   if (!sized.ok && sized.reason === 'QTY_BELOW_ONE' && broker === 'PAPER') {
-    const oneLotCost = c.lotSize * costPerUnit;
-    const oneLotRisk = c.lotSize * Math.abs(plan.entry - plan.stopLoss);
-    const maxPaperRisk = Math.max(Math.round((cap * engine.sizing.riskPct) / 100) * 2, Math.round(cap * 0.02));
-    const maxPaperCost = Math.round(cap * 0.2);
-    if (oneLotCost <= maxPaperCost && oneLotRisk <= maxPaperRisk) {
-      sized = sizePosition({ ...baseInput, mode: 'FIXED_QTY', fixedQty: c.lotSize }, limits);
-    } else {
-      return {
-        ok: false,
-        reason: `1 lot (${c.lotSize} qty) exceeds PAPER risk parity: cost ₹${paiseToRupees(oneLotCost as Paise).toFixed(0)} (max ₹${paiseToRupees(maxPaperCost as Paise).toFixed(0)}), risk ₹${paiseToRupees(oneLotRisk as Paise).toFixed(0)} (max ₹${paiseToRupees(maxPaperRisk as Paise).toFixed(0)})`,
-      };
-    }
+    sized = sizePosition({ ...baseInput, mode: 'FIXED_QTY', fixedQty: c.lotSize }, limits);
   }
   if (!sized.ok) return { ok: false, reason: `${sized.reason}: ${sized.detail}` };
 
@@ -1439,10 +1426,11 @@ const equityCandleSource = { ...candleSource, options: () => null };
 const equityClosedVoteCache = new Map<string, ClosedBarCacheEntry>();
 const fnoClosedVoteCache = new Map<string, ClosedBarCacheEntry>();
 const equityAnalyzer = new LiveAnalyzer(clock, equityCandleSource, equityClosedVoteCache);
-const fnoAnalyzer = new LiveAnalyzer(clock, candleSource, fnoClosedVoteCache);
+// Without an option chain a stock's votes are the same in both engines: F&O takes the ones the share engine worked out.
+const fnoAnalyzer = new LiveAnalyzer(clock, candleSource, fnoClosedVoteCache, equityClosedVoteCache);
 const shadowAnalyzers: Record<EngineId, LiveAnalyzer> = {
   equity: new LiveAnalyzer(clock, equityCandleSource, equityClosedVoteCache),
-  fno: new LiveAnalyzer(clock, candleSource, fnoClosedVoteCache),
+  fno: new LiveAnalyzer(clock, candleSource, fnoClosedVoteCache, equityClosedVoteCache),
 };
 const waitingOrders = new WaitingOrders(clock, equityCandleSource, equityClosedVoteCache);
 const analyzerFor = (id: EngineId): LiveAnalyzer => (id === 'fno' ? fnoAnalyzer : equityAnalyzer);
@@ -1552,17 +1540,24 @@ function equityTargets(): Target[] {
   return [...map.values()];
 }
 
-/** F&O engine targets: configured F&O underlyings on fnoDesk (never routed to cash equity). */
+/** A chain of a followed stock this old says nothing about today's option prices any more. */
+const WIDE_CHAIN_MAX_AGE_MS = 30 * 60_000;
+
+/** F&O engine targets: the desk's own underlyings, then the F&O stocks the share scan follows (never routed to cash equity). */
 function fnoTargets(): Target[] {
   if (!fno.fnoConfig.deskEnabled && fno.isLive()) return [];
   const { plan } = fnoDesk.getSettings();
   const map = new Map<string, Target>();
-  for (const d of fnoDesk.states.values()) {
+  for (const d of [...fnoDesk.states.values(), ...fnoDesk.wide.values()]) {
     if (!d.signalKey || map.has(d.signalKey)) continue;
+    const wide = fnoDesk.wide.has(d.symbol);
+    // The share scan let go of it: nothing streams its price any more.
+    if (wide && !watchlist.has(d.signalKey)) continue;
+    const chain = d.chain && (!wide || clock.ms() - d.chain.fetchedAt < WIDE_CHAIN_MAX_AGE_MS) ? d.chain : null;
     map.set(d.signalKey, {
       instrumentKey: d.signalKey, symbol: d.symbol,
       cashTradeable: false, fnoUnderlying: true, sector: sectorOf(d.symbol),
-      ...(d.chain ? { optionStopPct: { BUY: minUnderlyingStopPct(d.chain, 'BUY', plan), SELL: minUnderlyingStopPct(d.chain, 'SELL', plan) } } : {}),
+      ...(chain ? { optionStopPct: { BUY: minUnderlyingStopPct(chain, 'BUY', plan), SELL: minUnderlyingStopPct(chain, 'SELL', plan) } } : {}),
     });
   }
   return [...map.values()];
@@ -1760,6 +1755,8 @@ const fnoAutoUniverseView = () => ({
   refreshedAt: fnoAutoUniverse.refreshedAt,
   scanned: fnoAutoUniverse.scanned,
   error: fnoAutoUniverse.error,
+  /** F&O stocks of the share scan that PAPER looks at besides the desk's own. */
+  followed: fnoDesk.wide.size,
 });
 
 const restBudgetPct = (): number => heavyBudgetPct(client.http.limiterStats(), CANDLE_CHAIN_LIMITS.per30Min);
@@ -1770,6 +1767,25 @@ function effectiveFnoSymbols(): string[] {
   const held = fno.trader.live().map((p) => p.underlyingSymbol).filter((s): s is string => Boolean(s));
   const auto = fno.fnoConfig.autoUniverse ? fnoAutoUniverse.picks.map((p) => p.symbol) : [];
   return [...new Set([...pinned, ...held, ...auto])].slice(0, MAX_EFFECTIVE_FNO_SYMBOLS);
+}
+
+/**
+ * F&O PAPER also looks for setups in every F&O stock the share scan follows (`wideUniverse`): of 1,727 setups that passed
+ * the rules in three years, 71 were in the 12 busiest stocks. Their candles and prices are here already; the option chain
+ * is fetched when a setup passes. LIVE F&O keeps to the desk's own list.
+ */
+function syncWideFno(): void {
+  const on = fno.fnoConfig.wideUniverse && fno.fnoConfig.deskEnabled && fno.fnoConfig.instrument === 'OPTIONS'
+    && !fno.isLive() && fno.power !== 'OFF' && equity.power !== 'OFF';
+  const before = fnoDesk.wide.size;
+  const symbols = on
+    ? fnoDesk.availableUnderlyings().filter((u) => u.underlyingType === 'EQUITY' && watchlist.has(u.underlyingKey)).map((u) => u.symbol)
+    : [];
+  for (const key of fnoDesk.setWide(symbols)) {
+    fnoAnalyzer.evict(key);
+    shadowAnalyzers.fno.evict(key);
+  }
+  if (fnoDesk.wide.size !== before) console.log(`[fno-universe] ${fnoDesk.wide.size} more F&O stocks looked at, from the share scan`);
 }
 
 /**
@@ -1883,8 +1899,9 @@ async function syncFnoDeskFromConfig(): Promise<string | null> {
     void fnoDesk.refreshAll({ pauseMs: 120, shouldContinue: () => restBudgetPct() < 85 });
     void warmMissingCandles();
   }
+  syncWideFno();
   // Prune stale setups from removed F&O underlyings so they disappear immediately from live analysis.
-  const activeFnoKeys = new Set([...fnoDesk.states.values()].map((d) => d.signalKey).filter(Boolean));
+  const activeFnoKeys = new Set([...fnoDesk.states.values(), ...fnoDesk.wide.values()].map((d) => d.signalKey).filter(Boolean));
   for (const key of [...fnoAnalyzer.results.keys()]) {
     if (!activeFnoKeys.has(key)) fnoAnalyzer.evict(key);
   }
@@ -2602,7 +2619,7 @@ function historyStocks(engine: EngineUnit): void {
     data: () => {
       const w = watchlist.get(t.instrumentKey);
       return {
-        why: autoPicks.has(t.instrumentKey) ? 'picked by the scan' : watchlistExtra.has(t.instrumentKey) ? 'added by you' : engine.id === 'fno' ? 'F&O desk' : 'built-in list',
+        why: autoPicks.has(t.instrumentKey) ? 'picked by the scan' : watchlistExtra.has(t.instrumentKey) ? 'added by you' : engine.id === 'fno' && !fnoDesk.wide.has(t.symbol) ? 'F&O desk' : 'built-in list',
         price: lastLtp.get(t.instrumentKey) ?? null, changePct: w?.changePct ?? null, volume: w?.volume ?? null, sector: t.sector ?? null,
       };
     },
@@ -2924,6 +2941,8 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   if (r.ok) {
     const placed = r.positionId ? engine.trader.positions.get(r.positionId as ManagedPosition['id']) : undefined;
     if (placed) engine.noteEntry(placed);
+    // Held now: it joins the desk, which streams it and follows its chain whatever the share scan does.
+    if (engine.id === 'fno' && fnoDesk.wide.has(a.symbol)) void syncFnoDeskFromConfig().catch((e) => console.error('[fno] desk', e));
     // An order that ran out of time is not simply placed again: waiting longer is what loses.
     if (placed?.entryExpiresAt && !plan) engine.cooldown.set(`${broker}|${a.instrumentKey}|${s.style}`, placed.entryExpiresAt + 5 * 60_000);
     const shadowTag = isLiveOrder ? '' : engine.isLive() ? ' [SHADOW PAPER]' : '';
@@ -3033,6 +3052,14 @@ async function maybeActOnRanked(
       heldBack(s, 'Prices of today still loading');
       notePricesIncomplete(engine, broker, a, s);
       return false;
+    });
+  } else {
+    // A stock that comes from the share scan is traded in F&O as its share would be: from 09:25, prices complete, and the scan would trade it.
+    ranked = ranked.filter(({ a, s }) => {
+      if (!fnoDesk.wide.has(a.symbol)) return true;
+      const why = istMinutes(clock.now()) < NORMAL_ENTRY_MIN ? 'Entries start at 09:25' : pricesIncomplete(a.instrumentKey) ? 'Prices of today still loading' : stockBlock(a.symbol, istMinutes(clock.now()));
+      if (why) heldBack(s, why);
+      return why === null;
     });
   }
 
@@ -3945,6 +3972,7 @@ function startLoops(): void {
   };
   runFnoAutoSweep();
   setInterval(runFnoAutoSweep, 60_000);
+  setInterval(syncWideFno, 60_000);
 
   setInterval(() => {
     const mins = istMinutes(clock.now());

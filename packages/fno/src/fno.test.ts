@@ -344,6 +344,39 @@ describe('Phase 2 F&O hardening', () => {
     expect(d.prevPutWall).toBe(a0.putWall);
   });
 
+  it('follows more stocks without streaming them or sweeping their chains, and loads a chain when a setup wants one', async () => {
+    const stock = (n: number, sym: string) => (['FUT', 'CE'] as const).map((type) => ({
+      segment: 'NSE_FO', instrument_key: `NSE_FO|${sym}${type}`, trading_symbol: `${sym} ${type}`, instrument_type: type,
+      underlying_symbol: sym, underlying_key: `NSE_EQ|${n}`, underlying_type: 'EQUITY',
+      expiry: Date.parse('2026-12-29T18:29:59Z'), strike_price: 1000, lot_size: 500, tick_size: 5, freeze_quantity: 50_000,
+    }));
+    const asked: string[] = [];
+    const desk = new FnoDesk({
+      client: { optionChain: async (key: string) => { asked.push(key); return { ok: false, error: { message: 'test' } }; } } as never,
+      clock: new FixedClock(new Date('2026-11-20T05:00:00Z')), ltpOf: () => null,
+      settings: { symbols: ['AAA'], instrument: 'OPTIONS', minDte: 1, plan: DEFAULT_OPTION_PLAN, refreshMs: 60_000 },
+    });
+    expect(desk.setWide(['BBB'])).toEqual([]); // no master yet
+    expect(desk.wide.size).toBe(0);
+    await desk.init(parseMaster([...stock(1, 'AAA'), ...stock(2, 'BBB'), ...stock(3, 'CCC')]));
+    desk.setWide(['AAA', 'BBB', 'CCC', 'NOT_FNO']);
+    expect([...desk.wide.keys()]).toEqual(['BBB', 'CCC']);
+    expect(desk.feedKeys()).toEqual(['NSE_EQ|1', 'NSE_FO|AAAFUT']);
+    await desk.refreshAll();
+    expect(asked).toEqual(['NSE_EQ|1']);
+    expect(await desk.plan('BBB', signal('BUY'))).toEqual({ ok: false, reasons: ['option chain: test'] });
+    expect(asked).toEqual(['NSE_EQ|1', 'NSE_EQ|2']);
+
+    // A stock that is held joins the desk with what is known of it; the others may leave.
+    const known = desk.wide.get('BBB');
+    desk.updateSettings({ symbols: ['AAA', 'BBB'] });
+    expect(desk.states.get('BBB')).toBe(known);
+    expect([...desk.wide.keys()]).toEqual(['CCC']);
+    await desk.init(parseMaster([...stock(1, 'AAA'), ...stock(2, 'BBB'), ...stock(3, 'CCC')])); // the next day's master
+    expect([...desk.wide.keys()]).toEqual(['CCC']);
+    expect(desk.setWide([])).toEqual(['NSE_EQ|3']);
+  });
+
   it('publishes prior walls and a same-instant futures-spot basis on OptionWalls', () => {
     const t0 = Date.parse('2026-11-20T04:30:00Z');
     const c0 = { ...chain({ spot: 25150, callOi: (k) => (k === 25200 ? 5_000_000 : 1_000_000) }), fetchedAt: t0 };

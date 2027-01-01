@@ -130,6 +130,8 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
 | A new entry built from what big movers had in common beforehand | 2026-12-29 | 28,342 stock-days, 115 sessions, 23 signs (volume, gap, ranges, trend, sector, market), linear model and trees, trained on one period and tested on the other, 09:30 – 12:00, 4 exits: 48 combinations, one above zero in both periods (best 3 a day at 10:15, `+0.10R` / `+0.02R`, within chance). The signs tell which stocks will move, not the direction. | No new strategy from price and volume signs alone. |
 | Wider stops on setups that pass every rule | 2026-12-29 | Stop ×1.5 / ×2 / ×3 looks better in R (`-0.09R` / `-0.03R` at ×2) only because R grows; per rupee traded nothing changes (`-0.18%` / `-0.05%` now, `-0.19%` / `-0.04%` at ×2). | Compare stop sizes in % of the trade value, not in R. |
 | Breakout of the first 30 or 45 minutes on likely movers (usual range × volume) | 2026-12-29 | Top 5, first 30 min: `-0.10R` (274, June – Sep) / `+0.09R` (164, Oct – Dec); top 15 `-0.08R` / `-0.01R`. | As the opening-range row above. |
+| Market breadth rules (no buys while most stocks fall, no sells while most rise) for options | 2027-01-01 | Three years, option prices calculated, setups that passed every rule: no difference for buys or sells. | They stay rules for shares. |
+| F&O stocks picked by money traded or by a small day move | 2027-01-01 | Three years: places 13 – 40 by money traded `-0.01R` (254) against `+0.10R` (71) for places 1 – 12, difference `-0.37R` to `+0.13R`; moved 3% or more `-0.02R` (196), less `-0.02R` (2,557). | Every followed F&O stock is looked at; the entry rules decide. |
 | Widening the stop of setups stopped only by stop or R:R (0.9% or 0.25 daily ATR, target 1.8R) | 2026-12-28 | 5,720 setups, 46 sessions: `-0.09R`, both halves negative. | Keep `minStopPct` 0.85% and `minRewardRisk` 1.7. |
 | Blocking quiet stocks (volume under 0.7 of usual) after every rule passed | 2026-12-28 | Passed setups, June – Sep / Oct – Dec: quiet `-0.20R` / `-0.12R`, busy (1.5+) `-0.16R` / `-0.14R`: no real difference. | `relVolume` is recorded and shown only. |
 | Restarting the engine during market hours | 2026-12-15 | 4 restarts (12:38–13:45, 3 at owner request): LIVE came back disarmed each time; each restart re-fetched ~300 stocks' candles, the 30-min REST budget peaked at **167%** and the F&O option-chain sweep was deferred **~90 min**. | Engine deploys only `< 09:15` / `> 15:35`. Web-only changes: `docker compose up -d --build --no-deps web` (engine untouched). Warm-up is budget-capped since `335e944`. |
@@ -824,3 +826,21 @@ Both audits were compared first. Gemini's record and ours agree on the AUBANK an
 - **For later:** the 75-minute time stop of F&O PAPER (EICHERMOT left at `-0.18R`, the stock then rose ₹277). One trade; study it when there are 20.
 - **Live since 23:03 IST, 1 Jan (build 222, engine), no real trade open.** No setting changed; 1,167 tests pass; engine routes answer, no errors in the logs, audit chain intact. The engine is in PAPER after the restart.
 - **GMMA_TREND switched off (owner's yes, late on 1 Jan):** `offStrategies`, equity and F&O, PAPER and LIVE, saved on the server without a restart. It still votes. Its setups are still graded in `setup_history`: above `+0.1R` over 20, show the owner.
+
+### 2027-01-01 (Night, 2) — F&O PAPER looks at every followed F&O stock (Model: Claude)
+- **Owner's request:** more good F&O stocks and entries in PAPER by LIVE's rules; the amount and the number of trades do not matter there.
+- **Before:** 100 PAPER trades, `-₹15,501`; about 8 a day until 18 December, 1 – 2 since. 30 Dec – 1 Jan: 109 setups, 3 traded.
+- **Study:** three years (2024 – 2026), setups that pass the share rules, traded as the option nearest the money. Option prices are calculated (1% bid-ask gap, 0.3% charges), so read the figures as a comparison, not as a forecast.
+  - Setup fits an option (stop 10% of the premium or more, R:R 1.5 or more): `-0.04R` (2,792). It does not fit: `-0.16R` (598). The rule stays.
+  - Of 1,727 setups that were kept, 71 were in the 12 busiest stocks, which is what F&O watched, and 1,052 in stocks from place 61 on, no worse (`-0.01R`).
+  - Entry after the move: `-0.12R` (376) against `-0.02R`, worse in each year; 95% range of the difference `-0.19R` to `+0.01R`, so just short of proven.
+  - No strategy is clearly in profit. Best with many trades: INSIDE_BAR_15M `+0.02R` (390), SMC_STRUCTURE_15M `+0.02R` (426). Weakest: SMC_STRUCTURE `-0.11R` (184, 95% range `-0.22R` to `0.00R`), GAP_PULLBACK_15M `-0.09R` (86), whose own 5 F&O trades made `+0.27R`. Neither is switched off: that is the owner's word.
+- **Changed:**
+  1. `wideUniverse`: PAPER also analyses every F&O stock the share scan follows. No extra candle requests and no chain sweep; the chain is fetched when a setup passes. Held stocks join the desk. LIVE F&O is unchanged.
+  2. One lot is always allowed in PAPER (it was refused above 20% of the capital or 2% risk).
+  3. `MOVE_GONE` also for options on shares.
+- **Hypotheses:**
+  - F&O PAPER trades 2 or more a day on average over the first 5 sessions.
+  - The 30-minute candle budget stays under 85%, and the share engine's entries are not delayed.
+  - Trades in followed stocks average above `-0.2R` over 20.
+- **To watch, not a rule:** options whose stop is 25% of the premium or more made `+0.18R` (215) in the model, positive in each year, mostly close to expiry. Found by looking at all years together.

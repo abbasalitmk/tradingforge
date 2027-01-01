@@ -1907,13 +1907,16 @@ export function breadthBlocker(
 
 /** Bars of 5 minutes `lateEntryBlocker` looks back over: 30 minutes. */
 const RUN_BARS = 6;
-/** Why a cash intraday trend entry comes after the move it wants to join, or null. Fades and F&O are exempt. */
+/**
+ * Why an intraday trend entry comes after the move it wants to join, or null. Fades are exempt. Options on stocks too since
+ * 1 Jan 2027: three years -0.12R (376) against -0.02R, worse in each year. Indexes (signal from a future) were not tested.
+ */
 export function lateEntryBlocker(
-  setup: Pick<LiveSetup, 'style' | 'side' | 'primaryStrategyId' | 'entry' | 'atr' | 'dailyAtr' | 'closeBefore30' | 'dayHigh' | 'dayLow'>,
+  setup: Pick<LiveSetup, 'style' | 'side' | 'primaryStrategyId' | 'entry' | 'atr' | 'dailyAtr' | 'closeBefore30' | 'dayHigh' | 'dayLow'> & { readonly instrumentKey?: string },
   route: Route | null,
   cfg: Pick<AutoConfig, 'lateEntryFilter' | 'maxRunAtr' | 'maxDayRangeAtr'>,
 ): string | null {
-  if (!cfg.lateEntryFilter || setup.style !== 'INTRADAY' || route === 'FNO' || getStrategy(setup.primaryStrategyId)?.counterTrend) return null;
+  if (!cfg.lateEntryFilter || setup.style !== 'INTRADAY' || (route === 'FNO' && !setup.instrumentKey?.startsWith('NSE_EQ|')) || getStrategy(setup.primaryStrategyId)?.counterTrend) return null;
   const buy = setup.side === 'BUY';
   const before = setup.closeBefore30 ?? null;
   const atrNow = setup.atr ?? 0;
@@ -2717,13 +2720,16 @@ export class LiveAnalyzer {
   private readonly src: CandleSource;
   private readonly stability = new Map<string, { sig: string; since: number }>();
   private readonly closedCache: Map<string, ClosedBarCacheEntry>;
+  /** Another analyser's votes, taken over when they come from exactly the same data. */
+  private readonly alsoCached: ReadonlyMap<string, ClosedBarCacheEntry> | undefined;
   private marketCache: { key: string; marketSide: Side | null | undefined; marketChange: number | null } | null = null;
   readonly results = new Map<string, LiveAnalysis>();
 
-  constructor(clock: Clock, src: CandleSource, sharedClosedCache?: Map<string, ClosedBarCacheEntry>) {
+  constructor(clock: Clock, src: CandleSource, sharedClosedCache?: Map<string, ClosedBarCacheEntry>, alsoCached?: ReadonlyMap<string, ClosedBarCacheEntry>) {
     this.clock = clock;
     this.src = src;
     this.closedCache = sharedClosedCache ?? new Map();
+    this.alsoCached = alsoCached;
   }
 
   /** The NIFTY's direction now, for a setup analysed some seconds ago; undefined = no data. */
@@ -2807,7 +2813,9 @@ export class LiveAnalyzer {
       const dailyLastTs = daily.length > 0 ? daily[daily.length - 1]!.ts : 0;
       const cacheKey = `${closed.length}|${closedLastTs}|${daily.length}|${dailyLastTs}|${todayKey}|${timeBucket5m}|${marketHoursEntry ? 1 : 0}|${stratKey}|${optionsFingerprint(options)}|${paramsKey}`;
       const cacheSlot = `${t.instrumentKey}|${marketHoursEntry ? 'P' : 'L'}`;
-      const hit = this.closedCache.get(cacheSlot);
+      let hit = this.closedCache.get(cacheSlot);
+      const other = hit?.key === cacheKey ? undefined : this.alsoCached?.get(cacheSlot);
+      if (other?.key === cacheKey) this.closedCache.set(cacheSlot, hit = other);
       if (hit && hit.key === cacheKey) {
         ({ votes, hasFiring, bias, atr14, vwapVal, lastClose, todayOpen, todayHi, todayLo, dailyAtr: dAtr, dailyTrend, ownChangePct } = hit);
       } else {

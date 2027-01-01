@@ -242,6 +242,7 @@ const DEFAULT_FNO_CONFIG: FnoEngineConfig = {
   timeStopMin: 30,
   autoUniverse: true,
   autoUniverseSize: 6,
+  wideUniverse: true,
   chainRefreshSec: 60,
   trail: false,
 };

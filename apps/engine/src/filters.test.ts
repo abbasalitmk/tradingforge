@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { FixedClock, type Paise } from '@tradeforger/core';
 import { evaluate, DEFAULT_LIMITS, type RiskSnapshot } from '@tradeforger/safety';
 import { pickUniverse, type QuoteLite } from '@tradeforger/strategy';
-import { decide, morningRangeAtr, relativeVolume, twoSidedChopReason, computeSectorBreadth, shareAboveVwap, retestWaitMin, AutoConfigSchema, DEFAULT_AUTO, type ClosedBarCacheEntry, type AutoConfig, type DecisionContext, type Target } from './live.ts';
+import { decide, breadthBlocker, lateEntryBlocker, morningRangeAtr, relativeVolume, twoSidedChopReason, computeSectorBreadth, shareAboveVwap, retestWaitMin, AutoConfigSchema, DEFAULT_AUTO, type ClosedBarCacheEntry, type AutoConfig, type DecisionContext, type Target } from './live.ts';
 
 /*
  * Acceptance check of every entry filter against the AutoPilot settings the
@@ -428,6 +428,13 @@ describe('no buys while most stocks fall, and no entry after the move (2 Jan 202
     expect(blockers({ dayHigh: 501, dayLow: 481, dailyAtr: 20 }, live).join()).toMatch(/day has used its range: high to low is already 1\.00×/);
     expect(blockers({ dayHigh: 501, dayLow: 482, dailyAtr: 20 }, live)).toEqual([]);
     expect(blockers({ dayHigh: 501, dayLow: 481, dailyAtr: null }, live)).toEqual([]);
+  });
+
+  it('refuses the late entry in an option on a share too, not on an index; breadth stays a rule for shares', () => {
+    const late = { style: 'INTRADAY' as const, side: 'BUY' as const, primaryStrategyId: 'INSIDE_BAR_15M', entry: 500, atr: 2, dailyAtr: 20, closeBefore30: 490, dayHigh: 501, dayLow: 489 };
+    expect(lateEntryBlocker({ ...late, instrumentKey: 'NSE_EQ|INE1' }, 'FNO', PRODUCTION)).toMatch(/up 5\.0 ATR/);
+    expect(lateEntryBlocker({ ...late, instrumentKey: 'NSE_FO|1' }, 'FNO', PRODUCTION)).toBeNull();
+    expect(breadthBlocker({ ...late, aboveVwapPct: 20 }, 'FNO', PRODUCTION)).toBeNull();
   });
 
   it('leaves fades alone', () => {

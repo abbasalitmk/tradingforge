@@ -6,6 +6,7 @@ import { intraday, closeOf } from '../../../packages/strategy/src/fixtures.ts';
 import {
   LiveAnalyzer, decide, canLead, needsDoubleCheck, signalAgeMs, guardSetupStop, restateTarget, mergeCandles, segmentsForMode, modeForSegments, repriceToMarket,
   staleInstruments, chaseBlocker, entryLocationBlocker, dayRangePosition, liveEnforcedSkips, rankEligible, claudeDecidesInLive, swingConfirmationBlocker, paperLiveRanking, strategyRankScore, systemQualityNumber, tradePriorityScore, learnedTargetR, filterStudy, claudeStudy, slotStudy, slotOf, evidenceSizeMultiplier, effectiveEvidenceMultiplier, shouldRetestEntry, claudeReviewable, DEFAULT_AUTO, AutoConfigSchema, type AutoConfig, type Target, retestLevel, equityTickPaise, levelsOnTick, claudeRules, claudeStops, compareEntries,
+  type ClosedBarCacheEntry,
 } from './live.ts';
 import { analyzeClosedTrade, ledgerFor, type TradeLogEntry } from './memory.ts';
 
@@ -1420,6 +1421,20 @@ describe('LiveAnalyzer closed-bar caching equivalence', () => {
       .toEqual(cold.setups.map((s) => ({ id: s.primaryStrategyId, entry: s.entry, rr: s.rewardRisk, stretch: s.vwapStretchAtr, blockers: s.blockers })));
     expect(asyncOut.votes).toBe(first.votes);
     expect(asyncOut.ltp).toBe(currentLtp);
+
+    // Another analyser takes these votes over while its data is the same, and works out its own once it has an option chain.
+    const votesOf = (source: typeof src) => {
+      const own = new Map<string, ClosedBarCacheEntry>();
+      const shared = new Map<string, ClosedBarCacheEntry>();
+      const lender = new LiveAnalyzer(clk, src, shared).analyze([equity], {}, undefined, cfg, paper)[0]!.votes;
+      const got = new LiveAnalyzer(clk, source, own, shared).analyze([equity], {}, undefined, cfg, paper)[0]!.votes;
+      return { lender, got, kept: own.size };
+    };
+    const same = votesOf(src);
+    expect(same.got).toBe(same.lender);
+    expect(same.kept).toBe(1);
+    const withChain = votesOf({ ...src, options: () => ({ spot: 100, callWall: 110, putWall: 90, callWallOiChange: 0, putWallOiChange: 0, at: 1 }) } as typeof src);
+    expect(withChain.got).not.toBe(withChain.lender);
 
     // Evicting drops the cached entry cleanly.
     cached.evict(equity.instrumentKey);

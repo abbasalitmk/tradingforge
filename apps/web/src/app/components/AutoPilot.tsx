@@ -1003,7 +1003,7 @@ export default function AutoPilot({
                 No buys while most stocks fall {draft.buyBreadthFilter ? 'on' : 'off'}
               </Chip>
               <Chip on={draft.lateEntryFilter} onClick={() => setDraft({ ...draft, lateEntryFilter: !draft.lateEntryFilter })}
-                title={`No equity intraday trend entry after the move: the stock already ran ${draft.maxRunAtr} ATR that way in the last 30 minutes, or the day's range is already ${draft.maxDayRangeAtr}× a usual day. PAPER and LIVE alike. Three-year test: such entries lost 0.32R a trade, others 0.17R. Reversal strategies and F&O are not affected`}>
+                title={`No intraday trend entry after the move, in shares and in options on shares: the stock already ran ${draft.maxRunAtr} ATR that way in the last 30 minutes, or the day's range is already ${draft.maxDayRangeAtr}× a usual day. PAPER and LIVE alike. Three-year test: such entries lost 0.32R a trade in shares, others 0.17R; in options 0.12R against 0.02R. Reversal strategies and indexes are not affected`}>
                 No entry after the move {draft.lateEntryFilter ? 'on' : 'off'}
               </Chip>
             </div>

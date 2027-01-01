@@ -23,6 +23,7 @@ export interface FnoEngineConfig {
   timeStopMin: number;
   autoUniverse: boolean;
   autoUniverseSize: number;
+  wideUniverse: boolean;
   chainRefreshSec: number;
   trail: boolean;
 }
@@ -42,6 +43,8 @@ export interface FnoAutoUniverseView {
   refreshedAt: number | null;
   scanned: number;
   error: string | null;
+  /** F&O stocks of the share scan that PAPER looks at besides these. */
+  followed?: number;
 }
 
 interface FnoCatalogItem {
@@ -302,7 +305,14 @@ export default function FnoSettingsPanel({
               onClick={() => setDraft((d) => ({ ...d, autoUniverse: !d.autoUniverse }))}
               title="Every 10 minutes, scan all ~180 NSE F&O stocks in 1 batched quote call and watch the F&O stocks that trade the most money and have moved less than 3% today alongside your pinned symbols"
             >
-              F&amp;O Auto-Pick Movers {draft.autoUniverse ? 'ON' : 'OFF'}
+              F&amp;O Auto-Pick {draft.autoUniverse ? 'ON' : 'OFF'}
+            </Chip>
+            <Chip
+              on={draft.wideUniverse ?? true}
+              onClick={() => setDraft((d) => ({ ...d, wideUniverse: !(d.wideUniverse ?? true) }))}
+              title="PAPER only: also look for setups in every F&O stock the share scan follows, by the same rules. Three-year study: only 71 of 1,727 good setups were in the 12 busiest stocks. Needs the equity engine on; option prices are loaded when a setup passes"
+            >
+              PAPER: all followed F&amp;O stocks {(draft.wideUniverse ?? true) ? `ON${autoUniverseState?.followed ? ` (+${autoUniverseState.followed})` : ''}` : 'OFF'}
             </Chip>
             {catalog.length > 0 && (
               <span style={{ fontSize: 11, color: 'var(--muted)' }}>{catalog.length} NSE F&amp;O symbols available</span>
@@ -433,7 +443,7 @@ export default function FnoSettingsPanel({
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 11 }}>
               <strong style={{ color: 'var(--fno-fg)' }}>
-                Auto-Picked Trending F&amp;O Stocks ({autoUniverseState?.picks.length ?? 0} active)
+                Auto-Picked F&amp;O Stocks ({autoUniverseState?.picks.length ?? 0} active)
               </strong>
               <span style={{ color: 'var(--muted)' }}>
                 {autoUniverseState?.refreshedAt
@@ -472,7 +482,7 @@ export default function FnoSettingsPanel({
         {numField('maxThetaPctPerDay', 'Max Theta / Day (%)', 1, 50, 1, 'Reject fast-decaying options')}
         {numField('vetoBiasScore', 'Chain Bias Veto Score', 10, 100, 5, 'Reject trades fighting strong OI bias')}
         {numField('timeStopMin', 'Option Time Stop (min)', 0, 360, 5, 'Exit stale long options; 0 = off')}
-        {numField('paperMaxLots', 'PAPER Max Lots / Trade', 1, 100, 1, 'PAPER sizes by 1% risk on its virtual capital up to this; LIVE uses Max Lots and its budget')}
+        {numField('paperMaxLots', 'PAPER Max Lots / Trade', 1, 100, 1, 'PAPER sizes by 1% risk on its virtual capital up to this, and always takes at least one lot; LIVE uses Max Lots and its budget')}
         {numField('optionTrailStartR', 'Option Trail Starts at (R)', 0.25, 5, 0.1, 'Trail begins once the option is this many R up (1.2 from the 23 Dec replay)')}
         {numField('optionTrailGapR', 'Option Trail Gap (R)', 0.1, 3, 0.05, 'How far the trail sits behind the best price (0.8 from the 23 Dec replay)')}
         {numField('chainRefreshSec', 'Chain Refresh (sec)', 15, 300, 5, 'Option chain polling cadence')}
