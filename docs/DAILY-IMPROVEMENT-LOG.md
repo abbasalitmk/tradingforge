@@ -150,6 +150,7 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
 | **2026-12-29** (post-market) | Claude | `3` / `67%` / `+0.62R` / `+₹498` | `9` / `56%` / `+0.088R` / `1.26` / `+₹2,206` | `2` / `50%` / `+0.88R` / `+₹20,305` | `giveUpWaitingMin`; clear "no money left" reason; finder from 09:15 | Claude right again: CONFIRM `+0.3R` (6), CAUTION `-0.2R` (6); no rule worth loosening over 115 sessions |
 | **2026-12-30** (post-market) | Claude | `4` / `100%` / `+0.75R` / `+₹437` | `9` / `44%` / `-0.13R` / `1.17` / `+₹1,266` | `0` | Unfilled orders give their place in the daily limit back (build 214) | Claude CONFIRM `+1.7R` (6), CAUTION `-0.4R` (6); F&O picks and `VWAP_SD_REVERSION_15M` are weak points |
 | **2026-12-31** (post-market) | Claude | `6` / `33%` / `-0.60R` / `-₹1,936` | `15` / `33%` / `-0.57R` / `0.17` / `-₹19,396` | `2` / `0%` / `-0.68R` / `-₹12,263` | `sellBreadthFilter`; re-planned entries must be alive at their own price and go with the NIFTY | Sells `-0.59R` (131), buys `+0.06R` (180); 3 trades outside the top 10 `-₹1,994`; 1R was ₹540, not ₹146 |
+| **2027-01-01** (post-market) | Claude | `3` / `67%` / `+0.19R` / `+₹347` | `13` / `62%` / `-0.01R` / — / `+₹1,484` | `1` / `0%` / `-0.18R` / `-₹1,290` | None; plan only (`PLAN-2027-01-01.md`) | `OPEN_RISK` shut LIVE from 09:45 with the day at about ±0; scan list fell from 93 to 5 stocks at 09:15 |
 
 ---
 
@@ -751,3 +752,21 @@ Both audits were compared first. Gemini's record and ours agree on the AUBANK an
 - **All of 31 December on one page, with Gemini's audit point by point:** `DAY-REPORT-2026-12-31.md`.
 - **Limits of the rule:** the last trade before the stop can still take the day past 3% (at most by its own risk, 1.5% and charges), and two open trades at the full 1.5% already stop a third.
 - **Live since 20:06 IST, 31 Dec (build 219, engine and web), no real trade open.** No setting changed; 1,140 tests pass, audit chain valid, no errors in the log. The engine is in PAPER after the restart.
+
+### 2027-01-01 (Post-Market) — The open-risk limit shut LIVE; the scan list collapsed at 09:15; plan only (Model: Claude)
+- **Plan and full analysis:** `PLAN-2027-01-01.md`. Nothing changed in code or settings, at the owner's request.
+- **Day:** LIVE `3` / `+0.19R` / `+₹347`; PAPER equity `13` / `-0.01R` / `+₹1,484`; F&O PAPER `1` / `-₹1,290`. 336 equity setups `-0.14R`: buys `-0.04R` (223), sells `-0.34R` (113).
+- **Hypotheses of 31 Dec graded:**
+  - `OPEN_RISK`: **REVERT (waits for the owner).** Three trades at the full size come to about 4% open risk with charges, so LIVE was shut from 09:45 to the end, at 10:28 with the day at `+₹61`. 10 setups refused, about `-0.2R` each: no money lost today, but ANGELONE and MPIMANIPAL were among them. The replay of 31 Dec missed it because the earlier trades were smaller.
+  - Scan from 09:00: **MIXED.** 93 stocks were ready at 09:11, but at 09:15 the turnover floor dropped 88 of them.
+  - Second check: 3 uses, all CONFIRM (SDE twice, TDPOWERSYS once, `-1.10R`). Too few. Claude's reason for TDPOWERSYS, "close near the bar low", was wrong.
+  - Early strong entries 09:20 – 09:24: none.
+  - `sellBreadthFilter`: **right today**, blocked sells `-0.28R` (89).
+- **TDPOWERSYS (`-1.10R`):** wrong direction; never above `+0.01R`, and a better price would have been stopped too. Its signs do not separate losers on the year (`-0.11R`, 411).
+- **Tested on the year (2,614 trades that passed every rule):**
+  - Stocks left out by the turnover floor: before 09:45 `-0.33R` (170) against `-0.12R` (420), the floor is right; from 10:00 `+0.02R` (368) against `-0.17R` (1,324), 95% range `+0.08` to `+0.31`, better in 10 of 12 months, the floor is wrong.
+  - SUPERTREND_MOMENTUM before 10:00 `-0.33R` (190), after `-0.01R` (171), 95% range `-0.53` to `-0.11`, negative in all 12 months; own early trades `+0.08R` (23).
+  - After 3 losses in a row `+0.04R` (119) against `-0.14R`: that breaker has no basis in the data.
+  - No help: close of the signal bar, its size, room to the day's low or high, NIFTY over the last 15 minutes.
+- **SDE:** refused by Upstox as not allowed intraday. Upstox's public `NSE_MIS.json.gz` lists the allowed stocks (1,421) and their margin; SDE is not in it.
+- **Waits for the owner:** 4 parts at 1.0% with a 3% limit on real loss; no stop after 3 losses in a row; SUPERTREND_MOMENTUM from 10:00; charges in the day's result.
