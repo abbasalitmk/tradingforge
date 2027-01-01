@@ -788,3 +788,4 @@ Both audits were compared first. Gemini's record and ours agree on the AUBANK an
   - Entries from 10:00 in stocks under the turnover floor do better than `-0.2R` (20 trades).
   - No order refused as "not allowed on this scrip".
   - Candle budget at 09:20 stays under 70%; no scan falls behind with 350 stocks.
+- **Live since 20:02 IST, 1 Jan (build 220, engine and web), no real trade open.** Saved on the server (equity): `equalShares: 4`, `retestMaxMin: 15`, `strategyFromMin`; every other setting unchanged, risk 1.5%, limit 3%. 1,147 tests pass. First turnover day kept: 370 stocks traded ₹30 crore or more; the list holds 350, so the last ones wait for a place. Upstox's list allows 1,421 stocks. The engine is in PAPER after the restart.
