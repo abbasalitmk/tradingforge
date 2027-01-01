@@ -809,3 +809,4 @@ Both audits were compared first. Gemini's record and ours agree on the AUBANK an
   - Setups blocked by `MOVE_GONE` alone average below `-0.1R` over 20; those blocked by `BREADTH_AGAINST` alone do worse than the other buys.
   - Setups of orders cancelled as `SETUP_GONE` average below `+0.1R` over 20.
   - No waiting order is cancelled for missing data, and none that Claude planned.
+- **Live since 22:33 IST, 1 Jan (build 221, engine and web), no real trade open.** Saved on the server (equity): `retestMaxMin: 10`, `recheckWaiting`, `buyBreadthFilter`, `buyBreadthMinPct: 50`, `lateEntryFilter`, `maxRunAtr: 3`, `maxDayRangeAtr: 1`; every other setting unchanged. 1,167 tests pass. The engine is in PAPER after the restart. First session with these rules: Monday 4 January.
