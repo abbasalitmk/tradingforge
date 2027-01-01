@@ -77,6 +77,7 @@ interface AutoConfig {
   retestEntry: boolean;
   retestAtr: number;
   retestBars: number;
+  retestMaxMin: number;
   liveFromPaper: boolean;
   paperAggressive: boolean;
   paperMirrorLive: boolean;
@@ -314,7 +315,7 @@ type Draft = Pick<AutoConfig,
   | 'maxOpenPositions' | 'maxPerStrategy' | 'maxSameSide' | 'trailStop' | 'pauseLosingStrategies' | 'skipFailedStrategies'
   | 'autoUniverse' | 'autoUniverseSize' | 'autoUniverseMinTurnoverCr'
   | 'maxEntriesMorning' | 'maxEntriesAfternoon' | 'maxPerSector' | 'reentryCooldownMin' | 'closedBarEntries' | 'htfBias' | 'htfBiasStrict' | 'maxLeverage' | 'equalShares' | 'giveUpWaitingMin' | 'fnoPaperUnranked' | 'fnoClaudeOpinion' | 'maxVwapStretchAtr' | 'maxSetupAgeMin' | 'minStopPct' | 'stopClusterGuard' | 'marketFilter' | 'marketStrongExempt' | 'marketExemptSize' | 'marketExemptMinQuality' | 'marketExemptMinAgreeing' | 'marketAboveOpen' | 'marketTrend' | 'marketFlatRsPct' | 'marketAgainstRsPct' | 'relativeStrength' | 'minRelStrengthPct' | 'dailyTrendFilter' | 'narrowMorningFilter' | 'chopFilter' | 'sectorBreadthFilter' | 'sellBreadthFilter' | 'sellBreadthMaxPct' | 'targetR' | 'maxTargetDailyAtr' | 'minRoomDailyAtr' | 'maxEntryChaseAtr' | 'stagedTrail' | 'maxCostPctOfRisk'
-  | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars'
+  | 'maxSpreadPct' | 'stallExit' | 'stallBars' | 'stallMinR' | 'retestEntry' | 'retestAtr' | 'retestBars' | 'retestMaxMin'
   | 'liveFromPaper' | 'paperAggressive' | 'paperMirrorLive' | 'claudeConfirmUnranked' | 'claudeReviewBlocked' | 'flatNiftyClaude' | 'secondEntryClaude' | 'claudeDoubleCheck' | 'earlyStrongEntries' | 'claudeReplan' | 'againstNiftyClaude' | 'againstNiftyMinQuality' | 'liveTopFill' | 'paperMaxEntriesPerDay' | 'paperMaxOpenPositions' | 'paperCapital' | 'liveTopStrategies' | 'liveMinPaperTrades' | 'liveMinPaperExpectancyR' | 'liveTopUnconditional' | 'liveTopMinTrades' | 'rankPriorTrades' | 'liveStrongOverride' | 'liveStrongMinQuality' | 'liveStrongMinAgreeing' | 'offWindowQuality' | 'blockMiddayChop' | 'slotFilter' | 'onePerSymbolDay' | 'liveEvidenceSizing' | 'offWindowMinQuality' | 'offWindowMinAgreeing'
   | 'paperShadowWhenLive' | 'aiReview' | 'aiEnforcePaper' | 'aiLlmInPaper' | 'minStopDailyAtr' | 'paperRespectFilters'>;
 
@@ -328,7 +329,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   maxEntriesMorning: a.maxEntriesMorning, maxEntriesAfternoon: a.maxEntriesAfternoon,
   maxPerSector: a.maxPerSector, reentryCooldownMin: a.reentryCooldownMin,
   closedBarEntries: a.closedBarEntries, htfBias: a.htfBias, htfBiasStrict: a.htfBiasStrict,
-  maxLeverage: a.maxLeverage, equalShares: a.equalShares ?? 3, giveUpWaitingMin: a.giveUpWaitingMin ?? 15, fnoPaperUnranked: a.fnoPaperUnranked ?? true, fnoClaudeOpinion: a.fnoClaudeOpinion ?? true, maxVwapStretchAtr: a.maxVwapStretchAtr, maxSetupAgeMin: a.maxSetupAgeMin,
+  maxLeverage: a.maxLeverage, equalShares: a.equalShares ?? 4, giveUpWaitingMin: a.giveUpWaitingMin ?? 15, fnoPaperUnranked: a.fnoPaperUnranked ?? true, fnoClaudeOpinion: a.fnoClaudeOpinion ?? true, maxVwapStretchAtr: a.maxVwapStretchAtr, maxSetupAgeMin: a.maxSetupAgeMin,
   minStopPct: a.minStopPct, stopClusterGuard: a.stopClusterGuard,
   marketFilter: a.marketFilter, marketStrongExempt: a.marketStrongExempt ?? true, marketExemptSize: a.marketExemptSize ?? 0.5, marketExemptMinQuality: a.marketExemptMinQuality ?? 90, marketExemptMinAgreeing: a.marketExemptMinAgreeing ?? 0, marketAboveOpen: a.marketAboveOpen ?? true, marketTrend: a.marketTrend ?? '5M', marketFlatRsPct: a.marketFlatRsPct ?? 0, marketAgainstRsPct: a.marketAgainstRsPct ?? 0, relativeStrength: a.relativeStrength, minRelStrengthPct: a.minRelStrengthPct ?? 0.25, dailyTrendFilter: a.dailyTrendFilter ?? true, narrowMorningFilter: a.narrowMorningFilter ?? false, chopFilter: a.chopFilter ?? false, sectorBreadthFilter: a.sectorBreadthFilter ?? false, sellBreadthFilter: a.sellBreadthFilter ?? true, sellBreadthMaxPct: a.sellBreadthMaxPct ?? 50, targetR: a.targetR,
   maxTargetDailyAtr: a.maxTargetDailyAtr ?? 1.25,
@@ -343,6 +344,7 @@ const draftOf = (a: AutoConfig): Draft => ({
   retestEntry: a.retestEntry ?? false,
   retestAtr: a.retestAtr ?? 0.25,
   retestBars: a.retestBars ?? 3,
+  retestMaxMin: a.retestMaxMin ?? 15,
   liveFromPaper: a.liveFromPaper ?? true,
   paperAggressive: a.paperAggressive ?? true,
   paperMirrorLive: a.paperMirrorLive ?? true,
@@ -629,6 +631,7 @@ export default function AutoPilot({
       retestEntry: draft.retestEntry,
       retestAtr: draft.retestAtr,
       retestBars: draft.retestBars,
+      retestMaxMin: draft.retestMaxMin,
       liveFromPaper: draft.liveFromPaper,
       paperAggressive: draft.paperAggressive,
       paperMirrorLive: draft.paperMirrorLive,
@@ -1105,6 +1108,7 @@ export default function AutoPilot({
                 ['stallMinR', 'No-follow-through min move (R)', 0, 1.5, 0.05, 'favourable move a trade needs by then to be kept'],
                 ['retestAtr', 'Retest depth (× ATR)', 0.05, 2, 0.05, 'how far back toward the breakout the resting entry sits'],
                 ['retestBars', 'Retest wait (bars)', 1, 12, 1, 'strategy-timeframe bars before an unfilled retest order is cancelled'],
+                ['retestMaxMin', 'Retest wait, at most (min)', 0, 120, 5, 'longest wait whatever the timeframe; late fills lose; 0 = bars only'],
               ] as const)}
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>

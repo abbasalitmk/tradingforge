@@ -108,6 +108,15 @@ export function parseEquities(rows: readonly unknown[]): EquityInstrument[] {
   return out;
 }
 
+/** Stocks Upstox allows for intraday orders, refreshed daily; SDE (1 Jan 2027) was refused for not being on it. */
+export const NSE_INTRADAY_URL = 'https://assets.upstox.com/market-quote/instruments/exchange/NSE_MIS.json.gz';
+
+/** Instrument keys of the cash stocks on Upstox's intraday list. */
+export const parseIntradayKeys = (rows: readonly unknown[]): Set<string> => new Set(rows.flatMap((raw) => {
+  const r = raw as Record<string, unknown>;
+  return r['segment'] === 'NSE_EQ' && typeof r['instrument_key'] === 'string' ? [r['instrument_key']] : [];
+}));
+
 /** The raw master rows — one download serves derivatives and equities. */
 export async function fetchMasterRows(
   url: string = NSE_MASTER_URL,

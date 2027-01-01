@@ -21,7 +21,7 @@ import {
 } from '@tradeforger/strategy';
 import { AiReviewer, ClaudeVerifier, claudeEntryPayload, claudePlanPayload, CLAUDE_MODEL, type AiDecision, type ConsensusDecision, type ClaudeEntryInput, type ClaudeUsage } from '@tradeforger/ai';
 import {
-  DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseMaster, parseEquities, FnoDesk, reanchorOptionPlan, minUnderlyingStopPct,
+  DEFAULT_OPTION_PLAN, DEFAULT_STRIKE_PARAMS, fetchMasterRows, parseIntradayKeys, NSE_INTRADAY_URL, parseMaster, parseEquities, FnoDesk, reanchorOptionPlan, minUnderlyingStopPct,
   pickFnoAutoUnderlyings, daysToExpiry, optionTimeStopMinutes,
   type FnoPlan, type FnoPlanView, type DerivativeContract, type EquityInstrument, type FnoAutoPick, type FnoQuoteSample,
 } from '@tradeforger/fno';
@@ -40,11 +40,11 @@ import { StrategyRegistry } from './registry.ts';
 import { TradeMemory, analyzeClosedTrade, type TradeLogEntry } from './memory.ts';
 import {
   LiveAnalyzer, AutoConfigSchema, rankEligible, mergeCandles, segmentsForMode, modeForSegments, sideAllowed,
-  staleInstruments, paperLiveRanking, RANK_NEUTRAL_TRADES, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, compareEntries, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, computeSectorBreadth, claudeRules, claudeStops, needsDoubleCheck, NORMAL_ENTRY_MIN,
+  staleInstruments, paperLiveRanking, RANK_NEUTRAL_TRADES, learnedTargetR, filterStudy, claudeStudy, claudeDecidesInLive, slotStudy, slotOf, effectiveEvidenceMultiplier, tradePriorityScore, compareEntries, chaseBlocker, decide, repriceToMarket, retestLevel, equityTickPaise, levelsOnTick, shouldRetestEntry, retestWaitMin, computeSectorBreadth, claudeRules, claudeStops, needsDoubleCheck, NORMAL_ENTRY_MIN,
   type AutoConfig, type ClosedBarCacheEntry, type ExcursionSample, type FilterStudyRow, type ClaudeStudyRow, type SlotStudyRow, type DecisionContext, type RankCategory, type StrategyRecord, type LiveAnalysis, type LiveSetup, type Target, type SectorBreadthReading, claudeReviewable,
 } from './live.ts';
 import { checkClaudePlan, planEntryBlocker, planLimits, planMarketBlocker, replannedSetup, liveReplansUsed, planAskDue, planAsked, planRefusals, setupKey, PLAN_RETRY_MS, type CheckedPlan, type PlanAsk, type PlanRefusal } from './claude-plan.ts';
-import { MarketScanner, finderEveryMs, finderTrouble, nextPicks, FINDER_FROM, PREOPEN_MIN_TURNOVER_CR } from './scan.ts';
+import { MarketScanner, addTurnoverDay, finderEveryMs, finderTrouble, nextPicks, usualTurnover, FINDER_FROM, PREOPEN_MIN_TURNOVER_CR, USUAL_TURNOVER_FROM, type TurnoverDays } from './scan.ts';
 import { ResearchLab } from './research.ts';
 import {
   EngineUnit, EngineLimitsSchema, FnoEngineConfigSchema, entryOrderStatus,
@@ -1087,7 +1087,7 @@ async function enterEquity(
       : null,
     ...(retest ? {
       entryTrigger: signal.side === 'BUY' ? 'BELOW' as const : 'ABOVE' as const,
-      entryExpiresAt: meta.plan?.expiresAt ?? clock.ms() + auto.retestBars * tfMin * 60_000,
+      entryExpiresAt: meta.plan?.expiresAt ?? clock.ms() + retestWaitMin(tfMin, auto) * 60_000,
     } : {}),
     strategyId: meta.strategyId,
     ...(meta.strategyVersion ? { strategyVersion: meta.strategyVersion } : {}),
@@ -1096,7 +1096,7 @@ async function enterEquity(
     ...(meta.aiMeta ? { aiMeta: meta.aiMeta } : {}),
   }, { broker });
   return r.ok
-    ? { ok: true, positionId: r.position.id, detail: `${qty} × ₹${entryRs.toFixed(2)}${meta.plan?.kind === 'PULLBACK' ? ` (Claude's pullback order, ${Math.round((meta.plan.expiresAt - clock.ms()) / 60_000)} min)` : retest ? ` (retest order, ${auto.retestBars} bars)` : ''}${shareNote}${gaveUpNote} · net R:R ${netRR.toFixed(2)} after ~₹${costAtTarget.toFixed(2)} charges${trailR ? ` · trail ${auto.trailGapR}R from +${auto.trailStartR}R` : stagedTrail ? ' · staged trail' : auto.trailStop ? ' · trailing stop' : ''}` }
+    ? { ok: true, positionId: r.position.id, detail: `${qty} × ₹${entryRs.toFixed(2)}${meta.plan?.kind === 'PULLBACK' ? ` (Claude's pullback order, ${Math.round((meta.plan.expiresAt - clock.ms()) / 60_000)} min)` : retest ? ` (retest order, waits ${retestWaitMin(tfMin, auto)} min)` : ''}${shareNote}${gaveUpNote} · net R:R ${netRR.toFixed(2)} after ~₹${costAtTarget.toFixed(2)} charges${trailR ? ` · trail ${auto.trailGapR}R from +${auto.trailStartR}R` : stagedTrail ? ' · staged trail' : auto.trailStop ? ' · trailing stop' : ''}` }
     : { ok: false, reason: r.reason };
 }
 
@@ -1969,6 +1969,8 @@ function finderFailed(why: string): void {
 /** Stop analysing an auto pick, unless the default universe or the user also lists it. */
 function dropAutoPick(key: string): void {
   autoPicks.delete(key);
+  scanMisses.delete(key);
+  scanHeld.delete(key);
   if (watchlistExtra.has(key) || DEFAULT_UNIVERSE.some((u) => u.instrumentKey === key)) return;
   intradayFetchedDay.delete(key);
   watchlist.delete(key);
@@ -1979,6 +1981,42 @@ function dropAutoPick(key: string): void {
     || fnoDesk.feedKeys().includes(key)
     || shared.focus?.instrumentKey === key || shared.singleTarget?.instrumentKey === key;
   if (!needed) feed.unsubscribe([key]);
+}
+
+/** Looks in a row at which a followed stock had no place on the list (`nextPicks`). */
+const scanMisses = new Map<string, number>();
+/** Followed stocks the last look would not have picked, and why: watched, not traded. `until`: from then on it may. */
+const scanHeld = new Map<string, { readonly why: string; readonly until: number | null }>();
+/** Instrument keys Upstox allows for intraday; null until the list has loaded, and then nothing is refused for it. */
+let intradayKeys: ReadonlySet<string> | null = null;
+const NOT_INTRADAY = 'Upstox does not allow intraday trades in this stock';
+
+const TURNOVER_KEY = 'scan:turnover';
+let turnoverDays: TurnoverDays = {};
+let turnoverTriedAt = 0;
+
+/** Once after each session: what every stock traded, so tomorrow's scan knows who is usually liquid. */
+async function recordTurnover(): Promise<void> {
+  const mins = istMinutes(clock.now());
+  const today = istDateKey(clock.now());
+  if (mins < SESSION.CLOSE + 10 || turnoverDays[today] || nse.closedReason() || clock.ms() - turnoverTriedAt < 10 * 60_000) return;
+  turnoverTriedAt = clock.ms();
+  if (equities.length === 0 && !(await loadMaster())) return;
+  const quotes = await allQuotes(equities.filter(isCompanyShare));
+  if (quotes.length < 500) throw new Error(`only ${quotes.length} quotes`);
+  turnoverDays = addTurnoverDay(turnoverDays, today, quotes);
+  await settingsStore.set(TURNOVER_KEY, turnoverDays);
+  console.log(`[universe] turnover of ${today} kept: ${Object.values(turnoverDays[today]!).filter((cr) => cr >= equity.auto.autoUniverseMinTurnoverCr).length} stocks traded ₹${equity.auto.autoUniverseMinTurnoverCr} Cr or more`);
+}
+
+/** Why the scan follows this stock but it may not be traded now, or null. */
+function stockBlock(symbol: string, minutesIst: number | undefined): string | null {
+  for (const [key, held] of scanHeld) {
+    const w = watchlist.get(key);
+    if (w?.symbol === symbol) return held.until !== null && (minutesIst ?? 0) >= held.until ? null : held.why;
+  }
+  if (intradayKeys) for (const [key, w] of watchlist) if (w.symbol === symbol) return key.startsWith('NSE_EQ|') && !intradayKeys.has(key) ? NOT_INTRADAY : null;
+  return null;
 }
 
 let masterAttemptAt = 0;
@@ -2007,12 +2045,51 @@ async function loadMaster(): Promise<boolean> {
       }
     }
     masterContracts = parseMaster(rows);
+    await fetchMasterRows(NSE_INTRADAY_URL).then((r) => {
+      const keys = parseIntradayKeys(r);
+      if (keys.size < 500) throw new Error(`only ${keys.size} stocks`);
+      intradayKeys = keys;
+      console.log(`[master] ${keys.size} stocks allowed for intraday`);
+    }).catch((e) => console.warn(`[master] intraday list not loaded, ${intradayKeys ? 'the last one stays' : 'no stock is refused for it'}:`, e instanceof Error ? e.message : e));
     console.log(`[master] ${equities.length} NSE equities, ${masterContracts.length} F&O contracts`);
     return equities.length > 0;
   } catch (e) {
     console.error('[master] instrument master failed to load — scanner and focus lookup unavailable:', e instanceof Error ? e.message : e);
     return false;
   }
+}
+
+/**
+ * Company shares only. ETFs (INF… fund-unit ISINs) share the EQ series, but a gold or index ETF tracks something else
+ * entirely, is mostly not allowed intraday at Upstox, and its steady turnover crowds the movers list.
+ */
+const isCompanyShare = (e: EquityInstrument): boolean => (e.isin ?? e.instrumentKey.split('|')[1] ?? '').startsWith('INE');
+
+/** One quote for each of these stocks; a failed call throws. */
+async function allQuotes(stocks: readonly EquityInstrument[]): Promise<QuoteLite[]> {
+  const quotes: QuoteLite[] = [];
+  for (let i = 0; i < stocks.length; i += QUOTE_BATCH) {
+    const batch = stocks.slice(i, i + QUOTE_BATCH);
+    const byKey = new Map(batch.map((e) => [e.instrumentKey, e]));
+    const r = await client.quotes(batch.map((e) => e.instrumentKey));
+    if (!r.ok) throw new Error(`quotes: ${r.error.message}`);
+    for (const q of r.value) {
+      const eq = byKey.get(q.instrument_token);
+      if (!eq || !(q.last_price > 0)) continue;
+      quotes.push({
+        instrumentKey: q.instrument_token, symbol: eq.symbol, name: eq.name, ltp: q.last_price,
+        open: q.ohlc?.open ?? q.last_price, high: q.ohlc?.high ?? q.last_price, low: q.ohlc?.low ?? q.last_price,
+        // The quote's ohlc.close is the LTP intraday; net_change is vs the previous close.
+        prevClose: q.last_price - (q.net_change ?? 0),
+        volume: q.volume ?? 0,
+        bid: q.depth?.buy?.[0]?.price ?? 0,
+        ask: q.depth?.sell?.[0]?.price ?? 0,
+        ...(q.upper_circuit_limit ? { upperCircuit: q.upper_circuit_limit } : {}),
+        ...(q.lower_circuit_limit ? { lowerCircuit: q.lower_circuit_limit } : {}),
+      });
+    }
+  }
+  return quotes;
 }
 
 /**
@@ -2033,35 +2110,12 @@ async function refreshAutoUniverse(): Promise<void> {
   }
   autoUniverse.busy = true;
   autoUniverse.attemptedAt = clock.ms();
-  // Company shares only. ETFs (INF… fund-unit ISINs) share the EQ series, but a
-  // gold or index ETF tracks something else entirely, is mostly not allowed
-  // intraday at Upstox, and its steady turnover crowds the movers list.
-  const stocks = equities.filter((e) => (e.isin ?? e.instrumentKey.split('|')[1] ?? '').startsWith('INE'));
+  const stocks = equities.filter(isCompanyShare);
   try {
-    const quotes: QuoteLite[] = [];
-    for (let i = 0; i < stocks.length; i += QUOTE_BATCH) {
-      const batch = stocks.slice(i, i + QUOTE_BATCH);
-      const byKey = new Map(batch.map((e) => [e.instrumentKey, e]));
-      const r = await client.quotes(batch.map((e) => e.instrumentKey));
-      if (!r.ok) throw new Error(`quotes: ${r.error.message}`);
-      for (const q of r.value) {
-        const eq = byKey.get(q.instrument_token);
-        if (!eq || !(q.last_price > 0)) continue;
-        quotes.push({
-          instrumentKey: q.instrument_token, symbol: eq.symbol, name: eq.name, ltp: q.last_price,
-          open: q.ohlc?.open ?? q.last_price, high: q.ohlc?.high ?? q.last_price, low: q.ohlc?.low ?? q.last_price,
-          // The quote's ohlc.close is the LTP intraday; net_change is vs the previous close.
-          prevClose: q.last_price - (q.net_change ?? 0),
-          volume: q.volume ?? 0,
-          bid: q.depth?.buy?.[0]?.price ?? 0,
-          ask: q.depth?.sell?.[0]?.price ?? 0,
-          ...(q.upper_circuit_limit ? { upperCircuit: q.upper_circuit_limit } : {}),
-          ...(q.lower_circuit_limit ? { lowerCircuit: q.lower_circuit_limit } : {}),
-        });
-      }
-    }
+    const quotes = await allQuotes(stocks);
 
-    const preOpen = istMinutes(clock.now()) < SESSION.OPEN;
+    const mins = istMinutes(clock.now());
+    const preOpen = mins < SESSION.OPEN;
     // Refresh live NSE sector peer breadth for zero extra API calls from the 2,440+ quotes just fetched.
     if (!preOpen) sectorBreadthMap = computeSectorBreadth(quotes, sectorOf);
 
@@ -2077,7 +2131,7 @@ async function refreshAutoUniverse(): Promise<void> {
       minPrice: equity.auto.minPrice,
       maxPrice: equity.auto.maxPrice > 0 && equity.auto.maxPrice < 500000 ? Math.min(equity.auto.maxPrice, affordable) : affordable,
       side: equity.auto.tradeSide,
-      sessionMinutes: istMinutes(clock.now()),
+      sessionMinutes: mins,
       maxSpreadPct: preOpen ? 0 : equity.auto.maxSpreadPct,
       multiBucket: true,
       // Big movers (CUPID, SWIGGY, SJVN on 15 Dec) come in too: PAPER trades them to
@@ -2086,8 +2140,14 @@ async function refreshAutoUniverse(): Promise<void> {
       maxRangePct: UNIVERSE_MAX_MOVE_PCT,
       fillLiquid: true,
     };
-    const ranked = pickUniverse(quotes, rules);
-    const { picks, drop } = nextPicks(ranked, new Set(autoPicks.keys()), size, preOpen);
+    // Usually liquid stocks are followed from the first look; they are traded on today's turnover until 10:00 (`scanHeld`).
+    const usualCr = usualTurnover(turnoverDays, istDateKey(clock.now()));
+    const usual = { cr: (key: string) => usualCr.get(key), minCr: equity.auto.autoUniverseMinTurnoverCr };
+    const followRules: UniversePickOptions = { ...rules, usual: { ...usual, fromMin: 0 } };
+    const tradeRules: UniversePickOptions = { ...rules, usual: { ...usual, fromMin: USUAL_TURNOVER_FROM } };
+    const mayTrade = intradayKeys === null ? quotes : quotes.filter((q) => intradayKeys!.has(q.instrumentKey));
+    const ranked = pickUniverse(mayTrade, followRules);
+    const { picks, drop } = nextPicks(ranked, new Set(autoPicks.keys()), size, mins, scanMisses);
     for (const key of drop) dropAutoPick(key);
     const fresh: string[] = [];
     for (const q of picks) {
@@ -2114,15 +2174,23 @@ async function refreshAutoUniverse(): Promise<void> {
     }
     if (fresh.length > 0 && feed.isConnected) feed.subscribe(fresh, 'full');
     void warmMissingCandles();
+    scanHeld.clear();
+    if (!preOpen) {
+      for (const q of quotes) {
+        if (!autoPicks.has(q.instrumentKey) || watchlistExtra.has(q.instrumentKey) || DEFAULT_UNIVERSE.some((u) => u.instrumentKey === q.instrumentKey)) continue;
+        const why = pickBlocker(q, tradeRules);
+        if (why) scanHeld.set(q.instrumentKey, { why: `followed, not traded now: ${why}`, until: pickBlocker(q, followRules) === null ? USUAL_TURNOVER_FROM : null });
+      }
+    }
 
-    if (!preOpen) history.leftOut('equity', quotes.filter((q) => Math.abs(changePct(q)) >= BIG_MOVE_PCT && !autoPicks.has(q.instrumentKey) && !watchlist.has(q.instrumentKey)).map((q) => ({
+    if (!preOpen) history.leftOut('equity', quotes.filter((q) => (Math.abs(changePct(q)) >= BIG_MOVE_PCT || (usualCr.get(q.instrumentKey) ?? 0) >= 2 * usual.minCr) && !autoPicks.has(q.instrumentKey) && !watchlist.has(q.instrumentKey)).map((q) => ({
       symbol: q.symbol,
-      reason: pickBlocker(q, rules) ?? `the list is full (${size} stocks)`,
+      reason: intradayKeys && !intradayKeys.has(q.instrumentKey) ? NOT_INTRADAY : pickBlocker(q, followRules) ?? `the list is full (${size} stocks)`,
       data: { changePct: Math.round(changePct(q) * 100) / 100, price: q.ltp, turnoverCr: Math.round(turnoverCr(q) * 10) / 10, volume: q.volume, bid: q.bid ?? null, ask: q.ask ?? null, upperCircuit: q.upperCircuit ?? null, lowerCircuit: q.lowerCircuit ?? null },
     })));
 
     Object.assign(autoUniverse, { refreshedAt: clock.ms(), scanned: quotes.length, error: null });
-    console.log(`[universe] ${picks.length} picks from ${quotes.length} quotes (+${fresh.length} new): ${picks.map((q) => q.symbol).join(', ')}`);
+    console.log(`[universe] ${autoPicks.size} followed, ${scanHeld.size} of them not traded now; ${picks.length} picks from ${quotes.length} quotes (+${fresh.length} new): ${picks.map((q) => q.symbol).join(', ')}`);
   } catch (e) {
     finderFailed(e instanceof Error ? e.message : String(e));
   } finally {
@@ -2372,6 +2440,7 @@ function decisionContext(engine: EngineUnit, broker: BrokerId = engine.trader.ac
     reentryWaitSec: (symbol) => engine.reentryWaitSec(symbol, broker),
     tradedToday: (symbol) => engine.tradedToday(symbol, broker),
     tradesToday: (symbol) => engine.tradesToday(symbol, broker).length,
+    stockBlock,
     open: {
       total: open.length,
       byStrategy,
@@ -2852,6 +2921,8 @@ async function act(engine: EngineUnit, a: LiveAnalysis, s: LiveSetup, broker: Br
   if (r.ok) {
     const placed = r.positionId ? engine.trader.positions.get(r.positionId as ManagedPosition['id']) : undefined;
     if (placed) engine.noteEntry(placed);
+    // An order that ran out of time is not simply placed again: waiting longer is what loses.
+    if (placed?.entryExpiresAt && !plan) engine.cooldown.set(`${broker}|${a.instrumentKey}|${s.style}`, placed.entryExpiresAt + 5 * 60_000);
     const shadowTag = isLiveOrder ? '' : engine.isLive() ? ' [SHADOW PAPER]' : '';
     const exemptTag = s.marketExempt ? ' · strong entry against NIFTY' : '';
     if (claudeEntry && r.positionId) claudeEntry.positionId = r.positionId;
@@ -3754,6 +3825,7 @@ function startLoops(): void {
   };
   runUniverseSweep();
   setInterval(runUniverseSweep, 30_000);
+  setInterval(() => void recordTurnover().catch((e) => console.warn('[universe] turnover of the day not kept:', e instanceof Error ? e.message : e)), 60_000);
 
   // Exits: 15:00 pending-entry cancel, 15:05 square-off, time stops, staged trails, per-trade loss.
   // Each engine manages its own positions with its own breaker verdict independently!
@@ -3986,6 +4058,7 @@ async function seedWarmupCandles(): Promise<void> {
 async function restoreSettings(): Promise<void> {
   let savedEq: PersistedEngineUnitSettings | null = null;
   let savedFno: PersistedEngineUnitSettings | null = null;
+  turnoverDays = await settingsStore.get<TurnoverDays>(TURNOVER_KEY).catch(() => null) ?? {};
   try {
     [savedEq, savedFno] = await Promise.all([
       settingsStore.get<PersistedEngineUnitSettings>('settings:equity'),

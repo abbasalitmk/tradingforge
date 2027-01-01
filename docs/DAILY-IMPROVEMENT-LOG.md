@@ -121,7 +121,7 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
 | Opening-range breakout of the busiest stocks (first 30 min, stop at the other end, engine trail) | 2026-12-28 | Rule fixed on 46 sessions (19 Oct – 28 Dec): 10 busiest by volume against their own usual `+0.10R` (327). Unseen 19 Jun – 25 Sep: `-0.03R` (533), 5 busiest `+0.01R` (258). | Not a strategy. Only the order held: busy stocks do better than quiet ones. |
 | Following or fading a big move late in the day | 2026-12-28 | Following it: about `-0.1R` from 12:00 (recent), `-0.15R` to `-0.18R` from 11:00 (June – Sep). Fading it: `-0.15R` to `-0.23R`. | Keep the late-entry and used-up-move rules. |
 | Loosening any one entry rule because of the day's missed winners | 2026-12-29 | Setups stopped by one rule alone, 115 sessions, net of charges, June – Sep / Oct – Dec: stop `-0.28R` (2,431) / `-0.23R` (1,554), R:R `-0.14R` (2,463) / `-0.09R` (1,914), daily trend `0.00R` (125) / `-0.35R` (50), quality `-0.03R` (36) / `-0.38R` (42), 15-min trend `-0.37R` (60) / `+0.01R` (39). None is positive in both. | Keep the rules; look for better strategies instead. |
-| Cancelling every retest order after 15 minutes | 2026-12-29 | Replay: later fills of 15-minute strategies `-0.21R` (34) to `-0.34R` (98); but the 4 real PAPER ones all won (`+1.09R`). The two disagree. | Full wait while money is free; `giveUpWaitingMin` only when a new trade needs it. |
+| ~~Cancelling every retest order after 15 minutes~~ (overturned 2027-01-01) | 2026-12-29 | Replay: later fills of 15-minute strategies `-0.21R` (34) to `-0.34R` (98); but the 4 real PAPER ones all won (`+1.09R`). The two disagree. | `retestMaxMin: 15` since 2027-01-01: a year of data agrees with the replay (after 15 minutes `-0.42R`, 34; at once `-0.11R`, 2,158). |
 | A new entry built from what big movers had in common beforehand | 2026-12-29 | 28,342 stock-days, 115 sessions, 23 signs (volume, gap, ranges, trend, sector, market), linear model and trees, trained on one period and tested on the other, 09:30 – 12:00, 4 exits: 48 combinations, one above zero in both periods (best 3 a day at 10:15, `+0.10R` / `+0.02R`, within chance). The signs tell which stocks will move, not the direction. | No new strategy from price and volume signs alone. |
 | Wider stops on setups that pass every rule | 2026-12-29 | Stop ×1.5 / ×2 / ×3 looks better in R (`-0.09R` / `-0.03R` at ×2) only because R grows; per rupee traded nothing changes (`-0.18%` / `-0.05%` now, `-0.19%` / `-0.04%` at ×2). | Compare stop sizes in % of the trade value, not in R. |
 | Breakout of the first 30 or 45 minutes on likely movers (usual range × volume) | 2026-12-29 | Top 5, first 30 min: `-0.10R` (274, June – Sep) / `+0.09R` (164, Oct – Dec); top 15 `-0.08R` / `-0.01R`. | As the opening-range row above. |
@@ -150,7 +150,7 @@ Never curve-fit to a single session. Any filter, stop floor, or strategy tweak m
 | **2026-12-29** (post-market) | Claude | `3` / `67%` / `+0.62R` / `+₹498` | `9` / `56%` / `+0.088R` / `1.26` / `+₹2,206` | `2` / `50%` / `+0.88R` / `+₹20,305` | `giveUpWaitingMin`; clear "no money left" reason; finder from 09:15 | Claude right again: CONFIRM `+0.3R` (6), CAUTION `-0.2R` (6); no rule worth loosening over 115 sessions |
 | **2026-12-30** (post-market) | Claude | `4` / `100%` / `+0.75R` / `+₹437` | `9` / `44%` / `-0.13R` / `1.17` / `+₹1,266` | `0` | Unfilled orders give their place in the daily limit back (build 214) | Claude CONFIRM `+1.7R` (6), CAUTION `-0.4R` (6); F&O picks and `VWAP_SD_REVERSION_15M` are weak points |
 | **2026-12-31** (post-market) | Claude | `6` / `33%` / `-0.60R` / `-₹1,936` | `15` / `33%` / `-0.57R` / `0.17` / `-₹19,396` | `2` / `0%` / `-0.68R` / `-₹12,263` | `sellBreadthFilter`; re-planned entries must be alive at their own price and go with the NIFTY | Sells `-0.59R` (131), buys `+0.06R` (180); 3 trades outside the top 10 `-₹1,994`; 1R was ₹540, not ₹146 |
-| **2027-01-01** (post-market) | Claude | `3` / `67%` / `+0.19R` / `+₹347` | `13` / `62%` / `-0.01R` / — / `+₹1,484` | `1` / `0%` / `-0.18R` / `-₹1,290` | None; plan only (`PLAN-2027-01-01.md`) | `OPEN_RISK` shut LIVE from 09:45 with the day at about ±0; scan list fell from 93 to 5 stocks at 09:15 |
+| **2027-01-01** (post-market) | Claude | `3` / `67%` / `+0.19R` / `+₹347` | `13` / `62%` / `-0.01R` / — / `+₹1,484` | `1` / `0%` / `-0.18R` / `-₹1,290` | 4 equal parts; only real loss stops LIVE; steady scan list; 15-minute order wait; SUPERTREND_MOMENTUM from 10:00 | `OPEN_RISK` shut LIVE from 09:45 with the day at about ±0; scan list fell from 93 to 5 stocks at 09:15 |
 
 ---
 
@@ -770,3 +770,21 @@ Both audits were compared first. Gemini's record and ours agree on the AUBANK an
   - No help: close of the signal bar, its size, room to the day's low or high, NIFTY over the last 15 minutes.
 - **SDE:** refused by Upstox as not allowed intraday. Upstox's public `NSE_MIS.json.gz` lists the allowed stocks (1,421) and their margin; SDE is not in it.
 - **Waits for the owner:** 4 parts at 1.0% with a 3% limit on real loss; no stop after 3 losses in a row; SUPERTREND_MOMENTUM from 10:00; charges in the day's result.
+
+### 2027-01-01 (Evening) — Four parts, real loss only, a steady scan list, no late fills (Model: Claude)
+- **Owner's decision:** 4 equal parts, risk per trade stays 1.5%, build all of the plan, and look at SAIL. More than the usual three changes in one day, at the owner's request.
+- **SAIL (`+0.19R`):** the order of 09:30 filled at 09:54. The price had fallen from 143.91 to 143.35 without us, come back, and the stock was flat. Full story in `PLAN-2027-01-01.md` 2.3.
+- **Changes, PAPER and LIVE alike unless said:**
+  1. `equalShares` 3 to 4. Equity LIVE: `OPEN_RISK` removed, no stop after 3 losses in a row, margin mark 95%, charges of closed trades count in the 3%.
+  2. `retestMaxMin: 15`: a breakout order waits 15 minutes at most and is not placed again within 5 minutes after that.
+  3. Scan: up to 220 usually liquid stocks from 09:00; nobody leaves before 09:30, later after 3 looks without a place; a look every minute until 09:30; stocks it would not pick are watched, not traded; from 10:00 the usual turnover is enough. Turnover of each day is kept after 15:40.
+  4. Only stocks on Upstox's intraday list.
+  5. `strategyFromMin`: SUPERTREND_MOMENTUM from 10:00.
+  6. Much-traded stocks (₹60 crore a day or more) that are not followed get their reason in the history.
+- **Scan replayed on today's prices (the 330 most traded stocks):** 244 followed at 09:15 (it was 14), 1 dropped and 2 added in the whole day after 09:16. Allowed to trade: 64 at 09:20, 92 at 09:30, 244 from 10:00 (it was 116 at 11:00).
+- **Hypotheses:**
+  - LIVE is never refused for possible losses; refusals under 3% real loss: 0.
+  - The list at 09:16 is not shorter than at 09:14; stocks going on and off: fewer than 30 a day.
+  - Entries from 10:00 in stocks under the turnover floor do better than `-0.2R` (20 trades).
+  - No order refused as "not allowed on this scrip".
+  - Candle budget at 09:20 stays under 70%; no scan falls behind with 350 stocks.

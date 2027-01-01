@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   FixedClock,
   istDateKey,
-  rupeesToPaise,
+  rupeesToPaise, paiseToRupees,
   type Paise,
   type PositionState,
 } from '@tradeforger/core';
@@ -576,11 +576,11 @@ describe('Two-Engine Concurrency & Isolation (Equity + F&O)', () => {
     // Delivery (product 'D') never applies intraday leverage
     expect(equity.exposureRoomPaise('D', rupeesToPaise(10_000), 'UPSTOX')).toBe(rupeesToPaise(10_000));
 
-    // One intraday trade: a third of the same buying power, PAPER from its own capital; delivery is not split.
-    expect(equity.auto.equalShares).toBe(3);
-    expect(equity.equalSharePaise('I', rupeesToPaise(10_000), 'UPSTOX')).toBe(rupeesToPaise(10_000));
-    expect(equity.equalSharePaise('I', rupeesToPaise(40_000), 'UPSTOX')).toBe(Math.floor(rupeesToPaise(50_000) / 3));
-    expect(equity.equalSharePaise('I', rupeesToPaise(10_000), 'PAPER')).toBe(rupeesToPaise(equity.auto.paperCapital));
+    // One intraday trade: a quarter of the same buying power, PAPER from its own capital; delivery is not split.
+    expect(equity.auto.equalShares).toBe(4);
+    expect(equity.equalSharePaise('I', rupeesToPaise(10_000), 'UPSTOX')).toBe(rupeesToPaise(7_500));
+    expect(equity.equalSharePaise('I', rupeesToPaise(40_000), 'UPSTOX')).toBe(rupeesToPaise(12_500));
+    expect(equity.equalSharePaise('I', rupeesToPaise(10_000), 'PAPER')).toBe(rupeesToPaise(equity.auto.paperCapital * 0.75));
     expect(equity.equalSharePaise('D', rupeesToPaise(10_000), 'UPSTOX')).toBeNull();
     equity.auto = { ...equity.auto, equalShares: 0 };
     expect(equity.equalSharePaise('I', rupeesToPaise(10_000), 'UPSTOX')).toBeNull();
@@ -623,61 +623,44 @@ describe('Two-Engine Concurrency & Isolation (Equity + F&O)', () => {
     expect(equity.entryTally('UPSTOX').count).toBe(0);
   });
 
-  it('31 Dec 2026: LIVE equity counts what open trades can still lose in the daily loss limit, PAPER does not', () => {
-    const clock = new FixedClock(new Date('2026-12-31T10:07:00+05:30'));
+  it('1 Jan 2027: open trades that could hit their stops never block a LIVE trade, real loss of 3% with charges does', () => {
+    const clock = new FixedClock(new Date('2027-01-01T10:28:00+05:30'));
     const { machine } = makeMachine();
-    const capital = rupeesToPaise(51_320);
-    const equity = new EngineUnit({
-      id: 'equity', clock, cfg: makeCfg(), client: makeFakeClient().client, machine,
+    const capital = rupeesToPaise(49_397);
+    const unit = (id: 'equity' | 'fno') => new EngineUnit({
+      id, clock, cfg: makeCfg(), client: makeFakeClient().client, machine,
       accountCapitalPaise: () => capital, onDryRun: () => undefined, onPositionClosed: () => undefined,
     });
+    const equity = unit('equity');
     equity.limits = { ...equity.limits, dailyLossLimitPct: 3, maxDeployed: 500_000 };
+    equity.sizing = { ...equity.sizing, riskPct: 1.5 };
+    equity.armLive('test-user');
     const prices: Record<string, number> = {};
-    const add = (id: string, broker: 'UPSTOX' | 'PAPER', over: object) => equity.trader.restore({
-      id, instrumentKey: id, symbol: id, segment: 'EQ', style: 'INTRADAY', product: 'I', broker, side: 'BUY', state: 'MANAGING',
-      quantity: 100, filledQuantity: 100, entry: rupeesToPaise(400), avgEntry: rupeesToPaise(400), stopLoss: rupeesToPaise(396), target: rupeesToPaise(408),
-      costPaise: rupeesToPaise(40_000), openedAt: clock.ms(), ...over,
-    } as never);
-    const inputs = (over: object = {}) => ({
-      accountCapitalPaise: capital, accountUsedPaise: null, lastTickMs: clock.ms(), brokerDivergence: false,
-      ltpOf: (k: string) => prices[k] ?? null, ...over,
+    const pos = (id: string, over: object = {}) => ({
+      id, instrumentKey: id, symbol: id, segment: 'EQ', style: 'INTRADAY', product: 'I', broker: 'UPSTOX', side: 'SELL', state: 'MANAGING',
+      quantity: 64, filledQuantity: 64, entry: rupeesToPaise(573), avgEntry: rupeesToPaise(573), stopLoss: rupeesToPaise(581.65), target: rupeesToPaise(557.2),
+      costPaise: rupeesToPaise(36_672), openedAt: clock.ms() - 3_600_000, closedAt: null, exitPrice: null, exitReason: null, realisedPnl: null, ...over,
     }) as never;
-    const risk = () => (equity.snapshot(inputs(), 'UPSTOX').openRiskPaise ?? 0) / 100;
-    const trips = (b: 'UPSTOX' | 'PAPER') => equity.verdict(inputs(), b).trips.map((t) => t.id);
+    const trips = (accountUsed: number | null = null) => equity.verdict({
+      accountCapitalPaise: capital, accountUsedPaise: accountUsed === null ? null : rupeesToPaise(accountUsed), lastTickMs: clock.ms(), brokerDivergence: false,
+      ltpOf: (k: string) => prices[k] ?? null,
+    } as never, 'UPSTOX').trips.map((t) => t.id);
 
-    // ₹400 to the stop plus charges; the price nearer the stop moves the loss from "can" to "is".
-    add('HELD', 'UPSTOX', {});
-    expect(risk()).toBeGreaterThan(400);
-    expect(risk()).toBeLessThan(480);
-    const full = risk();
-    prices['HELD'] = 397;
-    expect(risk()).toBeCloseTo(full - 300, 0);
-    // The stop moved up to ₹402 with the price at ₹405: only the ₹300 above it is at risk.
-    prices['HELD'] = 405;
-    add('HELD', 'UPSTOX', { virtualStopPaise: rupeesToPaise(402) });
-    expect(risk()).toBeCloseTo(full - 100, 0);
-    // A waiting sell order counts as if it fills; a delivery trade and PAPER's trades do not count.
-    prices['HELD'] = 400;
-    add('HELD', 'UPSTOX', {});
-    add('WAITS', 'UPSTOX', { side: 'SELL', state: 'ENTRY_ACKED', filledQuantity: 0, avgEntry: null, stopLoss: rupeesToPaise(404) });
-    expect(risk()).toBeCloseTo(2 * full, -1);
-    add('SWING', 'UPSTOX', { product: 'D', style: 'SWING' });
-    add('PAPER', 'PAPER', {});
-    expect(risk()).toBeCloseTo(2 * full, -1);
-    expect(trips('UPSTOX')).not.toContain('OPEN_RISK');
-
-    // 3% of ₹51,320 is ₹1,540: two more trades of ₹400 risk reach it, before anything is lost.
-    add('THIRD', 'UPSTOX', {});
-    expect(trips('UPSTOX')).not.toContain('OPEN_RISK');
-    add('FOURTH', 'UPSTOX', {});
-    expect(trips('UPSTOX')).toContain('OPEN_RISK');
-    expect(trips('UPSTOX')).not.toContain('DAILY_LOSS');
-    expect(equity.verdict(inputs(), 'UPSTOX').allowExits).toBe(true);
-    for (const id of ['P2', 'P3', 'P4', 'P5', 'P6']) add(id, 'PAPER', {});
-    expect(trips('PAPER')).not.toContain('OPEN_RISK');
-    // One is sold: its place is free again.
-    add('FOURTH', 'UPSTOX', { state: 'CLOSED' });
-    expect(trips('UPSTOX')).not.toContain('OPEN_RISK');
+    // Three open trades with their stops about ₹550 away each: the fourth may go. Today this was blocked at +₹61.
+    for (const id of ['A', 'B', 'C']) { equity.trader.restore(pos(id)); prices[id] = 573; }
+    expect(trips()).toEqual([]);
+    // Three losses in a row stop nothing either, and neither does a margin of 85%.
+    const closed = (id: string, exit: number) => pos(id, { state: 'CLOSED', closedAt: clock.ms() - 600_000, exitPrice: rupeesToPaise(exit), exitReason: 'STOPLOSS', realisedPnl: rupeesToPaise((573 - exit) * 64) });
+    equity.trader.restoreDay([closed('L1', 575), closed('L2', 575), closed('L3', 575), closed('L4', 575)]);
+    expect(trips(0.85 * 49_397)).toEqual([]);
+    expect(trips(0.96 * 49_397)).toEqual(['MARGIN']);
+    // ₹1,408 lost in prices is under 3% (₹1,482); with the charges of the two trades it is over.
+    equity.trader.restoreDay([closed('L1', 584), closed('L2', 584)]);
+    expect(paiseToRupees(equity.trader.realisedPnlFor('UPSTOX'))).toBeCloseTo(-1_408, 0);
+    expect(paiseToRupees(equity.trader.chargesFor('UPSTOX'))).toBeGreaterThan(74);
+    expect(trips()).toEqual(['DAILY_LOSS']);
+    // F&O keeps its own limits.
+    expect(unit('fno').limitsNow('UPSTOX').maxConsecutiveLosses).toBe(3);
   });
 
   it('returns nullable contract and premium on pre-contract rejected FnoDesk plans', () => {

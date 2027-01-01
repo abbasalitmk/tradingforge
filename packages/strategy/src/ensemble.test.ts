@@ -209,6 +209,22 @@ describe('screener', () => {
       expect(pickBlocker(base, { size: 1, minTurnoverCr: 1, side: 'BUY', maxPrice: 505 })).toBe('price ₹508 above ₹505');
     });
 
+    it('a stock that usually trades enough passes the floor from its minute on, and nothing else is waived', () => {
+      const slow = day('SLOW', 508, 495, 509, 494, 20_000); // ₹1 Cr so far
+      const at = (sessionMinutes: number, cr: number | undefined, fromMin: number) =>
+        pickBlocker(slow, { size: 10, minTurnoverCr: 30, side: 'BOTH', sessionMinutes, usual: { cr: () => cr, minCr: 30, fromMin } });
+      expect(at(600, 80, 600)).toBeNull();
+      expect(at(599, 80, 600)).toMatch(/^only ₹1\.0 Cr traded so far/);
+      expect(at(599, 80, 0)).toBeNull();
+      expect(at(600, 20, 600)).toMatch(/traded so far/);
+      expect(at(600, undefined, 600)).toMatch(/traded so far/);
+      expect(pickBlocker({ ...slow, bid: 506, ask: 509 }, { size: 10, minTurnoverCr: 30, side: 'BOTH', sessionMinutes: 600, maxSpreadPct: 0.1, usual: { cr: () => 80, minCr: 30, fromMin: 600 } })).toMatch(/^spread/);
+      // Before the open the auction is small: the usual figure brings the stock in, biggest first.
+      const two = [{ ...slow, volume: 0 }, { ...slow, instrumentKey: 'B', symbol: 'B', volume: 0 }];
+      expect(pickUniverse(two, { size: 2, minTurnoverCr: 0.25, side: 'BOTH', sessionMinutes: 540, minChangePct: 50, multiBucket: true, fillLiquid: true,
+        usual: { cr: (k) => (k === 'B' ? 90 : 40), minCr: 30, fromMin: 0 } }).map((x) => x.symbol).sort()).toEqual(['B', 'SLOW']);
+    });
+
     it('scales the turnover floor down in early morning so mid/small-cap movers qualify by 09:25', () => {
       // ₹6 Cr turnover (ltp=500, vol=120,000): below ₹25 Cr full-day floor,
       // passes at 09:25 IST (20% of 25 = 5 Cr), rejected at 13:20 IST (100% = 25 Cr).

@@ -2,7 +2,7 @@ import { SESSION, istDateKey, type Clock } from '@tradeforger/core';
 import type { UpstoxClient } from '@tradeforger/upstox';
 import type { EquityInstrument } from '@tradeforger/fno';
 import {
-  prefilter, screen, getStrategy, type QuoteLite, type ScanCandidate, type ScanFilters, type ScanResult, type Params,
+  prefilter, screen, getStrategy, turnoverCr, type QuoteLite, type ScanCandidate, type ScanFilters, type ScanResult, type Params,
 } from '@tradeforger/strategy';
 import { runBacktest, computeMetrics, defaultBacktestFor } from '@tradeforger/backtest';
 import { backfill } from '@tradeforger/data';
@@ -193,27 +193,63 @@ export class MarketScanner {
 /** The first look at the market: 09:00, when the exchange's pre-open session starts. */
 export const FINDER_FROM = SESSION.OPEN - 15;
 /** Most stocks taken before 09:15: their candles must be in without using up the budget the open needs. */
-export const PREOPEN_PICKS = 120;
+export const PREOPEN_PICKS = 220;
 /** Turnover a stock needs in the pre-open session to be worth loading early, ₹ crore. */
 export const PREOPEN_MIN_TURNOVER_CR = 0.25;
 
 /**
- * The scan list after one look at the market. In session: the ranked stocks, those already followed first; the
- * others leave. Before 09:15 the auction's few trades cannot say who will not trade, so stocks are only added.
+ * The scan list after one look at the market. In session: the ranked stocks, those already followed first. A followed stock
+ * that no longer ranks stays until 09:30, and after that until it has failed `SCAN_MISSES` looks in a row: on 1 Jan 2027
+ * the look at 09:15:17 dropped 88 of 93 stocks because nobody had traded ₹4.5 crore in 17 seconds. Before 09:15 the
+ * auction's few trades cannot say who will not trade, so stocks are only added. `misses` is kept between looks.
  */
 export function nextPicks<T extends { readonly instrumentKey: string }>(
-  ranked: readonly T[], followed: ReadonlySet<string>, size: number, preOpen: boolean,
+  ranked: readonly T[], followed: ReadonlySet<string>, size: number, minutesIst: number, misses: Map<string, number> = new Map(),
 ): { picks: T[]; drop: string[] } {
+  const preOpen = minutesIst < SESSION.OPEN;
   const stay = ranked.filter((q) => followed.has(q.instrumentKey)).slice(0, size);
-  const room = Math.max(0, preOpen ? Math.min(size, PREOPEN_PICKS) - followed.size : size - stay.length);
+  const ranks = new Set(stay.map((q) => q.instrumentKey));
+  const missing = preOpen ? [] : [...followed].filter((k) => !ranks.has(k));
+  for (const k of [...misses.keys()]) if (!followed.has(k) || ranks.has(k)) misses.delete(k);
+  for (const k of missing) misses.set(k, (misses.get(k) ?? 0) + 1);
+  const wait = minutesIst < SCAN_KEEP_UNTIL ? missing : missing.filter((k) => misses.get(k)! < SCAN_MISSES);
+  const kept = new Set(wait.slice(0, Math.max(0, size - stay.length)));
+  const room = Math.max(0, preOpen ? Math.min(size, PREOPEN_PICKS) - followed.size : size - stay.length - kept.size);
   const picks = [...stay, ...ranked.filter((q) => !followed.has(q.instrumentKey)).slice(0, room)];
-  const next = new Set(picks.map((q) => q.instrumentKey));
-  return { picks, drop: preOpen ? [] : [...followed].filter((k) => !next.has(k)) };
+  const drop = missing.filter((k) => !kept.has(k));
+  for (const k of drop) misses.delete(k);
+  return { picks, drop };
 }
 
-/** A full look at the market: every 5 minutes from 09:00, every minute from 09:15 to 09:24, while the day's movers show themselves, then every 5 minutes. */
+/** Until 09:30 no followed stock leaves the list; after that only after this many looks in a row without a place. */
+export const SCAN_KEEP_UNTIL = SESSION.OPEN + 15;
+export const SCAN_MISSES = 3;
+/** From 10:00 a stock's usual turnover is enough to trade it; before that it must have traded enough today. */
+export const USUAL_TURNOVER_FROM = 600;
+/** Days of turnover kept for a stock's usual figure. */
+const USUAL_DAYS = 5;
+
+/** Turnover of past days, ₹ crore by instrument key: written once after each session. */
+export type TurnoverDays = Readonly<Record<string, Readonly<Record<string, number>>>>;
+
+/** Add one day's turnover and keep the latest days; stocks under ₹5 crore are left out. */
+export function addTurnoverDay(days: TurnoverDays, day: string, quotes: readonly QuoteLite[]): TurnoverDays {
+  const row = Object.fromEntries(quotes.map((q) => [q.instrumentKey, Math.round(turnoverCr(q) * 10) / 10] as const).filter(([, cr]) => cr >= 5));
+  const all = { ...days, [day]: row };
+  return Object.fromEntries(Object.keys(all).sort().slice(-USUAL_DAYS).map((d) => [d, all[d]!]));
+}
+
+/** Average turnover of each stock over the days kept before `today`; a day it is missing from counts as 0. */
+export function usualTurnover(days: TurnoverDays, today: string): Map<string, number> {
+  const past = Object.entries(days).filter(([d]) => d < today);
+  const sum = new Map<string, number>();
+  for (const [, row] of past) for (const [k, cr] of Object.entries(row)) sum.set(k, (sum.get(k) ?? 0) + cr / past.length);
+  return sum;
+}
+
+/** A full look at the market: every 5 minutes from 09:00, every minute from 09:15 to 09:30, while the day's movers show themselves, then every 5 minutes. */
 export const finderEveryMs = (minutesIst: number): number =>
-  (minutesIst >= SESSION.OPEN && minutesIst < SESSION.OPEN + 10 ? 60_000 : 5 * 60_000);
+  (minutesIst >= SESSION.OPEN && minutesIst <= SESSION.OPEN + 15 ? 60_000 : 5 * 60_000);
 
 /** After this long without a new list during the session, the owner is told. */
 export const FINDER_LATE_MS = 10 * 60_000;

@@ -141,7 +141,6 @@ describe('home view', () => {
     expect(buildHome(state(), {}, [], at('08:00')).market.label).toBe('Market opens at 09:15');
     expect(buildHome(state(), {}, [], at('11:00', '2026-12-26')).market.open).toBe(false);
     expect(buildHome(trip('DAILY_LOSS'), {}, [], NOW).blocked).toBe('Daily loss limit reached');
-    expect(buildHome(trip('OPEN_RISK'), {}, [], NOW).blocked).toBe('Open trades could reach the daily loss limit');
     expect(buildHome(trip('OUTSIDE_WINDOW'), {}, [], NOW).blocked).toBeNull();
     expect(buildHome(state(), {}, [], NOW).finder).toBeNull();
     expect(buildHome({ ...state(), stockFinderTrouble: 'The stock finder has not updated for 12 minutes' }, {}, [], NOW).finder).toMatch(/12 minutes/);

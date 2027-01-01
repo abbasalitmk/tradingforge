@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { FixedClock, type Paise } from '@tradeforger/core';
 import { evaluate, DEFAULT_LIMITS, type RiskSnapshot } from '@tradeforger/safety';
 import { pickUniverse, type QuoteLite } from '@tradeforger/strategy';
-import { decide, morningRangeAtr, relativeVolume, twoSidedChopReason, computeSectorBreadth, shareAboveVwap, AutoConfigSchema, DEFAULT_AUTO, type ClosedBarCacheEntry, type AutoConfig, type DecisionContext, type Target } from './live.ts';
+import { decide, morningRangeAtr, relativeVolume, twoSidedChopReason, computeSectorBreadth, shareAboveVwap, retestWaitMin, AutoConfigSchema, DEFAULT_AUTO, type ClosedBarCacheEntry, type AutoConfig, type DecisionContext, type Target } from './live.ts';
 
 /*
  * Acceptance check of every entry filter against the AutoPilot settings the
@@ -333,6 +333,28 @@ describe('two-sided chop (TWO_SIDED_CHOP) & sector peer breadth (SECTOR_AGAINST)
     const p = decide(chopped, target, { ...PRODUCTION, paperAggressive: true }, ctx);
     expect(p.blockers).toEqual([]);
     expect(p.paperSkipped).toEqual(expect.arrayContaining(['TWO_SIDED_CHOP', 'SECTOR_AGAINST']));
+  });
+});
+
+describe('1 Jan 2027: start times, followed stocks, waiting orders', () => {
+  it('SUPERTREND_MOMENTUM enters only from 10:00, every other strategy as before, PAPER and LIVE alike', () => {
+    for (const c of [{}, { mode: 'LIVE' as const, paperLive: () => true }, { mode: 'LIVE' as const, paperMirror: true, paperLive: () => true }]) {
+      const at = (minutesIst: number, primaryStrategyId: string) => blockers({ primaryStrategyId }, { ...c, minutesIst });
+      expect(at(599, 'SUPERTREND_MOMENTUM')).toEqual(['SUPERTREND_MOMENTUM trades only from 10:00']);
+      expect(at(600, 'SUPERTREND_MOMENTUM')).toEqual([]);
+      expect(at(599, 'INSIDE_BAR_15M')).toEqual([]);
+    }
+    expect(blockers({ primaryStrategyId: 'SUPERTREND_MOMENTUM' }, { minutesIst: 599 }, { strategyFromMin: {} })).toEqual([]);
+  });
+  it('a followed stock that may not be traded now is blocked with its reason', () => {
+    const stockBlock = (_: string, m: number | undefined) => ((m ?? 0) < 600 ? 'followed, not traded now: only ₹1.0 Cr traded so far' : null);
+    expect(blockers({}, { minutesIst: 595, stockBlock })).toEqual(['followed, not traded now: only ₹1.0 Cr traded so far']);
+    expect(blockers({}, { minutesIst: 600, stockBlock })).toEqual([]);
+  });
+  it('a retest order waits 15 minutes at most, whatever the timeframe', () => {
+    expect([5, 15].map((tf) => retestWaitMin(tf, DEFAULT_AUTO))).toEqual([15, 15]);
+    expect(retestWaitMin(5, { retestBars: 2, retestMaxMin: 15 })).toBe(10);
+    expect(retestWaitMin(15, { retestBars: 3, retestMaxMin: 0 })).toBe(45);
   });
 });
 

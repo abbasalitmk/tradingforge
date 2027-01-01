@@ -171,7 +171,7 @@ export const exitWords = (reason: string | null | undefined): string | null =>
   (reason ? EXIT_WORDS[reason] ?? prettyStrategy(reason) : null);
 
 const TRIP_WORDS: Record<string, string> = {
-  MANUAL_HALT: 'Stopped by you', DAILY_LOSS: 'Daily loss limit reached', OPEN_RISK: 'Open trades could reach the daily loss limit', PER_TRADE_LOSS: 'One trade lost too much',
+  MANUAL_HALT: 'Stopped by you', DAILY_LOSS: 'Daily loss limit reached', PER_TRADE_LOSS: 'One trade lost too much',
   CONSECUTIVE_LOSSES: 'Too many losses in a row', MAX_POSITIONS: 'Maximum open trades reached', ORDERS_PER_DAY: 'Daily order limit reached',
   ORDERS_PER_MINUTE: 'Too many orders at once', REJECT_RATE: 'The broker refused several orders', FEED_STALE: 'Live prices are not arriving',
   DIVERGENCE: 'The broker shows something different', MARGIN: 'Not enough margin left', MAINTENANCE_WINDOW: 'Upstox maintenance until 05:30',

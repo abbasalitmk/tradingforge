@@ -132,7 +132,17 @@ export interface UniversePickOptions {
    * so the strategies see the whole liquid market, not only today's movers.
    */
   readonly fillLiquid?: boolean;
+  /**
+   * A stock's turnover on a normal day, ₹ crore. From `fromMin` on, one that usually trades `minCr` passes the
+   * turnover floor whatever it has traded today. Year, trades that passed every rule: the stocks today's floor leaves
+   * out did worse before 09:45 (-0.33R, 170, against -0.12R) and better from 10:00 (+0.02R, 368, against -0.17R).
+   */
+  readonly usual?: { readonly cr: (instrumentKey: string) => number | undefined; readonly minCr: number; readonly fromMin: number };
 }
+
+/** Whether the stock's usual turnover stands in for today's at this minute. */
+const usuallyLiquid = (q: QuoteLite, o: UniversePickOptions): boolean =>
+  o.usual !== undefined && (o.sessionMinutes ?? 0) >= o.usual.fromMin && (o.usual.cr(q.instrumentKey) ?? 0) >= o.usual.minCr;
 
 /**
  * A price band of 2% or 5% is what NSE gives illiquid and surveillance-listed
@@ -225,7 +235,7 @@ export function pickBlocker(q: QuoteLite, o: UniversePickOptions): string | null
   if (!(q.ltp > 0)) return 'no price';
   if (o.minPrice !== undefined && o.minPrice > 0 && q.ltp < o.minPrice) return `price ₹${q.ltp} below ₹${o.minPrice}`;
   if (o.maxPrice !== undefined && o.maxPrice > 0 && q.ltp > o.maxPrice) return `price ₹${q.ltp} above ₹${o.maxPrice}`;
-  if (turnoverCr(q) < minTurnCr) return `only ₹${turnoverCr(q).toFixed(1)} Cr traded so far (needs ₹${minTurnCr.toFixed(1)} Cr by now)`;
+  if (turnoverCr(q) < minTurnCr && !usuallyLiquid(q, o)) return `only ₹${turnoverCr(q).toFixed(1)} Cr traded so far (needs ₹${minTurnCr.toFixed(1)} Cr by now)`;
   if (Math.abs(changePct(q)) > maxCh) return `moved ${changePct(q).toFixed(1)}% today (max ${maxCh}%)`;
   // Skip hyper-volatile news/circuit-whipsaw stocks whose intraday range already exceeded 7.5% (or 1.5x maxCh).
   const maxRangePct = o.maxRangePct ?? Math.max(7.5, maxCh * 1.5);
@@ -299,7 +309,8 @@ export function pickUniverse(quotes: readonly QuoteLite[], o: UniversePickOption
   // Fill any remaining capacity with additional fresh movers.
   if (picked.length < targetSize) add(movers, targetSize - picked.length);
   if (o.fillLiquid && picked.length < targetSize) {
-    add([...baseEligible].sort((a, b) => turnoverCr(b) - turnoverCr(a)), targetSize - picked.length);
+    const size = (q: QuoteLite): number => Math.max(turnoverCr(q), usuallyLiquid(q, o) ? o.usual!.cr(q.instrumentKey)! : 0);
+    add([...baseEligible].sort((a, b) => size(b) - size(a)), targetSize - picked.length);
   }
   return picked;
 }

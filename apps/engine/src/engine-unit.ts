@@ -628,6 +628,10 @@ export class EngineUnit {
         perTradeLossPct: Math.max(base.perTradeLossPct, this.sizing.riskPct),
         maxConcurrentPositions: this.auto.maxOpenPositions,
         qualityOffWindow: this.auto.offWindowQuality,
+        // Equity (owner, 1 Jan 2027): only real loss stops new trades. Trades after three losses in a row did no worse
+        // over a year (+0.04R, 119, against -0.14R), and every order's own margin is checked before it is sent, so
+        // the fourth equal share may use money the general 80% mark would hold back.
+        ...(this.id === 'equity' ? { maxConsecutiveLosses: 1_000, maxMarginUtilisationPct: 95 } : {}),
       };
     }
     return {
@@ -662,7 +666,8 @@ export class EngineUnit {
     const cap = this.capitalPaise(inputs.accountCapitalPaise, broker);
     const liveOpen = this.trader.live(broker);
     const unreal = this.unrealisedTotal(inputs.ltpOf, broker);
-    const realised = this.trader.realisedPnlFor(broker);
+    // Equity LIVE: the daily loss limit counts what was really lost, charges included.
+    const realised = (this.trader.realisedPnlFor(broker) - (this.id === 'equity' && !isPaper ? this.trader.chargesFor(broker) : 0)) as Paise;
 
     let worst = 0;
     for (const p of liveOpen) {
@@ -684,10 +689,6 @@ export class EngineUnit {
       manualHalt: this.manualHalt,
       marketClosed: inputs.marketClosed ?? null,
       worstOpenLossPaise: Math.abs(worst) as Paise,
-      // Equity LIVE, intraday trades: a stop of a delivery trade is not a loss of today.
-      ...(this.id === 'equity' && !isPaper
-        ? { openRiskPaise: liveOpen.filter((p) => p.product === 'I').reduce((s, p) => s + this.trader.openRisk(p, inputs.ltpOf(p.instrumentKey)), 0) as Paise }
-        : {}),
     };
   }
 

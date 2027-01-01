@@ -254,9 +254,9 @@ export const AutoConfigSchema = z.object({
   /**
    * Split the intraday buying power (capital × `maxLeverage`) into this many equal shares; one cash intraday trade
    * never uses more than one (owner, 28 Dec 2026: AUBANK and CDSL used it all, and the next confirmed setup had no
-   * money left). The risk per trade still applies: the smaller of the two decides. 0 = no split.
+   * money left; four shares since 1 Jan 2027). The risk per trade still applies: the smaller of the two decides. 0 = no split.
    */
-  equalShares: z.number().int().min(0).max(10).default(3),
+  equalShares: z.number().int().min(0).max(10).default(4),
   /**
    * LIVE: when a new trade that passed everything finds less than half an equal share free, the order that has waited
    * longest, at least this many minutes and unfilled, is cancelled for it (`orderToGiveUp`). 0 = off. PAPER always has money.
@@ -296,6 +296,17 @@ export const AutoConfigSchema = z.object({
   retestEntry: z.boolean().default(true),
   retestAtr: z.number().min(0.05).max(2).default(0.2),
   retestBars: z.number().int().min(1).max(12).default(3),
+  /**
+   * Longest wait of a retest order in minutes, whatever the timeframe; 0 = `retestBars` alone. Three 15-minute bars
+   * were 45 minutes: SAIL (1 Jan 2027) filled after 24, when the break had already gone and come back and the stock
+   * moved sideways. Year: filled at once -0.11R (2,158), after 10 minutes -0.29R (58), after 15 -0.42R (34).
+   */
+  retestMaxMin: z.number().int().min(0).max(120).default(15),
+  /**
+   * Strategies that enter equity intraday only from this minute of the day (600 = 10:00), PAPER and LIVE.
+   * SUPERTREND_MOMENTUM before 10:00: -0.33R (190), negative in all 12 months of 2026; from 10:00 -0.01R (171).
+   */
+  strategyFromMin: z.record(z.string(), z.number().int().min(555).max(870)).default({ SUPERTREND_MOMENTUM: 600 }),
   retestBreakoutsOnly: z.boolean().default(true),
   /**
    * LIVE from the paper ranking: besides human-APPROVED strategies, the top
@@ -668,7 +679,7 @@ export const DEFAULT_AUTO: AutoConfig = {
   autoUniverseSize: 350,
   autoUniverseMinTurnoverCr: 30,
   maxLeverage: 3,
-  equalShares: 3,
+  equalShares: 4,
   giveUpWaitingMin: 15,
   fnoPaperUnranked: true,
   fnoClaudeOpinion: true,
@@ -679,6 +690,8 @@ export const DEFAULT_AUTO: AutoConfig = {
   retestEntry: true,
   retestAtr: 0.2,
   retestBars: 3,
+  retestMaxMin: 15,
+  strategyFromMin: { SUPERTREND_MOMENTUM: 600 },
   retestBreakoutsOnly: true,
   liveFromPaper: true,
   paperMaxEntriesPerDay: 1000,
@@ -1576,7 +1589,16 @@ export interface DecisionContext {
   readonly tradedToday?: (symbol: string) => boolean;
   /** How many entries on this symbol closed today (`secondEntryClaude`). */
   readonly tradesToday?: (symbol: string) => number;
+  /** Why this stock is followed but may not be traded now (too little traded, wide spread, not allowed intraday); null = it may. */
+  readonly stockBlock?: (symbol: string, minutesIst: number | undefined) => string | null;
 }
+
+/** Minutes a retest order may wait for its price. */
+export const retestWaitMin = (timeframeMin: number, cfg: Pick<AutoConfig, 'retestBars' | 'retestMaxMin'>): number =>
+  Math.min(cfg.retestBars * timeframeMin, cfg.retestMaxMin > 0 ? cfg.retestMaxMin : Infinity);
+
+/** "HH:MM" of a minute of the day. */
+const hhmm = (m: number): string => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 
 /** Where a setup of this style on this target would be entered, or why it cannot be. */
 export function routeFor(
@@ -2134,6 +2156,12 @@ export function decide(
   const learning = stratBlocks.length > 0 && fnoPaperLearns(setup.primaryStrategyId, route, cfg, ctx)
     && strategyBlockers(setup.primaryStrategyId, rankKey, cfg, ctx, strong, true).length === 0;
   if (!unranked && !learning) blockers.push(...stratBlocks);
+  if (route === 'EQ_INTRADAY') {
+    const from = cfg.strategyFromMin[setup.primaryStrategyId];
+    if (from !== undefined && ctx.minutesIst !== undefined && ctx.minutesIst < from) blockers.push(`${setup.primaryStrategyId} trades only from ${hhmm(from)}`);
+    const held = ctx.stockBlock?.(target.symbol, ctx.minutesIst);
+    if (held) blockers.push(held);
+  }
   const beforeNormal = setup.style === 'INTRADAY' && route !== 'FNO' && ctx.minutesIst !== undefined && ctx.minutesIst < NORMAL_ENTRY_MIN;
   // The first candle closes at 09:20: from then a strong setup with the NIFTY may go before 09:25, on Claude's CONFIRM.
   const early = beforeNormal && cfg.earlyStrongEntries && ctx.minutesIst! >= SESSION.ENTRY_START && ctx.mode === 'LIVE' && route === 'EQ_INTRADAY'

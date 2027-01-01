@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { newSignalId, FixedClock, type Paise, type Signal } from '@tradeforger/core';
-import { parseMaster, parseEquities, FnoUniverse, daysToExpiry, type DerivativeContract } from './contracts.ts';
+import { parseMaster, parseEquities, parseIntradayKeys, FnoUniverse, daysToExpiry, type DerivativeContract } from './contracts.ts';
 import { analyzeChain, classifyBuildup, computeChainDelta, type OptionChain, type OptionQuote, type ChainRow } from './chain.ts';
 import { pickExpiry, pickStrike, DEFAULT_STRIKE_PARAMS } from './select.ts';
 import { planOption, minUnderlyingStopPct, planFuture, bsmPrice, reanchorOptionPlan, optionTimeStopMinutes, DEFAULT_OPTION_PLAN } from './plan.ts';
@@ -399,5 +399,11 @@ describe('Phase 2 F&O hardening', () => {
     expect(optionTimeStopMinutes(30, 15, 2)).toBe(45);
     // Respects higher user-configured baseTimeStop
     expect(optionTimeStopMinutes(90, 5, 2)).toBe(90);
+  });
+});
+
+describe('parseIntradayKeys', () => {
+  it('keeps the cash stocks on the list and ignores broken rows', () => {
+    expect([...parseIntradayKeys([{ segment: 'NSE_EQ', instrument_key: 'NSE_EQ|A' }, { segment: 'BSE_EQ', instrument_key: 'BSE_EQ|A' }, { segment: 'NSE_EQ' }])]).toEqual(['NSE_EQ|A']);
   });
 });

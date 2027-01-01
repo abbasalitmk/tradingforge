@@ -2,7 +2,7 @@ import { type Clock, type Paise, istMinutes, istDateKey, SESSION, pctOf, entryBl
 import type { Limits } from './limits.ts';
 
 export type BreakerId =
-  | 'DAILY_LOSS' | 'OPEN_RISK' | 'PER_TRADE_LOSS' | 'CONSECUTIVE_LOSSES'
+  | 'DAILY_LOSS' | 'PER_TRADE_LOSS' | 'CONSECUTIVE_LOSSES'
   | 'MAX_POSITIONS' | 'ORDERS_PER_DAY' | 'ORDERS_PER_MINUTE'
   | 'REJECT_RATE' | 'FEED_STALE' | 'DIVERGENCE' | 'MARGIN'
   | 'OUTSIDE_WINDOW' | 'MARKET_CLOSED' | 'MAINTENANCE_WINDOW' | 'MANUAL_HALT';
@@ -33,8 +33,6 @@ export interface RiskSnapshot {
   readonly marketClosed?: string | null;
   /** Worst open position's unrealised loss, as a positive number. */
   readonly worstOpenLossPaise: Paise;
-  /** What the open trades can still lose from here if every stop is hit; absent = not counted. */
-  readonly openRiskPaise?: Paise;
 }
 
 export interface Verdict {
@@ -71,15 +69,6 @@ export function evaluate(snap: RiskSnapshot, limits: Limits, clock: Clock): Verd
     trips.push({
       id: 'DAILY_LOSS',
       detail: `P&L ${totalPnl} paise breached limit ${dailyLossLimit}`,
-      allowExits: true,
-    });
-  } else if (snap.openRiskPaise && totalPnl - snap.openRiskPaise <= -dailyLossLimit) {
-    // Not lost yet, but the stops of the open trades alone would take the day there: another trade could only pass
-    // the limit. It clears by itself when a trade closes better than its stop, or a stop moves up.
-    const rs = (paise: number): string => `₹${Math.round(Math.abs(paise) / 100)}`;
-    trips.push({
-      id: 'OPEN_RISK',
-      detail: `today ${totalPnl < 0 ? '-' : '+'}${rs(totalPnl)}, open trades can still lose ${rs(snap.openRiskPaise)}: together the daily loss limit of ${rs(dailyLossLimit)}`,
       allowExits: true,
     });
   }

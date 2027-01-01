@@ -197,9 +197,22 @@ const EXIT_RETRY_MS = 5_000;
 
 interface Ledger {
   realisedPnl: Paise;
+  /** Brokerage, taxes and fees of the closed trades: `realisedPnl` is before them. */
+  charges: Paise;
   consecutiveLosses: number;
   orderTimes: number[];
   rejectTimes: number[];
+}
+
+/** Charges of a closed share trade, both legs; 0 for options and for a trade without prices. */
+export function closedCharges(p: Pick<ManagedPosition, 'contract' | 'product' | 'side' | 'avgEntry' | 'entry' | 'exitPrice' | 'filledQuantity'>): Paise {
+  if (p.contract || p.exitPrice === null || p.filledQuantity <= 0) return 0 as Paise;
+  const [entry, exit] = [paiseToRupees(p.avgEntry ?? p.entry), paiseToRupees(p.exitPrice)];
+  const { totalCharges } = computeIndianCharges({
+    style: p.product === 'I' ? 'INTRADAY' : 'SWING', qty: p.filledQuantity,
+    buyPrice: p.side === 'BUY' ? entry : exit, sellPrice: p.side === 'BUY' ? exit : entry,
+  });
+  return Math.round(totalCharges * 100) as Paise;
 }
 
 /** Journal rows written before positions recorded their broker were all paper. */
@@ -276,7 +289,7 @@ export class Trader {
   private ledger(id: BrokerId = this.active): Ledger {
     let l = this.ledgers.get(id);
     if (!l) {
-      l = { realisedPnl: 0 as Paise, consecutiveLosses: 0, orderTimes: [], rejectTimes: [] };
+      l = { realisedPnl: 0 as Paise, charges: 0 as Paise, consecutiveLosses: 0, orderTimes: [], rejectTimes: [] };
       this.ledgers.set(id, l);
     }
     return l;
@@ -304,6 +317,7 @@ export class Trader {
     for (const p of closed) {
       const l = this.ledger(brokerOfRecord(p));
       l.realisedPnl = (l.realisedPnl + p.realisedPnl!) as Paise;
+      l.charges = (l.charges + closedCharges(p)) as Paise;
       if (!isOperatorExit(p.exitReason)) l.consecutiveLosses = p.realisedPnl! < 0 ? l.consecutiveLosses + 1 : 0;
       l.orderTimes.push(p.closedAt!);
     }
@@ -321,6 +335,8 @@ export class Trader {
   /** Today's realised P&L on the active broker (or a specific broker when passed). */
   get realisedPnl(): Paise { return this.ledger().realisedPnl; }
   realisedPnlFor(broker: BrokerId): Paise { return this.ledger(broker).realisedPnl; }
+  /** What today's closed share trades cost in charges. */
+  chargesFor(broker: BrokerId): Paise { return this.ledger(broker).charges; }
   get consecutiveLosses(): number { return this.ledger().consecutiveLosses; }
   consecutiveLossesFor(broker: BrokerId): number { return this.ledger(broker).consecutiveLosses; }
   get ordersToday(): number { return this.ledger().orderTimes.length; }
@@ -363,26 +379,6 @@ export class Trader {
     if (p.filledQuantity <= 0 || p.avgEntry === null || ltp === null || ltp <= 0) return 0 as Paise;
     const px = rupeesToPaise(ltp);
     return ((p.side === 'BUY' ? px - p.avgEntry : p.avgEntry - px) * p.filledQuantity) as Paise;
-  }
-
-  /**
-   * What this position loses from the present price if its stop is hit, charges included. A waiting order counts
-   * as if it fills; a stop that has moved into profit still risks the open profit above it.
-   */
-  openRisk(p: ManagedPosition, ltp: number | null): Paise {
-    const dir = p.side === 'BUY' ? 1 : -1;
-    const stop = p.virtualStopPaise ?? p.stopLoss;
-    const held = p.avgEntry === null ? 0 : Math.max(0, p.filledQuantity - (p.exitedQuantity ?? 0));
-    const waiting = p.state === 'ENTRY_SENT' || p.state === 'ENTRY_ACKED' ? Math.max(0, p.quantity - p.filledQuantity) : 0;
-    const qty = held + waiting;
-    if (qty === 0) return 0 as Paise;
-    const from = ltp !== null && ltp > 0 ? rupeesToPaise(ltp) : p.avgEntry ?? p.entry;
-    const loss = Math.max(0, dir * (from - stop)) * held + Math.max(0, dir * (p.entry - stop)) * waiting;
-    const [entryRs, stopRs] = [paiseToRupees(p.avgEntry ?? p.entry), paiseToRupees(stop)];
-    const charges = computeIndianCharges({
-      style: 'INTRADAY', qty, buyPrice: dir === 1 ? entryRs : stopRs, sellPrice: dir === 1 ? stopRs : entryRs,
-    }).totalCharges;
-    return Math.round(loss + charges * 100) as Paise;
   }
 
   open(
@@ -574,6 +570,7 @@ export class Trader {
     const l = this.ledger(p.broker);
     l.orderTimes.push(at);
     l.realisedPnl = (l.realisedPnl + pnl) as Paise;
+    l.charges = (l.charges + closedCharges(p)) as Paise;
     if (!isOperatorExit(p.exitReason)) l.consecutiveLosses = pnl < 0 ? l.consecutiveLosses + 1 : 0;
     await m.transition(p, 'CLOSED');
     this.log(`[TRADE CLOSED] ${p.contract?.tradingSymbol ?? p.symbol} ${p.exitReason} @ ₹${(price / 100).toFixed(2)} P&L ₹${(pnl / 100).toFixed(2)}`);
@@ -702,6 +699,7 @@ export class Trader {
         this.rollDay();
         const l = this.ledger(p.broker);
         l.realisedPnl = (l.realisedPnl + pnl) as Paise;
+        l.charges = (l.charges + closedCharges(p)) as Paise;
       }
       await m.transition(p, 'CLOSED');
       this.log(`[RESOLVED] ${p.symbol} closed by operator — ${r.note}`);

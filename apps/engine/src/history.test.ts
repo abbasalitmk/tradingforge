@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Candle, Clock } from '@tradeforger/core';
 import { HistoryLog, historyKey, ruleName, type HistoryEvent, type HistoryRow, type HistoryStore, type SetupSeen, type TradeSeen } from './history.ts';
 import { historyFilter } from './history-store.ts';
-import { FINDER_FROM, FINDER_LATE_MS, PREOPEN_PICKS, finderEveryMs, finderTrouble, nextPicks } from './scan.ts';
+import { FINDER_FROM, FINDER_LATE_MS, PREOPEN_PICKS, SCAN_MISSES, addTurnoverDay, finderEveryMs, finderTrouble, nextPicks, usualTurnover } from './scan.ts';
 
 const DAY = '2026-12-28';
 const at = (hhmm: string): number => new Date(`${DAY}T${hhmm}:00+05:30`).getTime();
@@ -271,23 +271,52 @@ describe('nextPicks', () => {
   const keys = (l: readonly { instrumentKey: string }[]) => l.map((x) => x.instrumentKey);
   it('starts at 09:00 and before the open only adds stocks, up to its own limit', () => {
     expect(FINDER_FROM).toBe(540);
-    expect(nextPicks(q(300), new Set(), 350, true).picks).toHaveLength(PREOPEN_PICKS);
-    const later = nextPicks(q(300, 50), new Set(keys(q(60))), 350, true);
+    expect(nextPicks(q(300), new Set(), 350, 540).picks).toHaveLength(PREOPEN_PICKS);
+    const later = nextPicks(q(300, 50), new Set(keys(q(60))), 350, 551);
     expect(later.drop).toEqual([]);
     expect(later.picks).toHaveLength(10 + PREOPEN_PICKS - 60);
-    expect(nextPicks([], new Set(['A']), 350, true)).toEqual({ picks: [], drop: [] });
-    expect(nextPicks(q(300), new Set(keys(q(200, 400))), 350, true).picks).toEqual([]);
+    expect(nextPicks([], new Set(['A']), 350, 554)).toEqual({ picks: [], drop: [] });
+    expect(nextPicks(q(300), new Set(keys(q(PREOPEN_PICKS, 400))), 350, 551).picks).toEqual([]);
   });
-  it('in session keeps the followed ones first and drops what no longer ranks', () => {
-    const r = nextPicks(q(6), new Set(['S4', 'S9']), 3, false);
-    expect(keys(r.picks)).toEqual(['S4', 'S0', 'S1']);
-    expect(r.drop).toEqual(['S9']);
+  it('1 Jan 2027: the look at 09:15:17 keeps all 93 stocks of the pre-open, though only 5 rank', () => {
+    const followed = new Set(keys(q(93)));
+    const r = nextPicks(q(5), followed, 350, 555);
+    expect(r.drop).toEqual([]);
+    expect(keys(r.picks)).toEqual(['S0', 'S1', 'S2', 'S3', 'S4']);
+    // New ones still come in beside them, up to the size of the list.
+    expect(nextPicks(q(300, 200), followed, 120, 555).picks).toHaveLength(27);
+  });
+  it('from 09:30 a stock leaves only after three looks in a row without a place', () => {
+    const misses = new Map<string, number>();
+    const look = (ranked: number) => nextPicks(q(ranked), new Set(['S1', 'S9']), 3, 600, misses);
+    for (let i = 1; i < SCAN_MISSES; i++) expect(look(6).drop).toEqual([]);
+    expect(keys(look(10).picks)).toEqual(['S1', 'S9', 'S0']);
+    for (let i = 1; i < SCAN_MISSES; i++) expect(look(6).drop).toEqual([]);
+    expect(look(6).drop).toEqual(['S9']);
+    expect(misses.size).toBe(0);
+  });
+  it('never holds more than the list may have', () => {
+    const r = nextPicks(q(3), new Set(keys(q(10))), 5, 560);
+    expect(keys(r.picks)).toEqual(['S0', 'S1', 'S2']);
+    expect(r.drop).toHaveLength(5);
+  });
+});
+
+describe('usual turnover', () => {
+  const quote = (k: string, cr: number) => ({ instrumentKey: k, symbol: k, name: k, ltp: 100, open: 100, high: 100, low: 100, prevClose: 100, volume: cr * 1e5 });
+  it('averages the last days before today; a day without the stock counts as none', () => {
+    let days = {};
+    for (let d = 1; d <= 7; d++) days = addTurnoverDay(days, `2027-01-0${d}`, [quote('A', d * 10), quote('B', d === 7 ? 50 : 0), quote('C', 2)]);
+    expect(Object.keys(days)).toEqual(['2027-01-03', '2027-01-04', '2027-01-05', '2027-01-06', '2027-01-07']);
+    expect(Object.fromEntries(usualTurnover(days, '2027-01-08'))).toEqual({ A: 50, B: 10 });
+    expect(usualTurnover(days, '2027-01-07').get('A')).toBe(45);
+    expect(usualTurnover({}, '2027-01-07').size).toBe(0);
   });
 });
 
 describe('finderEveryMs', () => {
-  it('looks at the market every minute from 09:15 to 09:24, then every five', () => {
-    expect([554, 555, 564, 565, 700].map(finderEveryMs)).toEqual([300_000, 60_000, 60_000, 300_000, 300_000]);
+  it('looks at the market every minute from 09:15 to 09:30, then every five', () => {
+    expect([554, 555, 565, 570, 571, 700].map(finderEveryMs)).toEqual([300_000, 60_000, 60_000, 60_000, 300_000, 300_000]);
   });
 });
 
