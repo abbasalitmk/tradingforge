@@ -15,6 +15,11 @@ secrets/
 *.pem
 tokens/
 
+# database backups — private, never commit, wherever they lie
+db-backup/
+*.dump
+*.sql.gz
+
 # data — root-level market-data dumps only; packages/data is source
 /data/
 *.json.gz
